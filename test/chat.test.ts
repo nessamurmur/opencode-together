@@ -16,7 +16,7 @@ const from: Member = {
 
 const times = fc.array(
   fc.oneof(fc.integer({ min: NOW - 10 * DAY, max: NOW }), fc.constantFrom(CUTOFF - 1, CUTOFF, CUTOFF + 1)),
-  { maxLength: 1_200 },
+  { minLength: 400, maxLength: 1_200, size: "max" },
 )
 
 test("retention keeps at most 500 messages younger than 7 days, dropping the oldest first", () => {
@@ -40,6 +40,8 @@ test("retention keeps at most 500 messages younger than 7 days, dropping the old
         expect(list.map((message) => message.at)).toEqual(list.map((message) => message.at).sort((a, b) => a - b))
       }
     }),
+    // Shrinking a 1,200-message counterexample takes minutes; report the first failure as it is.
+    { endOnFailure: true },
   )
 })
 

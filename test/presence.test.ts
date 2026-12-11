@@ -108,7 +108,7 @@ const unit = fc.oneof(
 )
 const rawName = fc.oneof(
   fc.constant(undefined),
-  fc.array(unit, { maxLength: 60 }).map((units) => units.join("")),
+  fc.array(unit, { maxLength: 60, size: "max" }).map((units) => units.join("")),
 )
 const slot = fc.nat({ max: 50 })
 
