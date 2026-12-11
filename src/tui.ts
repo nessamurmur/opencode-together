@@ -1,3 +1,1 @@
-import { Plugin } from "@opencode/plugin/tui"
-
-export default Plugin.define({ id: "together", setup() {} })
+export { default } from "./tui/plugin.tsx"

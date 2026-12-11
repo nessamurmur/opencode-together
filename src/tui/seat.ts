@@ -1,0 +1,152 @@
+// One client's seat in one room: join, heartbeat, rejoin, leave. No Solid, so the whole
+// lifecycle can be driven by a fake RPC client in a test.
+import type { LocationRef } from "@opencode/client"
+import { retryUnavailable } from "../client.ts"
+import { BEAT_MS, type Credentials } from "../presence.ts"
+import type { Joined, RoomKey, Snapshot } from "../rpc.ts"
+import { type Step, step, type View } from "./view.ts"
+
+type Call<Input> = (input: Input, options: { readonly location: LocationRef }) => Promise<unknown>
+
+/** The part of `RpcClient<typeof Together>` a seat uses. */
+export type SeatRpc = {
+  readonly join: Call<{ readonly room: RoomKey; readonly name?: string }>
+  readonly leave: Call<Credentials>
+  readonly beat: Call<Credentials>
+  readonly say: Call<Credentials & { readonly text: string }>
+  readonly snapshot: Call<{ readonly room: RoomKey }>
+}
+
+export type SeatOptions = {
+  readonly rpc: SeatRpc
+  readonly room: RoomKey
+  /** The room's own session location, never the client's working directory. */
+  readonly location: LocationRef
+  readonly name?: string
+  readonly beatMs?: number
+  readonly onView: (view: View) => void
+}
+
+export type Seat = {
+  readonly apply: (next: Step) => void
+  readonly resync: () => Promise<void>
+  readonly say: (text: string) => Promise<void>
+  readonly rename: (name: string | undefined) => Promise<void>
+  readonly stop: () => Promise<void>
+}
+
+export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }: SeatOptions): Seat {
+  const at = { location }
+  let view: View = { status: "idle" }
+  let credentials: Credentials | undefined
+  let wanted = name
+  let generation = 0
+  let stopped = false
+  let beating: ReturnType<typeof setInterval> | undefined
+
+  const emit = (next: Step) => {
+    const updated = step(view, next)
+    if (updated === view) return
+    view = updated
+    onView(view)
+  }
+
+  // Every await is a chance for a rename, a stop or another rejoin to make this attempt the old one.
+  const stale = (attempt: number) => stopped || attempt !== generation
+
+  const release = async () => {
+    const seat = credentials
+    credentials = undefined
+    clearInterval(beating)
+    beating = undefined
+    // Leaving is a courtesy; the host drops a silent seat after 15 s anyway.
+    if (seat) await rpc.leave(seat, at).catch(() => undefined)
+  }
+
+  const rejoin = async (): Promise<void> => {
+    const attempt = ++generation
+    emit({ type: "connecting", room })
+    await release()
+    if (stale(attempt)) return
+    try {
+      const input = wanted === undefined ? { room } : { room, name: wanted }
+      const joined = (await retryUnavailable(() => rpc.join(input, at))) as Joined
+      const seat: Credentials = { room, memberID: joined.memberID, secret: joined.secret }
+      if (stale(attempt)) {
+        // A seat won after a stop or a rename would sit in everyone else's roster until it expired.
+        await rpc.leave(seat, at).catch(() => undefined)
+        return
+      }
+      credentials = seat
+      emit({ type: "joined", joined })
+      beating = setInterval(() => void heartbeat(), beatMs)
+    } catch (error) {
+      if (stale(attempt)) return
+      emit({ type: "failed", reason: rpcMessage(error) })
+    }
+  }
+
+  const heartbeat = async () => {
+    const attempt = generation
+    const seat = credentials
+    if (!seat) return
+    try {
+      await rpc.beat(seat, at)
+    } catch (error) {
+      // Any other error is transient: the next beat tries again before the seat expires.
+      if (!stale(attempt) && isNotMember(error)) await rejoin()
+    }
+  }
+
+  const resync = async () => {
+    const attempt = generation
+    const seat = credentials
+    if (!seat) return rejoin()
+    try {
+      await rpc.beat(seat, at)
+    } catch (error) {
+      if (!stale(attempt) && isNotMember(error)) await rejoin()
+      return
+    }
+    // A snapshot that fails leaves the live view alone; the next beat or event catches up.
+    const snapshot = (await rpc.snapshot({ room }, at).catch(() => undefined)) as Snapshot | undefined
+    if (snapshot && !stale(attempt)) emit({ type: "snapshot", snapshot })
+  }
+
+  const say = async (text: string) => {
+    const seat = credentials
+    if (!seat) throw new Error("Not in the room yet")
+    try {
+      await rpc.say({ ...seat, text }, at)
+    } catch (error) {
+      if (stopped || !isNotMember(error)) throw error
+      await rejoin()
+      const rejoined = credentials
+      if (!rejoined) throw error
+      await rpc.say({ ...rejoined, text }, at)
+    }
+  }
+
+  const rename = async (next: string | undefined) => {
+    wanted = next
+    await rejoin()
+  }
+
+  const stop = async () => {
+    stopped = true
+    generation++
+    emit({ type: "idle" })
+    await release()
+  }
+
+  void rejoin()
+  return { apply: emit, resync, say, rename, stop }
+}
+
+export const rpcMessage = (error: unknown): string =>
+  typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
+    ? error.message
+    : String(error)
+
+const isNotMember = (error: unknown) =>
+  typeof error === "object" && error !== null && "type" in error && error.type === "not_member"

@@ -17,8 +17,11 @@
     "@hegeldev/hegel": "0.6.5",
     "@opencode/client": "2.5.1",
     "@opencode/plugin": "2.5.1",
+    "@opentui/core": "0.9.13",
+    "@opentui/solid": "0.9.13",
     "@types/bun": "1.4.4",
     "fast-check": "4.11.0",
+    "solid-js": "1.9.17",
     "typescript": "7.0.2"
   }
 }
