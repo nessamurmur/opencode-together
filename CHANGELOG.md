@@ -7,3 +7,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.
 - OpenCode Desktop shows the room's roster and chat. A "in the room" pill above the composer opens the people in the session you are looking at, with their icon, initial and name, and a box to chat. It works with a room hosted on another server.
+- The terminal UI shows who is in the session's room in the sidebar (icon, initial and name, with colour as an extra cue) and adds a chat panel. `/room` lists the room and `/room name <name>` changes your name; `/chat` opens the panel and `/chat <message>` sends. Set your name with `OPENCODE_TOGETHER_NAME`.
