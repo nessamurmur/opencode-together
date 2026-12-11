@@ -2,7 +2,65 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early.** The server part keeps a room per session, with a roster and chat that clients reach over OpenCode's plugin RPC. The terminal UI shows the roster in the session sidebar and has a chat panel (`/room`, `/chat`). The OpenCode Desktop app can show the roster and chat. There is no `/invite` and no install guide yet, so it is not ready for general use.
+**Status: early.** Slice 1 works: a host runs `opencode serve` with this plugin, runs `/invite` in the terminal UI, and a teammate joins with one pasted line. Both see each other in a roster and can chat. The OpenCode Desktop app shows the roster and chat too. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
+
+## Install
+
+You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the folder is the plugin.
+
+### On the host
+
+1. Put the plugin in your OpenCode config's `plugins` folder:
+
+   ```sh
+   git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
+   ```
+
+   If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI part loads only from this folder, not from a `plugins` entry in `opencode.jsonc`. Do not list it in both places, or OpenCode refuses it as a duplicate.
+
+2. Start a server your teammate can reach, with a password:
+
+   ```sh
+   OPENCODE_PASSWORD='a long password' opencode serve --hostname 100.64.0.1 --port 4096
+   ```
+
+   Use an address your teammate can reach, such as your VPN (for example Tailscale) or local network address. `--hostname 0.0.0.0` listens on every network interface. Nobody else needs this password.
+
+3. Open the terminal UI against your server, from the project you want to share:
+
+   ```sh
+   OPENCODE_PASSWORD='a long password' opencode --server http://100.64.0.1:4096
+   ```
+
+### On a teammate's machine
+
+Your teammate needs OpenCode, `curl` and `jq`, and the same plugin folder in their own config, because the terminal UI part runs on their machine:
+
+```sh
+git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
+```
+
+Without it they can still connect, but they see no roster or chat.
+
+## Invite and join
+
+1. **Host:** open the session you want to share and run `/invite`. It shows one line to send to a teammate, and copies it to your clipboard if your terminal allows that. The line holds a one-time pairing link. It works once, within 5 minutes.
+2. Send the line to one teammate, over a channel only they can read.
+3. **Teammate:** paste the line into `bash` or `sh` and press Enter. It trades the link for a session token with `curl` and `jq`, then opens the terminal UI in the host's session with that token in `OPENCODE_PASSWORD`. Nobody types a password, and the token is not printed or saved. The directory you run it from does not need to exist on the host.
+
+If the link was already used or has expired, the line stops with "Could not use this invite" and the host runs `/invite` again.
+
+**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust.
+
+### Names, roster and chat
+
+Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before pasting the line. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
+
+The room's roster is in the session sidebar, and `/room` lists it. `/chat` opens the chat panel and `/chat <message>` sends. Chat stays on the host's machine and never reaches the model.
+
+### Desktop
+
+The OpenCode Desktop app loads its part from the same plugin folder. With the folder in the Desktop machine's config, opening a session on the host's server shows an "in the room" pill above the composer, with the roster and chat. `/invite` makes a line for the terminal UI only.
 
 ## What it will do
 
