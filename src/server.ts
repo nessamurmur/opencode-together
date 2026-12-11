@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Plugin, type StorageEntry } from "@opencode/plugin"
-import { chatKey, chatPrefix, parseText, retain } from "./chat.ts"
+import { chatKey, chatPrefix, parseText, retain, tooOld } from "./chat.ts"
 import { authenticate, beat, type Credentials, expire, join, leave, type Presence, roster } from "./presence.ts"
 import {
   type ChatEvent,
@@ -22,9 +22,10 @@ const presence = shared[PRESENCE]
 export type Options = {
   readonly now?: () => number
   readonly sweepMs?: number
+  readonly chatSweepMs?: number
 }
 
-export function createPlugin({ now = Date.now, sweepMs = 1_000 }: Options = {}) {
+export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_600_000 }: Options = {}) {
   return Plugin.define({
     id: "together",
     async setup(ctx) {
@@ -90,7 +91,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000 }: Options = {}) 
       const sweep = setInterval(() => {
         for (const room of expire(presence, now())) void announce(room)
       }, sweepMs)
-      return () => clearInterval(sweep)
+      // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
+      const chatSweep = setInterval(async () => {
+        const stale = (await scanAll("chat/")).filter((entry) => tooOld(entry.value as ChatMessage, now()))
+        await Promise.all(stale.map((entry) => ctx.storage.remove(entry.key)))
+      }, chatSweepMs)
+      return () => {
+        clearInterval(sweep)
+        clearInterval(chatSweep)
+      }
     },
   })
 }
