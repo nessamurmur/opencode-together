@@ -1,0 +1,8 @@
+{
+  "name": "opencode-together-spike-clients",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opencode/client": "2.5.1"
+  }
+}

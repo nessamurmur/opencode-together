@@ -1,0 +1,10 @@
+{
+  "name": "opencode-together-spike",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./server.js",
+    "./rpc": "./rpc.js",
+    "./tui": "./tui.js"
+  }
+}
