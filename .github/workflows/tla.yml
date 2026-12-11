@@ -1,0 +1,27 @@
+name: TLA+
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  room-protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: TLC passes on the room model
+        run: tla/check.sh spec
+      - name: TLC catches a broken room model (NoExpiredMemberShown)
+        if: ${{ !cancelled() }}
+        run: tla/check.sh mutant
