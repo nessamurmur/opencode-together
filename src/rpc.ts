@@ -1,0 +1,86 @@
+// The room's RPC contract, shared by the server part and every client.
+//
+// A room is one OpenCode session, keyed by its session ID. Every input and every event
+// carries `room`, because every `/api/event` stream receives events from every room.
+// Call each method with the session's own location (`session.location`), not the
+// client's working directory.
+import { Rpc } from "@opencode/plugin"
+
+export type RoomKey = string
+
+/** One palette entry's colour, for dark and for light backgrounds. */
+export type Colour = {
+  readonly dark: string
+  readonly light: string
+}
+
+/** What a client shows for a person: never colour alone. */
+export type Member = {
+  readonly memberID: string
+  readonly name: string
+  readonly initial: string
+  readonly icon: string
+  readonly colour: Colour
+}
+
+export type ChatMessage = {
+  readonly id: string
+  readonly at: number
+  readonly from: Member
+  readonly text: string
+}
+
+export type Snapshot = {
+  readonly room: RoomKey
+  readonly members: readonly Member[]
+  /** Oldest first. */
+  readonly messages: readonly ChatMessage[]
+}
+
+export type Joined = Snapshot & {
+  readonly memberID: string
+  readonly secret: string
+}
+
+export type PresenceEvent = {
+  readonly room: RoomKey
+  readonly members: readonly Member[]
+}
+
+export type ChatEvent = {
+  readonly room: RoomKey
+  readonly message: ChatMessage
+}
+
+const object = { type: "object" } as const
+const string = { type: "string" } as const
+// No `pattern`: OpenCode refuses JSON Schema patterns in RPC schemas and fails every call with rpc.invalid_input.
+const room = { type: "string", minLength: 1, maxLength: 128 } as const
+const input = <const P extends Record<string, unknown>>(properties: P) =>
+  ({ type: "object", properties, required: Object.keys(properties) }) as const
+const seat = { room, memberID: string, secret: string } as const
+// A Standard Schema rather than JSON Schema so that `error(name, message)` needs no data argument.
+const noData = {
+  "~standard": {
+    version: 1,
+    vendor: "opencode-together",
+    validate: (value: unknown) => (value === undefined ? { value } : { issues: [{ message: "Expected no data" }] }),
+    types: { input: undefined, output: undefined },
+  },
+} as const
+const notMember = { not_member: noData } as const
+
+export const Together = Rpc.define({
+  id: "together",
+  methods: {
+    join: { input: { type: "object", properties: { room, name: string }, required: ["room"] }, output: object },
+    leave: { input: input(seat), output: object },
+    beat: { input: input(seat), output: object, errors: notMember },
+    say: { input: input({ ...seat, text: string }), output: object, errors: { ...notMember, invalid_text: noData } },
+    snapshot: { input: input({ room }), output: object },
+  },
+  events: {
+    presence: { schema: object },
+    chat: { schema: object },
+  },
+})
