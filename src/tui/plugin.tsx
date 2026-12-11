@@ -1,5 +1,6 @@
 import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
+import type { InputRenderable } from "@opentui/core"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
@@ -85,7 +86,7 @@ export default Plugin.define({
     const sendChat = async (text: string) => {
       if (!text) {
         if (ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
-        ctx.ui.panel.open(PANEL)
+        if (!ctx.ui.panel.open(PANEL)) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
         // An open panel holds the keyboard, but the next thing people do is type `/chat <message>` in the prompt.
         setTimeout(() => ctx.keymap.dispatch("pane.focus.left"))
         return
@@ -107,14 +108,27 @@ export default Plugin.define({
           return route.type === "session" ? route.sessionID : undefined
         })
         createEffect(on(open, (id) => void follow(id)))
-        // A reconnected stream missed whatever happened while it was down.
-        onCleanup(ctx.data.on("server.connected", () => void seat?.resync()))
-        onCleanup(
-          rpc.events.on("presence", (event) =>
+        const listen = () => {
+          const offPresence = rpc.events.on("presence", (event) =>
             seat?.apply({ type: "presence", event: event.data as unknown as PresenceEvent }),
-          ),
+          )
+          const offChat = rpc.events.on("chat", (event) => heard(event.data as unknown as ChatEvent))
+          return () => {
+            offPresence()
+            offChat()
+          }
+        }
+        let unlisten = listen()
+        onCleanup(() => unlisten())
+        // RPC subscriptions can end with the stream that carried them, and a reconnected stream missed whatever
+        // happened while it was down: subscribe again, then catch up.
+        onCleanup(
+          ctx.data.on("server.connected", () => {
+            unlisten()
+            unlisten = listen()
+            void seat?.resync()
+          }),
         )
-        onCleanup(rpc.events.on("chat", (event) => heard(event.data as unknown as ChatEvent)))
         ctx.keymap.layer(() => ({
           mode: "global",
           commands: [
@@ -152,7 +166,14 @@ export default Plugin.define({
       append: "session.panel",
       render: (input) => (
         <Show when={input.name === PANEL}>
-          <Chat ctx={ctx} view={view} sessionID={input.sessionID} />
+          <Chat
+            ctx={ctx}
+            view={view}
+            sessionID={input.sessionID}
+            fullscreen={input.presentation === "fullscreen"}
+            focused={input.focused}
+            send={sendChat}
+          />
         </Show>
       ),
     })
@@ -215,8 +236,16 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
   )
 }
 
-function Chat(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: string }) {
+function Chat(props: {
+  ctx: Plugin.Context
+  view: Accessor<View>
+  sessionID: string
+  fullscreen: boolean
+  focused: boolean
+  send: (text: string) => Promise<void>
+}) {
   const theme = props.ctx.theme
+  let field: InputRenderable
   const messages = createMemo(() => {
     const current = props.view()
     return current.status === "joined" && current.room === props.sessionID ? current.messages : []
@@ -237,7 +266,20 @@ function Chat(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: str
           )}
         </For>
       </scrollbox>
-      <text fg={theme.text.muted}>{"Send with /chat <message>"}</text>
+      {/* A narrow terminal shows the panel full screen and hides the prompt, so the panel takes the message itself. */}
+      <Show when={props.fullscreen} fallback={<text fg={theme.text.muted}>{"Send with /chat <message>"}</text>}>
+        <input
+          ref={(value: InputRenderable) => (field = value)}
+          focused={props.focused}
+          placeholder="Message the room, then Enter. Close with ctrl+p, Room chat."
+          onSubmit={(value) => {
+            const text = value.trim()
+            if (!text) return
+            field.value = ""
+            void props.send(text)
+          }}
+        />
+      </Show>
     </box>
   )
 }
