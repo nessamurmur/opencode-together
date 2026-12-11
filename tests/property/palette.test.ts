@@ -85,7 +85,5 @@ function joinersGetFreeEntries(tc: hegel.TestCase, fullRoomsAllowed: boolean) {
 test("people in one room get distinct icons and colours up to the palette size", () =>
   hegel.test((tc) => joinersGetFreeEntries(tc, false)))
 
-// Known bug, found by this property: past 8 joiners a later joiner can repeat an entry although one is free. Remove
-// `.failing` when it is fixed.
-test.failing("a joiner gets a free icon and colour whenever the room has one, even after a crowd came and went", () =>
+test("a joiner gets a free icon and colour whenever the room has one, even after a crowd came and went", () =>
   hegel.test((tc) => joinersGetFreeEntries(tc, true), { testCases: 1_000 }))

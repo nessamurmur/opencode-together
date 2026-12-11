@@ -29,6 +29,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
   return Plugin.define({
     id: "together",
     async setup(ctx) {
+      // Ids sort by send order, because storage keys end in the id and messages from one millisecond tie on time.
+      let sent = 0
       const scanAll = async (prefix: string) => {
         const entries: StorageEntry[] = []
         let after: string | undefined
@@ -79,7 +81,12 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (!seat) return error("not_member", "Not in this room; join again")
           const text = parseText(raw)
           if (text === undefined) return error("invalid_text", "Say 1 to 2,000 characters")
-          const message: ChatMessage = { id: randomUUID(), at, from: seat.member, text }
+          const message: ChatMessage = {
+            id: `${String(sent++).padStart(10, "0")}-${randomUUID()}`,
+            at,
+            from: seat.member,
+            text,
+          }
           await ctx.storage.set(chatKey(credentials.room, message), message)
           await history(credentials.room)
           await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
