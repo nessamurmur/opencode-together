@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatMessage, Joined, Member, PresenceEvent, Snapshot } from "../rpc.ts"
+import type { ChatEvent, ChatMessage, Joined, Member, PresenceEvent, Snapshot } from "./rpc.ts"
 
 export type RoomState = {
   readonly status: "connecting" | "joined" | "offline"

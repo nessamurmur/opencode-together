@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import fc from "fast-check"
-import type { RoomRpc } from "../src/desktop/room.cjs"
-import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable } from "../src/desktop/room.cjs"
+import type { RoomRpc } from "../src/desktop.cjs"
+import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable } from "../src/desktop.cjs"
 import type { ChatEvent, ChatMessage, Member, PresenceEvent } from "../src/rpc.ts"
 
 const member = (name: string, memberID = name): Member => ({
