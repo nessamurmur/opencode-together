@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@hegeldev/hegel": "0.6.5",
     "@opencode/client": "2.5.1",
     "@opencode/plugin": "2.5.1",
     "@types/bun": "1.4.4",
