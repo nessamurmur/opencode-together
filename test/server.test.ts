@@ -37,7 +37,13 @@ afterEach(async () => {
 const moduleFor = (directory: string): Promise<typeof import("../src/server.ts")> =>
   import(`../src/server.ts?directory=${encodeURIComponent(directory)}`)
 
-async function instance(directory: string, storage: ReturnType<typeof fakeStorage>, clock: Clock, sweepMs = 60_000) {
+async function instance(
+  directory: string,
+  storage: ReturnType<typeof fakeStorage>,
+  clock: Clock,
+  sweepMs = 60_000,
+  chatSweepMs = 60_000,
+) {
   const { createPlugin } = await moduleFor(directory)
   const events: { name: string; data: unknown }[] = []
   let handlers: Record<string, Handler> = {}
@@ -54,7 +60,9 @@ async function instance(directory: string, storage: ReturnType<typeof fakeStorag
       },
     },
   }
-  const cleanup = await createPlugin({ now: () => clock.now, sweepMs }).setup(ctx as unknown as Plugin.Context)
+  const cleanup = await createPlugin({ now: () => clock.now, sweepMs, chatSweepMs }).setup(
+    ctx as unknown as Plugin.Context,
+  )
   if (cleanup) cleanups.push(cleanup)
   const context = {
     signal: new AbortController().signal,
@@ -204,6 +212,24 @@ test("messages older than 7 days are dropped from history and storage", async ()
   clock.now += 1
   expect((await a.snapshot(room)).messages).toEqual([])
   expect([...storage.data.keys()].filter((key) => key.startsWith(`chat/${room}/`))).toEqual([])
+})
+
+test("an idle room loses chat older than 7 days without anyone opening it", async () => {
+  const storage = fakeStorage()
+  const clock = { now: 1_800_000_000_000 }
+  const a = await instance("/work/projA", storage, clock, 60_000, 5)
+  const room = newRoom()
+  const ada = await a.join(room, "Ada")
+  await a.say(room, ada, "old news")
+  await a.leave(room, ada)
+  const stored = () => [...storage.data.keys()].filter((key) => key.startsWith(`chat/${room}/`))
+
+  clock.now += 7 * DAY - 1
+  await Bun.sleep(30)
+  expect(stored()).toHaveLength(1)
+  clock.now += 1
+  await Bun.sleep(30)
+  expect(stored()).toEqual([])
 })
 
 test("a room never sees another room's chat, even when one key starts with the other", async () => {
