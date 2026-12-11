@@ -55,7 +55,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000 }: Options = {}) 
       const announce = (room: RoomKey) =>
         registration.events.emit("presence", { room, members: roster(presence, room, now()) } satisfies PresenceEvent)
 
-      // The host validates every input against the JSON schemas in rpc.ts before a handler runs.
+      // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
+      // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
