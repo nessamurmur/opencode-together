@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto"
+import { Plugin, type StorageEntry } from "@opencode/plugin"
+import { chatKey, chatPrefix, parseText, retain, tooOld } from "./chat.ts"
+import { authenticate, beat, type Credentials, expire, join, leave, type Presence, roster } from "./presence.ts"
+import {
+  type ChatEvent,
+  type ChatMessage,
+  type Joined,
+  type PresenceEvent,
+  type RoomKey,
+  type Snapshot,
+  Together,
+} from "./rpc.ts"
+
+// Each project directory loads its own copy of this module, and a hot reload drops module state.
+// globalThis is the one place every copy in the process shares, so live presence lives there.
+const PRESENCE = Symbol.for("opencode-together/presence@1")
+const shared = globalThis as typeof globalThis & { [PRESENCE]?: Presence }
+shared[PRESENCE] ??= new Map()
+const presence = shared[PRESENCE]
+
+export type Options = {
+  readonly now?: () => number
+  readonly sweepMs?: number
+  readonly chatSweepMs?: number
+}
+
+export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_600_000 }: Options = {}) {
+  return Plugin.define({
+    id: "together",
+    async setup(ctx) {
+      const scanAll = async (prefix: string) => {
+        const entries: StorageEntry[] = []
+        let after: string | undefined
+        do {
+          const page = await ctx.storage.scan(after === undefined ? { prefix } : { prefix, after })
+          entries.push(...page.entries)
+          after = page.next
+        } while (after !== undefined)
+        return entries
+      }
+
+      const history = async (room: RoomKey) => {
+        const stored = (await scanAll(chatPrefix(room))).map((entry) => entry.value as ChatMessage)
+        const { keep, drop } = retain(stored, now())
+        await Promise.all(drop.map((message) => ctx.storage.remove(chatKey(room, message))))
+        return keep
+      }
+
+      const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
+        room,
+        members: roster(presence, room, now()),
+        messages: await history(room),
+      })
+
+      const announce = (room: RoomKey) =>
+        registration.events.emit("presence", { room, members: roster(presence, room, now()) } satisfies PresenceEvent)
+
+      // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
+      // hold any character, so chat.ts encodes it where it becomes a storage key.
+      const registration = await ctx.rpc.register(Together, {
+        join: async (input) => {
+          const { room, name } = input as { room: RoomKey; name?: string }
+          const seat = join(presence, room, name, now())
+          await announce(room)
+          return { ...(await snapshot(room)), memberID: seat.member.memberID, secret: seat.secret } satisfies Joined
+        },
+        leave: async (input) => {
+          const credentials = input as Credentials
+          if (leave(presence, credentials)) await announce(credentials.room)
+          return {}
+        },
+        beat: async (input, { error }) =>
+          beat(presence, input as Credentials, now()) ? {} : error("not_member", "Not in this room; join again"),
+        say: async (input, { error }) => {
+          const { text: raw, ...credentials } = input as Credentials & { text: string }
+          const at = now()
+          const seat = authenticate(presence, credentials, at)
+          if (!seat) return error("not_member", "Not in this room; join again")
+          const text = parseText(raw)
+          if (text === undefined) return error("invalid_text", "Say 1 to 2,000 characters")
+          const message: ChatMessage = { id: randomUUID(), at, from: seat.member, text }
+          await ctx.storage.set(chatKey(credentials.room, message), message)
+          await history(credentials.room)
+          await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
+          return { message }
+        },
+        snapshot: async (input) => snapshot((input as { room: RoomKey }).room),
+      })
+
+      const sweep = setInterval(() => {
+        for (const room of expire(presence, now())) void announce(room)
+      }, sweepMs)
+      // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
+      const chatSweep = setInterval(async () => {
+        const stale = (await scanAll("chat/")).filter((entry) => tooOld(entry.value as ChatMessage, now()))
+        await Promise.all(stale.map((entry) => ctx.storage.remove(entry.key)))
+      }, chatSweepMs)
+      return () => {
+        clearInterval(sweep)
+        clearInterval(chatSweep)
+      }
+    },
+  })
+}
+
+export default createPlugin()
