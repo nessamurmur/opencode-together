@@ -124,7 +124,7 @@ test("chat touches only chat storage and the room's own events, never the sessio
       const now = server.clock.now
       const expected = accepted.filter((m) => m.at > now - 7 * DAY)
       const shown = (await server.snapshot(room)).messages
-      // Oldest first. Messages from the same millisecond may swap: see the known bug below.
+      // Oldest first. Messages from one millisecond keep send order: see the last test.
       expect(shown.map((m) => m.at)).toEqual(expected.map((m) => m.at))
       const keyed = (list: readonly { at: number; text: string }[]) => list.map((m) => `${m.at}|${m.text}`).sort()
       expect(keyed(shown)).toEqual(keyed(expected))
@@ -133,9 +133,7 @@ test("chat touches only chat storage and the room's own events, never the sessio
     }
   }))
 
-// Known bug, found by this property: history is read back in storage key order, and the key ends in a random id, so
-// messages from the same millisecond can come back in any order. Remove `.failing` when it is fixed.
-test.failing("messages sent in the same millisecond come back in the order they were sent", () =>
+test("messages sent in the same millisecond come back in the order they were sent", () =>
   hegel.testAsync(async (tc) => {
     const count = tc.draw(gs.integers({ minValue: 2, maxValue: 10 }), "messages")
     const server = await startRoom(NOW)

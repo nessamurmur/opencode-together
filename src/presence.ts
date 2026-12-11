@@ -36,8 +36,11 @@ export function join(presence: Presence, room: RoomKey, rawName: string | undefi
   presence.set(room, seats)
   prune(seats, now)
   const taken = new Set([...seats.values()].map((seat) => seat.slot))
+  // Past the palette size a slot wraps onto an entry another slot holds, so prefer a slot whose entry is free.
+  const used = new Set([...taken].map((slot) => slot % PALETTE.length))
+  const roomy = used.size < PALETTE.length
   let slot = 0
-  while (taken.has(slot)) slot++
+  while (taken.has(slot) || (roomy && used.has(slot % PALETTE.length))) slot++
   const name = sanitizeName(rawName, slot)
   const [first] = graphemes.segment(name)
   const seat: Seat = {
