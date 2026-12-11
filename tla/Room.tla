@@ -61,7 +61,7 @@ Id(c) == <<c, client[c].joins>>
 Gone(age) == age >= ExpiryTicks                           \* gone()
 
 Roster(r) ==                                              \* roster()
-    DOMAIN seats[r]
+    {m \in DOMAIN seats[r] : ~Gone(seats[r][m])}
 
 Prune(f) ==                                               \* prune()
     [m \in {k \in DOMAIN f : ~Gone(f[k])} |-> f[m]]
