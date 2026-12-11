@@ -1,0 +1,79 @@
+// The real room server on a fake host: storage in a Map, a clock the test moves, and a record of every event the
+// server emits and every part of the host it touches.
+import type { Plugin, StorageEntry, StorageScanOptions } from "@opencode/plugin"
+import type { Joined, Snapshot } from "../../../src/rpc.ts"
+import { createPlugin } from "../../../src/server.ts"
+
+type Json = StorageEntry["value"]
+type Handler = (input: unknown, context: unknown) => Promise<unknown>
+
+export type Seat = { room: string; memberID: string; secret: string }
+
+function fakeStorage() {
+  const data = new Map<string, Json>()
+  return {
+    data,
+    get: async (key: string) => data.get(key),
+    set: async (key: string, value: Json) => void data.set(key, value),
+    remove: async (key: string) => void data.delete(key),
+    scan: async ({ prefix, after, limit = 64 }: StorageScanOptions) => {
+      const keys = [...data.keys()]
+        .filter((key) => key.startsWith(prefix) && (after === undefined || key > after))
+        .sort()
+      const page = keys.slice(0, limit)
+      const entries = page.map((key) => ({ key, value: data.get(key) as Json }))
+      return keys.length > limit ? { entries, next: page.at(-1) } : { entries }
+    },
+  }
+}
+
+let rooms = 0
+/** A room key no other test case has used: live presence is kept once per process. */
+export const freshRoom = () => `room-${rooms++}`
+
+export async function startRoom(now: number) {
+  const clock = { now }
+  const storage = fakeStorage()
+  const events: { name: string; data: unknown }[] = []
+  const touched: string[] = []
+  let handlers: Record<string, Handler> = {}
+  const host = {
+    location: { directory: "/project" },
+    storage,
+    rpc: {
+      register: async (_definition: unknown, registered: Record<string, Handler>) => {
+        handlers = registered
+        return {
+          dispose: async () => {},
+          events: { emit: async (name: string, data: unknown) => void events.push({ name, data }) },
+        }
+      },
+    },
+  }
+  // Anything the server reads from the host other than storage and rpc, such as a session, shows up here.
+  const ctx = new Proxy(host, {
+    get(target, property) {
+      if (!(property in target)) touched.push(String(property))
+      return Reflect.get(target, property)
+    },
+  })
+  // A sweep interval this long never fires, so only the test moves time.
+  const stop = await createPlugin({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+  const context = {
+    signal: new AbortController().signal,
+    error: (type: string, message: string) => ({ type, message }),
+  }
+  const call = (method: string, input: object) => handlers[method](input, context)
+  return {
+    clock,
+    storage,
+    events,
+    touched,
+    stop: () => stop?.(),
+    join: (room: string, name?: string) => call("join", { room, name }) as Promise<Joined>,
+    leave: (seat: Seat) => call("leave", seat),
+    beat: (seat: Seat) => call("beat", seat),
+    say: (seat: Seat, text: string) => call("say", { ...seat, text }),
+    snapshot: (room: string) => call("snapshot", { room }) as Promise<Snapshot>,
+  }
+}
