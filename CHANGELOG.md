@@ -7,4 +7,5 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.
 - OpenCode Desktop shows the room's roster and chat. A "in the room" pill above the composer opens the people in the session you are looking at, with their icon, initial and name, and a box to chat. It works with a room hosted on another server.
+- CI model-checks the room protocol with TLA+, so a change that shows an expired member, lets chat reach the session or breaks the chat cap fails the build. Run it locally with `tla/check.sh`.
 - Tests: property tests with Hegel check presence expiry, chat retention, the palette and name cleaning on generated inputs, and run in CI with the rest of the tests.
