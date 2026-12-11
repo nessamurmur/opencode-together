@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import fc from "fast-check"
 import type { RoomRpc } from "../src/desktop.cjs"
-import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable } from "../src/desktop.cjs"
+import { createRoom, MAX_MESSAGES, mergeMessages, problemText, retryUnavailable, submitDraft } from "../src/desktop.cjs"
 import type { ChatEvent, ChatMessage, Member, PresenceEvent } from "../src/rpc.ts"
 
 const member = (name: string, memberID = name): Member => ({
@@ -244,4 +244,44 @@ test("merging messages keeps them in time order, drops repeats and keeps the new
       expect(mergeMessages(merged, merged)).toEqual(merged)
     }),
   )
+})
+
+test("a draft typed while a send is pending is kept; the sent text is not sent twice", async () => {
+  const field = { value: "  Is this ready?  " }
+  const sent: string[] = []
+  let finish = () => {}
+  const pending = submitDraft(field, (text) => {
+    sent.push(text)
+    return new Promise<void>((done) => {
+      finish = done
+    })
+  })
+  expect(field.value).toBe("")
+  field.value = "I can review it"
+  finish()
+  expect(await pending).toBeUndefined()
+  expect(sent).toEqual(["Is this ready?"])
+  expect(field.value).toBe("I can review it")
+})
+
+test("a failed send puts the text back, unless something new was typed meanwhile", async () => {
+  const failing = () => Promise.reject({ type: "invalid_text" })
+  const untouched = { value: "hello" }
+  expect(await submitDraft(untouched, failing)).toEqual({ type: "invalid_text" })
+  expect(untouched.value).toBe("hello")
+
+  const edited = { value: "hello" }
+  const result = submitDraft(edited, () => {
+    edited.value = "newer draft"
+    return Promise.reject({ type: "not_member" })
+  })
+  await result
+  expect(edited.value).toBe("newer draft")
+  expect(await submitDraft({ value: "   " }, failing)).toBeUndefined()
+})
+
+test("says what went wrong in plain words", () => {
+  expect(problemText({ type: "not_member" })).toContain("dropped")
+  expect(problemText({ type: "invalid_text" })).toContain("2,000")
+  expect(problemText(new Error("fetch failed"))).toBe("Could not send that message.")
 })

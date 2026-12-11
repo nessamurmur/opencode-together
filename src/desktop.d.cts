@@ -46,3 +46,7 @@ export function retryUnavailable<T>(
 export function mergeMessages(current: readonly ChatMessage[], incoming: readonly ChatMessage[]): ChatMessage[]
 
 export const MAX_MESSAGES: number
+
+export function submitDraft(field: { value: string }, say: (text: string) => Promise<void>): Promise<unknown>
+
+export function problemText(error: unknown): string

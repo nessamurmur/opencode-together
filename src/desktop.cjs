@@ -182,6 +182,31 @@ function statusText(state) {
 }
 
 /**
+ * Sends what is in the field and clears it at once, so text typed while the send is pending is a new draft.
+ * A failed send puts the text back only if nothing new was typed. Resolves to the error, or undefined on success.
+ * The host limits a message to 2,000 characters, counted as Unicode code points, so the field has no length limit.
+ */
+async function submitDraft(field, say) {
+  const text = field.value.trim()
+  if (text === "") return undefined
+  field.value = ""
+  try {
+    await say(text)
+    return undefined
+  } catch (error) {
+    if (field.value === "") field.value = text
+    return error ?? new Error("Could not send")
+  }
+}
+
+/** What to tell the person when a send fails. */
+function problemText(error) {
+  if (error?.type === "not_member") return "You were dropped from the room. Try again in a moment."
+  if (error?.type === "invalid_text") return "Messages can have 1 to 2,000 characters."
+  return "Could not send that message."
+}
+
+/**
  * @param {object} options
  * @param {ReturnType<typeof import("./room.cjs").createRoom>} options.room
  * @param {() => "dark" | "light"} options.mode
@@ -219,7 +244,6 @@ function createView({ room, mode, onGone }) {
   const input = el("input", { flex: "1", minWidth: "0" })
   const send = el("button", undefined, "Send")
   const problem = el("div", { color: "var(--text-critical, #cf222e)" })
-  input.maxLength = 2000
   input.placeholder = "Message the room"
   input.setAttribute("aria-label", "Message the room")
   send.type = "submit"
@@ -286,18 +310,8 @@ function createView({ room, mode, onGone }) {
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault()
-    const text = input.value.trim()
-    if (text === "") return
-    problem.textContent = ""
-    try {
-      await room.say(text)
-      input.value = ""
-    } catch (error) {
-      problem.textContent =
-        error?.type === "not_member"
-          ? "You were dropped from the room. Try again in a moment."
-          : "Could not send that message."
-    }
+    const error = await submitDraft(input, room.say)
+    problem.textContent = error === undefined ? "" : problemText(error)
   })
 
   onGone(room.subscribe(draw))
@@ -381,4 +395,6 @@ exports.default = {
 exports.createRoom = createRoom
 exports.retryUnavailable = retryUnavailable
 exports.mergeMessages = mergeMessages
+exports.submitDraft = submitDraft
+exports.problemText = problemText
 exports.MAX_MESSAGES = MAX_MESSAGES
