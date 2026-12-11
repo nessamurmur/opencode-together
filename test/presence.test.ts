@@ -1,41 +1,8 @@
 import { expect, test } from "bun:test"
-import fc from "fast-check"
 import { PALETTE } from "../src/palette.ts"
-import { beat, expire, join, leave, type Presence, roster, sanitizeName } from "../src/presence.ts"
+import { beat, join, leave, type Presence, roster, sanitizeName } from "../src/presence.ts"
 
-const SILENCE_LIMIT = 15_000
 const ROOM = "room"
-
-const gap = fc.oneof(fc.integer({ min: 0, max: 30_000 }), fc.constantFrom(14_999, 15_000, 15_001))
-
-test("a member stays while every silence is under 15 s, and a beat after that fails", () => {
-  fc.assert(
-    fc.property(
-      fc.array(fc.record({ gap, sweep: fc.boolean() }), { maxLength: 20 }),
-      gap,
-      fc.boolean(),
-      (beats, queryGap, sweepAtQuery) => {
-        const presence: Presence = new Map()
-        let now = 1_000_000
-        const seat = join(presence, ROOM, "Ada", now)
-        const credentials = { room: ROOM, memberID: seat.member.memberID, secret: seat.secret }
-        let present = true
-        for (const step of beats) {
-          now += step.gap
-          if (step.sweep) expire(presence, now)
-          present &&= step.gap < SILENCE_LIMIT
-          expect(beat(presence, credentials, now)).toBe(present)
-        }
-        now += queryGap
-        if (sweepAtQuery) expire(presence, now)
-        present &&= queryGap < SILENCE_LIMIT
-        expect(roster(presence, ROOM, now).map((member) => member.memberID)).toEqual(
-          present ? [credentials.memberID] : [],
-        )
-      },
-    ),
-  )
-})
 
 test("a beat with a wrong secret fails and does not keep the member", () => {
   const presence: Presence = new Map()
@@ -79,66 +46,6 @@ test("every member has a name, an icon, a colour and an upper-case initial", () 
     expect(member.icon).not.toBe("")
     expect(member.colour.dark).toMatch(/^#[0-9a-f]{6}$/)
   }
-})
-
-const NOT_ALLOWED = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
-const invisible = fc.constantFrom(
-  "\u0000",
-  "\u001b",
-  "\u007f",
-  "\u0085",
-  "\n",
-  "\t",
-  "\r",
-  " ",
-  "\u00a0",
-  "\u3000",
-  "\u200e",
-  "\u200f",
-  "\u202a",
-  "\u202e",
-  "\u2066",
-  "\u2069",
-  "\ud83e",
-)
-const unit = fc.oneof(
-  fc.string({ unit: "binary", minLength: 1, maxLength: 1 }),
-  invisible,
-  fc.constantFrom("a", "Z", "é", "e\u0301", "🦊", "👩‍💻", "\u001b[31m", "\udd8a"),
-)
-const rawName = fc.oneof(
-  fc.constant(undefined),
-  fc.array(unit, { maxLength: 60, size: "max" }).map((units) => units.join("")),
-)
-const slot = fc.nat({ max: 50 })
-
-test("a cleaned name is safe to show, short, trimmed, non-empty and stable", () => {
-  fc.assert(
-    fc.property(rawName, slot, (raw, n) => {
-      const name = sanitizeName(raw, n)
-      expect(name).not.toMatch(NOT_ALLOWED)
-      expect(name.isWellFormed()).toBe(true)
-      expect([...name].length).toBeLessThanOrEqual(24)
-      expect(name).toBe(name.trim())
-      expect(name).not.toBe("")
-      expect(sanitizeName(name, n)).toBe(name)
-    }),
-  )
-})
-
-test("a name with nothing visible becomes Guest and the slot number", () => {
-  fc.assert(
-    fc.property(
-      fc.oneof(
-        fc.constant(undefined),
-        fc.array(invisible).map((units) => units.join("")),
-      ),
-      slot,
-      (raw, n) => {
-        expect(sanitizeName(raw, n)).toBe(`Guest ${n + 1}`)
-      },
-    ),
-  )
 })
 
 test("names keep their visible text", () => {

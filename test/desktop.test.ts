@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import fc from "fast-check"
+import * as hegel from "@hegeldev/hegel"
+import * as gs from "@hegeldev/hegel/generators"
 import type { RoomRpc } from "../src/desktop.cjs"
 import { createRoom, MAX_MESSAGES, mergeMessages, problemText, retryUnavailable, submitDraft } from "../src/desktop.cjs"
 import type { ChatEvent, ChatMessage, Member, PresenceEvent } from "../src/rpc.ts"
@@ -226,25 +227,21 @@ test("stopping while the join is still in flight leaves straight after it", asyn
   expect(fake.calls.find((c) => c.method === "leave")?.input.memberID).toBe("seat1")
 })
 
-test("merging messages keeps them in time order, drops repeats and keeps the newest 500", () => {
-  const batch = fc.array(fc.record({ id: fc.integer({ min: 0, max: 900 }), at: fc.integer({ min: 0, max: 10_000 }) }), {
-    maxLength: 700,
-    size: "max",
-  })
-  // The same id always carries the same message, as in a real room.
-  const make = (items: { id: number; at: number }[]) => items.map(({ id }) => message(`m${id}`, id * 10 + (id % 7)))
-  fc.assert(
-    fc.property(batch, batch, (a, b) => {
-      const merged: ChatMessage[] = mergeMessages(mergeMessages([], make(a)), make(b))
-      const ids = merged.map((m) => m.id)
-      const union = new Set([...make(a), ...make(b)].map((m) => m.id))
-      expect(new Set(ids).size).toBe(ids.length)
-      expect(merged.length).toBe(Math.min(union.size, MAX_MESSAGES))
-      expect(merged.every((m, i) => i === 0 || (merged[i - 1] as ChatMessage).at <= m.at)).toBe(true)
-      expect(mergeMessages(merged, merged)).toEqual(merged)
-    }),
-  )
-})
+test("merging messages keeps them in time order, drops repeats and keeps the newest 500", () =>
+  hegel.test((tc) => {
+    const batch = gs.arrays(gs.integers({ minValue: 0, maxValue: 900 }), { maxSize: 700 })
+    const a = tc.draw(batch, "a")
+    const b = tc.draw(batch, "b")
+    // The same id always carries the same message, as in a real room.
+    const make = (ids: number[]) => ids.map((id) => message(`m${id}`, id * 10 + (id % 7)))
+    const merged: ChatMessage[] = mergeMessages(mergeMessages([], make(a)), make(b))
+    const ids = merged.map((m) => m.id)
+    const union = new Set([...make(a), ...make(b)].map((m) => m.id))
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(merged.length).toBe(Math.min(union.size, MAX_MESSAGES))
+    expect(merged.every((m, i) => i === 0 || (merged[i - 1] as ChatMessage).at <= m.at)).toBe(true)
+    expect(mergeMessages(merged, merged)).toEqual(merged)
+  }))
 
 test("a draft typed while a send is pending is kept; the sent text is not sent twice", async () => {
   const field = { value: "  Is this ready?  " }
