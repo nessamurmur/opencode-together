@@ -2,7 +2,7 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early, spike in progress.** Nothing here is installable yet. We are checking what OpenCode's plugin API can do before building on it.
+**Status: early.** The server part keeps a room per session, with a roster and chat that clients reach over OpenCode's plugin RPC. There is no terminal or Desktop UI and no install guide yet, so nothing here is ready to use.
 
 ## What it will do
 
