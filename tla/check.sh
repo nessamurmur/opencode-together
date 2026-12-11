@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Model-check the room protocol with TLC.
+#
+#   tla/check.sh          every check below
+#   tla/check.sh spec     the real model with each config; must pass
+#   tla/check.sh mutant   a broken model; passes only if TLC reports
+#                         NoExpiredMemberShown violated
+#
+# Needs Java 11 or later on PATH. Downloads a pinned tla2tools.jar once and
+# checks its SHA-256 before every run.
+set -euo pipefail
+
+TLA_VERSION=1.7.4
+TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+MUTANT_RULE=NoExpiredMemberShown
+
+command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
+
+here=$(cd "$(dirname "$0")" && pwd)
+cache=${TLA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/opencode-together}
+jar=$cache/tla2tools-$TLA_VERSION.jar
+
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+if [ ! -f "$jar" ]; then
+  mkdir -p "$cache"
+  curl -fsSL -o "$jar.part" "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_VERSION/tla2tools.jar"
+  mv "$jar.part" "$jar"
+fi
+if [ "$(sha256 "$jar")" != "$TLA_SHA256" ]; then
+  echo "tla2tools.jar does not match the pinned SHA-256; delete $jar and retry" >&2
+  exit 1
+fi
+
+# Run TLC on SPEC.tla with CONFIG. Prints TLC's output, returns TLC's exit code.
+tlc() {
+  local meta
+  meta=$(mktemp -d)
+  local status=0
+  (cd "$here" && java -XX:+UseParallelGC -Xmx2g -cp "$jar" tlc2.TLC \
+    -workers 2 -cleanup -metadir "$meta" \
+    -config "$2" "$1") || status=$?
+  rm -rf "$meta"
+  return "$status"
+}
+
+check_spec() {
+  local cfg
+  for cfg in Room.cfg RoomChat.cfg RoomLiveness.cfg; do
+    echo "== Room.tla with $cfg"
+    tlc Room.tla "$cfg" || {
+      echo "FAIL: TLC found a room rule broken with $cfg. The trace above is the shortest path to it." >&2
+      echo "Read .claude/skills/verify-room-protocol/SKILL.md to tell a real bug from a modelling error." >&2
+      exit 1
+    }
+  done
+}
+
+check_mutant() {
+  echo "== Mutant: RoomMutant.tla, expecting $MUTANT_RULE violated"
+  local out status=0
+  out=$(tlc RoomMutant.tla RoomMutant.cfg 2>&1) || status=$?
+  echo "$out"
+  # TLC exits 12 when an invariant is violated.
+  if [ "$status" -eq 12 ] && grep -q "Invariant $MUTANT_RULE is violated" <<<"$out"; then
+    echo "OK: TLC caught the mutant ($MUTANT_RULE violated)."
+  else
+    echo "FAIL: expected TLC to report $MUTANT_RULE violated (exit 12), got exit $status." >&2
+    exit 1
+  fi
+}
+
+case "${1:-all}" in
+  spec) check_spec ;;
+  mutant) check_mutant ;;
+  all) check_spec && check_mutant ;;
+  *) echo "usage: $0 [spec|mutant|all]" >&2; exit 2 ;;
+esac
