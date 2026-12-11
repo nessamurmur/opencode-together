@@ -28,11 +28,23 @@ jobs:
       contents: read
       pages: write
       id-token: write
-    concurrency: pages
+    concurrency:
+      group: pages
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+      - name: Check that the artifact matches main
+        id: current
+        run: |
+          git fetch --depth=1 origin refs/heads/main
+          if [ "$(git rev-parse HEAD:site)" = "$(git rev-parse FETCH_HEAD:site)" ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/configure-pages@v5
+        if: steps.current.outputs.publish == 'true'
       - uses: actions/deploy-pages@v4
+        if: steps.current.outputs.publish == 'true'
         id: deployment
