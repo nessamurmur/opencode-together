@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { OpenCode } from "@opencode/client"
 import { withHost } from "../scripts/bots-ssh.ts"
@@ -13,7 +13,7 @@ import { parseInvite } from "../src/invite-link.ts"
 import { Together } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
-async function checkIsolation(botHost?: string) {
+async function checkIsolation(botHost?: string, override = false) {
   await using server = botChatServer()
   const { client, project, env } = await server.start(botHost)
   const { location } = await client.session.create({ location: { directory: project } })
@@ -28,8 +28,13 @@ async function checkIsolation(botHost?: string) {
   const agents = join(config, "agents")
   const file = join(agents, `${chat.agent}.md`)
   const content = readFileSync(file, "utf8")
+  writeFileSync(join(config, "..", "provider-key"), "fixture")
+  writeFileSync(
+    join(config, "opencode.json"),
+    JSON.stringify({ provider: { sample: { options: { apiKey: "{file:../provider-key}" } } } }),
+  )
   const previous = process.env
-  process.env = env
+  process.env = override ? { ...env, XDG_CONFIG_HOME: join(env.HOME, ".config"), OPENCODE_CONFIG_DIR: config } : env
   const room = await startHost(networks({})[0].address, project).finally(() => {
     process.env = previous
   })
@@ -66,6 +71,12 @@ async function checkIsolation(botHost?: string) {
     expect(await list()).toEqual([])
     const active = (await rpc.createBot({ name: "Guide", job: "Explain changes" }, guestAt)) as Bot
     await openBotChat(guest, active, guestAt.location)
+    const entries = await guest.config.get(guestAt)
+    expect(
+      entries.some(
+        (entry) => entry.type === "document" && entry.info.providers?.sample?.settings?.apiKey === "fixture",
+      ),
+    ).toBe(true)
   } finally {
     await room.stop()
   }
@@ -82,5 +93,6 @@ if (Bun.which("opencode")) {
     () => withHost((host) => checkIsolation(JSON.stringify(host))),
     30000,
   )
-  test("a temporary room leaves local bots and their chat agents intact", () => checkIsolation(), 30000)
+  test("guest bot chat resolves a relative provider key and preserves local bots", () => checkIsolation(), 30000)
+  test("guest bot chat honors OPENCODE_CONFIG_DIR", () => checkIsolation(undefined, true), 30000)
 }

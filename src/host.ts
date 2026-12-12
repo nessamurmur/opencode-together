@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { homedir, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+import { localBotStore } from "./bots/store.ts"
 import { FunnelError, funnelLabel, openFunnel } from "./funnel.ts"
 import { inviteLink } from "./invite-link.ts"
 
@@ -33,28 +34,6 @@ export function hostChoices() {
   return [...networks(), { kind: funnelLabel, address: "127.0.0.1" }]
 }
 
-function roomHome() {
-  const config = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config")
-  const dataHome = mkdtempSync(join(tmpdir(), "together-room-"))
-  const configHome = join(dataHome, "config")
-  try {
-    for (const subdir of ["", "agents"]) {
-      const source = join(config, "opencode", subdir)
-      const target = join(configHome, "opencode", subdir)
-      mkdirSync(target, { recursive: true })
-      if (!existsSync(source)) continue
-      for (const name of readdirSync(source)) {
-        if (!subdir && name.toLowerCase() === "agents") continue
-        symlinkSync(join(source, name), join(target, name))
-      }
-    }
-    return { dataHome, configHome }
-  } catch (error) {
-    rmSync(dataHome, { recursive: true, force: true })
-    throw error
-  }
-}
-
 export async function startHost(
   address: string,
   directory: string,
@@ -64,7 +43,9 @@ export async function startHost(
   if (sharePublicly && address !== "127.0.0.1") throw new Error("Funnel requires a local room")
   if (!networks().some((item) => item.address === address)) throw new Error("Network unavailable")
   const password = crypto.randomUUID()
-  const { dataHome, configHome } = roomHome()
+  const config = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config")
+  const agents = join(config, "opencode", "agents")
+  const dataHome = mkdtempSync(`${tmpdir()}/together-room-`)
   // OpenCode closes a --stdio server on EOF, even if the hosting client crashes.
   const child = spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
@@ -73,14 +54,18 @@ export async function startHost(
       OPENCODE_PASSWORD: password,
       OPENCODE_DB: ":memory:",
       OPENCODE_TOGETHER_BOT_HOST: undefined,
-      XDG_CONFIG_HOME: configHome,
       XDG_DATA_HOME: dataHome,
     },
     stdio: ["pipe", "pipe", "ignore"],
   })
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(() =>
-    rmSync(dataHome, { recursive: true, force: true }),
-  )
+  const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(async () => {
+    try {
+      const bots = localBotStore(join(dataHome, "opencode", "together", "bots"))
+      for (const { id } of await bots.list()) rmSync(join(agents, `together-${id}.md`), { force: true })
+    } finally {
+      rmSync(dataHome, { recursive: true, force: true })
+    }
+  })
   let funnel: Awaited<ReturnType<typeof openFunnel>> | undefined
   const stop = async () => {
     await funnel?.stop()
