@@ -72,6 +72,19 @@
       video.focus({ preventScroll: true })
       video.play()
     })
+
+    document.addEventListener("click", (event) => {
+      if (!/^#https?:\/\//.test(location.hash)) return
+      const link = event.target.closest('a[href^="#"]')
+      if (!link) return
+      event.preventDefault()
+      const target = document.getElementById(link.hash.slice(1))
+      const details = target.closest("details")
+      if (details) details.open = true
+      target.tabIndex = -1
+      target.focus({ preventScroll: true })
+      target.scrollIntoView()
+    })
    </script>
    <figcaption>
     <details>
