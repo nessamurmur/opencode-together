@@ -84,6 +84,8 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request. Regular bot chat still has no tools.
 
+Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts on a temporary server with a scripted model. The test plugin lets a bot create, list, pause, and delete its own routines. It accepts intervals of at least 15 minutes and reserves up to 96 runs per bot per UTC day.
+
 ### Bot VMs on macOS
 
 On Apple silicon, `localBackend()` uses [vfkit](https://github.com/crc-org/vfkit) to boot a Linux VM, run commands, stream logs, and stop the VM. The VM has no network device. It attaches only the disk images in `mounts`, all read-only. On Intel Macs, `probe()` reports `Requires Apple silicon`.
