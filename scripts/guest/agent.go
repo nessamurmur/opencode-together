@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 type request struct {
@@ -20,6 +21,18 @@ type request struct {
 const project = "project"
 
 var commandEnv = []string{"LANG=C"}
+
+func dialGuest[T io.ReadWriteCloser](dial func() (T, error)) (T, error) {
+	const interval = 25 * time.Millisecond
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		host, err := dial()
+		if err == nil || time.Until(deadline) < interval {
+			return host, err
+		}
+		time.Sleep(interval)
+	}
+}
 
 func run(q request, out *json.Encoder) error {
 	cmd := exec.Command(busybox, q.Cmd...)

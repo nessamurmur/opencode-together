@@ -43,6 +43,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - Run `bun scripts/bot-routines.ts` to see a scheduled prompt reach the same bot chat before and after a server restart.
 
+- The local bot VM backend now selects vfkit on Apple silicon Macs. It requires a separate arm64 Linux guest image.
+
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
 - Project started. Nothing is released yet.

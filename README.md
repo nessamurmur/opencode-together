@@ -86,6 +86,16 @@ Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a s
 
 Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts on a temporary server with a scripted model. The test plugin lets a bot create, list, pause, and delete its own routines. It accepts intervals of at least 15 minutes and reserves up to 96 runs per bot per UTC day.
 
+### Bot VMs on macOS
+
+On Apple silicon, `localBackend()` uses [vfkit](https://github.com/crc-org/vfkit) to boot a Linux VM, run commands, stream logs, and stop the VM. The VM has no network device. It attaches only the disk images in `mounts`, all read-only. On Intel Macs, `probe()` reports `Requires Apple silicon`.
+
+Use `botSpec()` without a bot ID. The vfkit backend rejects persistent home requests because it supports only disposable VMs.
+
+Put `vfkit` on `PATH`. Place an uncompressed arm64 Linux kernel at `botSpec().image` and an initrd with the bot guest agent at `botSpec().disk`. The project does not ship an arm64 guest image.
+
+A real macOS boot has not been verified.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.

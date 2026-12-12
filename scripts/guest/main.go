@@ -85,7 +85,7 @@ func main() {
 		commandEnv = append(commandEnv, "HOME=/home")
 	}
 	startProxy()
-	host, err := vsock(port)
+	host, err := dialGuest(func() (*os.File, error) { return vsock(port) })
 	if err != nil {
 		panic(err)
 	}
