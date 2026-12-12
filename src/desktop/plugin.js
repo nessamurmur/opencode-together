@@ -40,7 +40,7 @@ export default withHost({
       current,
       (session) => {
         const server = session.server
-        const summary = summaryRoom(session)
+        const summary = summaryRoom(session, ctx.options.summaryModel)
         const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } })
         const seat = { room, summary, drafts, key: session.key }
         let history
