@@ -1,10 +1,12 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { SelectRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createSignal, onMount, Show } from "solid-js"
 import type { Bot } from "../bots/store.ts"
 import { retryUnavailable } from "../client.ts"
 import { Together } from "../rpc.ts"
+import { BotView } from "./bot-view.tsx"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted } from "./shared.ts"
 
@@ -50,8 +52,10 @@ export function registerBots(ctx: Plugin.Context) {
 
 function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: LocationRef; back: () => void }) {
   const { dialog } = ctx.ui
+  const dimensions = useTerminalDimensions()
   const rpc = ctx.client.rpc(Together)
   const [bots, setBots] = createSignal<Bot[]>([])
+  const [opened, setOpened] = createSignal<Bot>()
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal("")
   let picker: SelectRenderable | undefined
@@ -87,6 +91,7 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
 
   onMount(() => void refresh())
   ctx.keymap.layer(() => ({
+    enabled: !opened(),
     priority: 1,
     commands: [
       { bind: "n", enabled: !busy(), run: () => refresh(create) },
@@ -95,8 +100,8 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
     ],
   }))
 
-  return (
-    <box flexGrow={1} paddingX={2} paddingY={1} gap={1}>
+  const list = (
+    <box visible={!opened()} flexGrow={1} paddingX={2} paddingY={1} gap={dimensions().height < 14 ? 0 : 1}>
       <text fg={accent(ctx)}>
         <b>Bots</b>
       </text>
@@ -117,7 +122,8 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
             picker = node
           }}
           flexGrow={1}
-          focused={!busy()}
+          focused={!busy() && !opened()}
+          onSelect={(index) => setOpened(bots()[index])}
           options={bots().map((bot) => ({ name: bot.name, description: bot.job, value: bot }))}
           itemSpacing={1}
           textColor={ctx.theme.text.base}
@@ -130,7 +136,17 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
           focusedBackgroundColor={ctx.theme.background.base}
         />
       </Show>
-      <text fg={muted(ctx)}>{bots().length ? "↑↓ select    n new    d delete    esc back" : "n new    esc back"}</text>
+      <text fg={muted(ctx)}>
+        {bots().length ? "↑↓ select    enter open    n new    d delete    esc back" : "n new    esc back"}
+      </text>
     </box>
+  )
+  return (
+    <>
+      {list}
+      <Show when={opened()} keyed>
+        {(bot: Bot) => <BotView ctx={ctx} bot={bot} back={() => setOpened(undefined)} />}
+      </Show>
+    </>
   )
 }
