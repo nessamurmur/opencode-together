@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
 import { OpenCode } from "@opencode/client"
 import { withHost } from "../scripts/bots-ssh.ts"
@@ -22,7 +22,11 @@ async function checkIsolation(botHost?: string) {
   const input = { name: "Reviewer", job: "Review changes" }
   const saved = (await retryUnavailable(() => regular.createBot(input, at))) as Bot
   const chat = await openBotChat(client, saved, location)
-  const file = join(env.HOME, ".config", "opencode", "agents", `${chat.agent}.md`)
+  const config = join(env.HOME, ".config", "opencode")
+  const plugin = join(config, "plugins", "together")
+  const target = readlinkSync(plugin)
+  const agents = join(config, "agents")
+  const file = join(agents, `${chat.agent}.md`)
   const content = readFileSync(file, "utf8")
   const previous = process.env
   process.env = env
@@ -60,16 +64,21 @@ async function checkIsolation(botHost?: string) {
     })
     expect(remaining).toEqual([bot])
     expect(await list()).toEqual([])
-    await regular.deleteBot({ id: saved.id }, at)
-    expect(existsSync(file)).toBe(false)
+    const active = (await rpc.createBot({ name: "Guide", job: "Explain changes" }, guestAt)) as Bot
+    await openBotChat(guest, active, guestAt.location)
   } finally {
     await room.stop()
   }
+  expect(readlinkSync(plugin)).toBe(target)
+  expect(readFileSync(file, "utf8")).toBe(content)
+  expect(readdirSync(agents)).toEqual([`${chat.agent}.md`])
+  await regular.deleteBot({ id: saved.id }, at)
+  expect(existsSync(file)).toBe(false)
 }
 
 if (Bun.which("opencode")) {
   test(
-    "a temporary room cannot change the regular server's SSH bots",
+    "stopping a room after guest bot chat preserves only the host's SSH bots and agents",
     () => withHost((host) => checkIsolation(JSON.stringify(host))),
     30000,
   )
