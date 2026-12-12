@@ -47,11 +47,6 @@ h3 { font-size:clamp(1.25rem,2vw,1.5rem); letter-spacing:-.03em; gap:var(--space
 .walkthrough { min-width:0 }
 video::cue { font-size:max(var(--font-size-xs),100%) }
 .walkthrough figcaption a { white-space:nowrap }
-.poster { display:none }
-@media (prefers-reduced-motion:reduce) {
- .walkthrough video { display:none }
- .poster { display:block }
-}
 
 .example { position:relative; isolation:isolate }
 .example::before { content:""; position:absolute; z-index:-1; inset:-1.5rem -4% 1.7rem; background:
