@@ -8,9 +8,8 @@ import type { ChatEvent, ChatMessage, Member, PresenceEvent } from "../src/rpc.t
 
 test("the Desktop renderer can load the plugin without a process global", async () => {
   const bundle = await Bun.file(new URL("../src/desktop.cjs", import.meta.url)).text()
-  const mod = { exports: {} }
-  runInNewContext(bundle, { module: mod, require })
-  expect(mod.exports).toMatchObject({ default: { setup: expect.any(Function) } })
+  const setup = runInNewContext(`${bundle}\nmodule.exports.default.setup`, { module: {}, require })
+  expect(typeof setup).toBe("function")
 })
 
 const member = (name: string, memberID = name): Member => ({

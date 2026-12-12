@@ -877,8 +877,8 @@ function parseBot(text) {
   if (validID(id) && validText(name) && validText(job))
     return { id, name, job };
 }
-var data = process.env.XDG_DATA_HOME || import_node_path.join(import_node_os.homedir(), ".local", "share");
-function localBotStore(dir = import_node_path.join(data, "opencode", "together", "bots")) {
+var data = () => process.env.XDG_DATA_HOME || import_node_path.join(import_node_os.homedir(), ".local", "share");
+function localBotStore(dir = import_node_path.join(data(), "opencode", "together", "bots")) {
   const ensureDir = () => import_promises.mkdir(dir, { recursive: true, mode: 448 });
   return {
     async list() {
