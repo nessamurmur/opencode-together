@@ -82,7 +82,7 @@ Chat stays on the host's machine and never reaches the coding agent. Only `/summ
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts.
 
-In Desktop's **Side tabs** layout, open a saved session to see **Bots** above the session list. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
+In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
 
 ### Switch room tabs
 
