@@ -248,3 +248,77 @@ test("remote edits on both sides of the Desktop caret keep it collapsed", async 
     expect([input.selectionStart, input.selectionEnd]).toEqual([11, 11])
   })
 })
+
+test("Desktop summarizes only on request and never replaces a teammate's edit", async () => {
+  await together(async ({ page, note, prompts, editor, rpc, session, input }) => {
+    const write = page.children.find((child) => child.children[0] === "Summarize chat · Enter")
+    await write.click()
+    expect(note.textContent).toBe("No room chat to summarize yet.")
+    const snapshot = rpc.snapshot
+    rpc.snapshot = async (seat) => ({
+      ...(await snapshot(seat)),
+      messages: [{ from: { name: "Ada" }, text: "Talk tomorrow?" }],
+    })
+    const sent = []
+    const removed = []
+    const created = []
+    const model = { providerID: "local", model: "notes", variant: "low" }
+    const waiting = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    session.server.data = { session: { get: () => ({}) } }
+    Object.assign(session.server.client, {
+      config: { get: async () => [{ info: { agents: { title: { model } } } }] },
+      session: {
+        async create(options) {
+          created.push(options)
+          return { id: "temporary" }
+        },
+        async prompt(request) {
+          sent.push(request)
+        },
+        async remove({ sessionID }) {
+          removed.push(sessionID)
+        },
+      },
+      experimental: {
+        session: {
+          wait: () => {
+            started.resolve()
+            return waiting.promise
+          },
+        },
+      },
+      message: {
+        list: async () => ({ data: [{ type: "assistant", content: [{ type: "text", text: "Tomorrow." }] }] }),
+      },
+    })
+    const writing = write.click()
+    await started.promise
+    editor.change("Today")
+    await Bun.sleep(0)
+    waiting.resolve()
+    await writing
+    expect(created[0].permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }])
+    expect(created[0].model).toEqual({ providerID: "local", id: "notes", variant: "low" })
+    expect(input.value).toBe("Today")
+    expect(sent).toEqual([{ sessionID: "temporary", text: expect.stringContaining("Ada: Talk tomorrow?") }])
+    expect(removed).toEqual(["temporary"])
+    expect(prompts).toEqual([])
+  })
+})
+
+test("holding Enter does not send a draft that appears after the first keypress", async () => {
+  await together(async ({ input, editor, prompts }) => {
+    const enter = { key: "Enter", preventDefault() {}, stopPropagation() {} }
+    input.onkeydown(enter)
+    editor.change("Meet tomorrow.")
+    await Bun.sleep(0)
+    expect(input.value).toBe("Meet tomorrow.")
+    input.onkeydown({ ...enter, repeat: true })
+    await Bun.sleep(0)
+    expect(prompts).toEqual([])
+    input.onkeydown(enter)
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Bo\nMeet tomorrow."])
+  })
+})

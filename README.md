@@ -78,7 +78,7 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 - Enter sends, Shift+Enter starts a new line and Esc returns to the prompt. Each room keeps its own draft. You can also send with `/chat <message>` from the prompt.
 - A line like **room 2 · 3 new** above the prompt counts unread messages. Scroll to the bottom of chat to clear it. Page Up and Page Down scroll while you type in chat.
 
-Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
+The host stores room chat. A separate model reads it when you choose **Summarize chat** or run `/summary` with an empty draft. Only the summary you send reaches the coding agent.
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
 
