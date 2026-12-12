@@ -170,6 +170,47 @@ test("leaving the session drains queued typing before the old seat leaves", asyn
   })
 })
 
+test("switching sessions keeps queued typing when its first save fails", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const saved = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(async (...args) => {
+        const result = await update(...args)
+        saved.resolve()
+        await release.promise
+        return result
+      })
+      .mockRejectedValueOnce(new Error("transient disconnect"))
+    ada.draft.change("A")
+    await saved.promise
+    ada.draft.change("AB")
+    const leaving = ada.seat.stop()
+    release.resolve()
+    await leaving
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
+test("a queued insertion stays in its word when both adjacent fragments repeat", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("ct.")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      const next = await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "black " } })
+      await bo.seat.update(draftID, { version: next.version, diff: { start: 8, remove: 1, insert: " at noon!" } })
+      return update(...args)
+    })
+    ada.draft.change("cat.")
+    ada.draft.change("chat.")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("black chat at noon!")
+  })
+})
+
 test("a queued insertion stays between two remote changes in one reply", async () => {
   const initial = { draftID: "one", text: "Plan.", version: "v1", editors: [], update: "" }
   const changes: unknown[] = []
