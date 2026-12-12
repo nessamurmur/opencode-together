@@ -9,7 +9,7 @@ export function inviteOrigin(url: string): string | undefined {
     return
   const { hostname, protocol, port } = new URL(url)
   // URL rewrites short, octal and hexadecimal IP addresses.
-  if (hostname !== host.toLowerCase()) return
+  if (!host.startsWith("[") && hostname !== host.toLowerCase()) return
   return `${protocol}//${hostname}:${port || (protocol === "https:" ? "443" : "80")}`
 }
 
@@ -32,9 +32,7 @@ export function inviteLink({ origin, code, sessionID }: InviteLink): string | un
 
 export function parseInvite(link: string): InviteLink | undefined {
   if (!link.startsWith(PAGE)) return
-  const fields = /^(https?:\/\/[^/]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(
-    link.slice(PAGE.length),
-  )
+  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(link.slice(PAGE.length))
   if (!fields) return
   const [, origin, code, sessionID] = fields
   const invite = { origin, code, sessionID }

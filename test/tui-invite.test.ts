@@ -3,7 +3,7 @@ import { parseInvite } from "../src/invite-link.ts"
 import { BAD_PUBLIC_URL, type InviteInput, invite, LAN_WARNING, REFUSED } from "../src/tui/invite.ts"
 
 const input = {
-  urls: ["http://100.64.0.2:4096"],
+  urls: ["https://pair.example.com:4096"],
   code: "A".repeat(22),
   expiresInSeconds: 300,
   sessionID: "ses_room",
@@ -36,7 +36,7 @@ test.each(["http://127.0.0.1:4096", "http://[::1]:4096"])("a local invite to %s 
   expect(made({ urls: [url] }).summary).toContain("only on this machine")
 })
 
-test.each(["http://10.0.0.5:4096", "http://169.254.10.20:4096", "http://[fd00::1]:4096"])(
+test.each(["http://100.64.0.2:4096", "http://10.0.0.5:4096", "http://169.254.10.20:4096", "http://[fd00::1]:4096"])(
   "the host has to choose a trusted LAN before copying %s",
   (url) => {
     const urls = [url]
@@ -53,7 +53,7 @@ test("a proxy replaces every server address and keeps its port", () => {
   const publicUrl = "https://pair.example.com:8443"
   const { line, message } = made({ publicUrl: ` ${publicUrl}/ ` })
   expect(parseInvite(line)?.origin).toBe(publicUrl)
-  expect(message).not.toContain("100.64.")
+  expect(message).not.toContain(input.urls[0])
   expect(made({ publicUrl: "  " })).toEqual(made())
 })
 

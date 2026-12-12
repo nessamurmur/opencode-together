@@ -72,6 +72,7 @@ test("a credential cannot hide in the server URL, session or pairing code", () =
 
 test("origins include the default port and reject ambiguous addresses", () => {
   expect(inviteOrigin("https://EXAMPLE.com/")).toBe("https://example.com:443")
+  expect(inviteOrigin("https://[2001:0db8:0:0:0:0:0:1]:8443")).toBe("https://[2001:db8::1]:8443")
   expect(inviteOrigin("http://[::1]")).toBe("http://[::1]:80")
   for (const host of [
     "010.0.0.1",

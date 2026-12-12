@@ -101,7 +101,7 @@ function inviteOrigin(url) {
   if (!host.startsWith("[") && host.split(".").some((label) => !/^[a-z\d]([a-z\d-]{0,61}[a-z\d])?$/i.test(label)))
     return;
   const { hostname, protocol, port } = new URL(url);
-  if (hostname !== host.toLowerCase())
+  if (!host.startsWith("[") && hostname !== host.toLowerCase())
     return;
   return `${protocol}//${hostname}:${port || (protocol === "https:" ? "443" : "80")}`;
 }
@@ -195,9 +195,9 @@ function isTailnet(origin) {
 }
 
 // src/tui/invite.ts
-var LAN_WARNING = "This LAN uses plain HTTP. Anyone who reads the code can gain full server access.";
+var LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN.";
 var REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone.";
-var BAD_PUBLIC_URL = "OPENCODE_TOGETHER_PUBLIC_URL must be an HTTP or HTTPS origin without credentials, a path, a query or a fragment.";
+var BAD_PUBLIC_URL = "Use an HTTP or HTTPS server address without credentials, a path, a query or a fragment.";
 function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }) {
   if (!sessionID)
     return { kind: "refused", message: "Open a session before you invite someone." };
@@ -209,8 +209,8 @@ function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }
   const origin = local ? origins[0] : origins.find(isTailnet) ?? origins.find((url) => classify(url) === "https") ?? origins.find((url) => classify(url) === "private");
   if (!origin)
     return { kind: "refused", message: REFUSED };
-  if (!insecure && classify(origin) === "private" && !isTailnet(origin))
-    return { kind: "lan", message: `${LAN_WARNING} If you trust this network, run /invite --insecure.` };
+  if (!insecure && classify(origin) === "private")
+    return { kind: "lan", message: `${LAN_WARNING} To continue, run /invite --insecure.` };
   const line = inviteLink({ origin, code, sessionID });
   if (!line)
     return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." };
@@ -289,6 +289,16 @@ function statusText(state) {
     return;
   return state.unavailable ? waiting.unavailable : waiting[state.status];
 }
+async function desktopInvite(session, confirm) {
+  const { client, url } = session.server;
+  const [{ urls }, { code, expires_in }] = await Promise.all([client.server.info(), client.server.pair()]);
+  const publicUrl = /^https:\/\//i.test(url) ? url : undefined;
+  const input = { urls, publicUrl, code, expiresInSeconds: expires_in, sessionID: session.id };
+  const made = invite(input);
+  if (made.kind !== "lan")
+    return made;
+  return await confirm() ? invite({ ...input, insecure: true }) : undefined;
+}
 function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
   const { room, drafts, key } = seat;
   const mobile = panel.placement() === "mobile";
@@ -301,17 +311,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
       return;
     share.disabled = true;
     try {
-      const server = session.server.client.server;
-      const [{ urls }, { code, expires_in }] = await Promise.all([server.info(), server.pair()]);
-      const input = { urls, code, expiresInSeconds: expires_in, sessionID: session.id };
-      let made = invite(input);
-      if (made.kind === "lan") {
-        const title = "Do you trust this network?";
-        if (!await ctx.dialogs.confirm({ title, description: LAN_WARNING, confirm: "Copy link" }))
-          return;
-        made = invite({ ...input, insecure: true });
-      }
-      if (ctx.sessions.current()?.key !== key)
+      const made = await desktopInvite(session, () => ctx.dialogs.confirm({ title: "Do you trust this network?", description: LAN_WARNING, confirm: "Copy link" }));
+      if (!made || ctx.sessions.current()?.key !== key)
         return;
       if (made.kind !== "line")
         return ctx.toast.show({ title: made.message, variant: "error" });
@@ -362,7 +363,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     }
   };
   const { tabs, select } = tabStrip(pages, show);
-  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, share, close), tabs, ...Object.values(pages));
+  const header = el("header", "", el("b", "", "Room"), count, share, close);
+  root.replaceChildren(exit, note, header, tabs, ...Object.values(pages));
   const shortcut = (event) => {
     if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
       return;

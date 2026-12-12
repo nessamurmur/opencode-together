@@ -36,10 +36,10 @@ test("prefer the tailnet in any order, require LAN consent and never leak an alt
       expect(allowed).toContain(fields.origin)
       expect(urls).toContain(fields.origin)
       expect(fields.code).toBe(code)
-      if (preferred === lan) expect(insecure).toBe(true)
+      if (preferred === lan || preferred === tailnet) expect(insecure).toBe(true)
       for (const url of urls) if (url !== fields.origin) expect(result.message).not.toContain(url)
     } else {
-      if (preferred === lan && !insecure) expect(result.kind).toBe("lan")
+      if ((preferred === lan || preferred === tailnet) && !insecure) expect(result.kind).toBe("lan")
       else expect(allowed).toHaveLength(0)
       expect(result.message).not.toContain(code)
       for (const url of urls) expect(result.message).not.toContain(url)

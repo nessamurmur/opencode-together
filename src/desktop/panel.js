@@ -25,6 +25,16 @@ function statusText(state) {
   return state.unavailable ? waiting.unavailable : waiting[state.status]
 }
 
+export async function desktopInvite(session, confirm) {
+  const { client, url } = session.server
+  const [{ urls }, { code, expires_in }] = await Promise.all([client.server.info(), client.server.pair()])
+  const publicUrl = /^https:\/\//i.test(url) ? url : undefined
+  const input = { urls, publicUrl, code, expiresInSeconds: expires_in, sessionID: session.id }
+  const made = invite(input)
+  if (made.kind !== "lan") return made
+  return (await confirm()) ? invite({ ...input, insecure: true }) : undefined
+}
+
 function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
   const { room, drafts, key } = seat
   const mobile = panel.placement() === "mobile"
@@ -41,16 +51,10 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     if (session?.key !== key) return
     share.disabled = true
     try {
-      const server = session.server.client.server
-      const [{ urls }, { code, expires_in }] = await Promise.all([server.info(), server.pair()])
-      const input = { urls, code, expiresInSeconds: expires_in, sessionID: session.id }
-      let made = invite(input)
-      if (made.kind === "lan") {
-        const title = "Do you trust this network?"
-        if (!(await ctx.dialogs.confirm({ title, description: LAN_WARNING, confirm: "Copy link" }))) return
-        made = invite({ ...input, insecure: true })
-      }
-      if (ctx.sessions.current()?.key !== key) return
+      const made = await desktopInvite(session, () =>
+        ctx.dialogs.confirm({ title: "Do you trust this network?", description: LAN_WARNING, confirm: "Copy link" }),
+      )
+      if (!made || ctx.sessions.current()?.key !== key) return
       if (made.kind !== "line") return ctx.toast.show({ title: made.message, variant: "error" })
       await ctx.system.copy(made.line)
       ctx.toast.show({ title: "Invite link copied", description: made.summary, variant: "success" })
@@ -99,13 +103,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     }
   }
   const { tabs, select } = tabStrip(pages, show)
-  root.replaceChildren(
-    exit,
-    note,
-    el("header", "", el("b", "", "Room"), count, share, close),
-    tabs,
-    ...Object.values(pages),
-  )
+  const header = el("header", "", el("b", "", "Room"), count, share, close)
+  root.replaceChildren(exit, note, header, tabs, ...Object.values(pages))
   const shortcut = (event) => {
     if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
       return

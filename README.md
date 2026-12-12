@@ -55,7 +55,7 @@ The part after `#` contains the server address and port, a one-time code, the se
 
 Invites prefer Tailscale. To choose a specific network, bind the server to its address when you start it. A loopback link works only on the host machine.
 
-On a LAN, plain HTTP exposes the pairing code to anyone who can read the traffic. Only on a trusted LAN, confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
+Plain HTTP exposes the pairing code to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
 
 ### Names, roster and chat
 
@@ -126,7 +126,7 @@ Install the same plugin folder on the Desktop machine. Open a session and choose
 
 If your server sits behind an https reverse proxy, such as Caddy, nginx, Cloudflare Tunnel or `tailscale serve`, the server only knows its own plain `http://` address, so `/invite` either refuses it or hands out a plain `http://` address that skips your proxy. Set `OPENCODE_TOGETHER_PUBLIC_URL` to the proxy's address where you start the terminal UI, and `/invite` uses that address instead of the server's own.
 
-The proxy must pass every path through to the server.
+Desktop uses the HTTPS address you connected to. The proxy must pass every path through to the server.
 
 ```sh
 OPENCODE_PASSWORD='a long password' opencode serve --hostname 127.0.0.1 --port 4096

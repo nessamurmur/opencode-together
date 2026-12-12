@@ -18,10 +18,9 @@ export type Invite =
   | { readonly kind: "line"; readonly line: string; readonly summary: string; readonly message: string }
   | { readonly kind: "refused" | "lan"; readonly message: string }
 
-export const LAN_WARNING = "This LAN uses plain HTTP. Anyone who reads the code can gain full server access."
+export const LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN."
 export const REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone."
-export const BAD_PUBLIC_URL =
-  "OPENCODE_TOGETHER_PUBLIC_URL must be an HTTP or HTTPS origin without credentials, a path, a query or a fragment."
+export const BAD_PUBLIC_URL = "Use an HTTP or HTTPS server address without credentials, a path, a query or a fragment."
 
 export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
   if (!sessionID) return { kind: "refused", message: "Open a session before you invite someone." }
@@ -36,8 +35,8 @@ export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, ins
       origins.find((url) => classify(url) === "https") ??
       origins.find((url) => classify(url) === "private"))
   if (!origin) return { kind: "refused", message: REFUSED }
-  if (!insecure && classify(origin) === "private" && !isTailnet(origin))
-    return { kind: "lan", message: `${LAN_WARNING} If you trust this network, run /invite --insecure.` }
+  if (!insecure && classify(origin) === "private")
+    return { kind: "lan", message: `${LAN_WARNING} To continue, run /invite --insecure.` }
 
   const line = inviteLink({ origin, code, sessionID })
   if (!line) return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." }
