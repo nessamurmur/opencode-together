@@ -34,7 +34,7 @@ export const REFUSED = [
 // Three lines, like REFUSED. It never echoes the setting's value.
 export const BAD_PUBLIC_URL = [
   "No invite made. OPENCODE_TOGETHER_PUBLIC_URL isn't a usable address.",
-  "It must be only an http or https scheme, a host and an optional port, such as https://opencode.example.com, with no user name, password, path, query or #fragment.",
+  "It must be only a scheme, a host and an optional port, such as https://opencode.example.com, with no user name, password, path, query or #fragment.",
   "Fix it and restart OpenCode, or unset it to invite to this server's own address.",
 ].join("\n")
 

@@ -333,7 +333,7 @@ test.each([
 
 test("the bad public URL error names the setting and what it needs", () => {
   expect(BAD_PUBLIC_URL).toContain("OPENCODE_TOGETHER_PUBLIC_URL")
-  expect(BAD_PUBLIC_URL).toContain("http or https scheme")
+  expect(BAD_PUBLIC_URL).toContain("only a scheme, a host and an optional port")
   expect(BAD_PUBLIC_URL).toContain("no user name, password, path, query or #fragment")
   expect(BAD_PUBLIC_URL.split("\n")).toHaveLength(3)
 })
