@@ -1218,6 +1218,34 @@ var css = `
 }
 `;
 
+// src/summary.ts
+function summaryPrompt(lines) {
+  return [
+    "Summarize this chat between people working together on a coding task.",
+    "Write a short, neutral summary in plain text, at most 8 lines, with three parts:",
+    "Decisions, Open questions, and Next step (the one they agreed on, or none).",
+    "Use only what the messages say. Do not add advice. Do not use tools.",
+    "",
+    "Chat:",
+    ...lines.map((line) => `${line.name}: ${line.text}`)
+  ].join(`
+`);
+}
+function parseModel(value) {
+  if (typeof value !== "string")
+    return;
+  const cut = value.indexOf("/");
+  return cut > 0 && cut < value.length - 1 ? { providerID: value.slice(0, cut), id: value.slice(cut + 1) } : undefined;
+}
+function pickModel(option, small, session) {
+  if (option === undefined)
+    return small ?? session;
+  const model = parseModel(option);
+  if (!model)
+    throw new Error("Set summaryModel as provider/model, for example ollama/llama3.2.");
+  return model;
+}
+
 // src/desktop/summary.js
 init_dom();
 init_room();
@@ -1266,7 +1294,31 @@ function merge(input, before, after) {
   input.value = after;
   input.setSelectionRange(...selection);
 }
-function summaryRoom(session) {
+async function summarize({ server, id, location }, option, messages) {
+  const { client } = server;
+  const config = await client.config.get({ location });
+  const small = config.map((entry) => entry.info?.agents?.title?.model).filter(Boolean).at(-1);
+  const model = pickModel(option, typeof small === "object" ? { providerID: small.providerID, id: small.model, variant: small.variant } : parseModel(small), server.data.session.get(id)?.model);
+  const { id: sessionID } = await client.session.create({
+    location: { directory: location.directory },
+    title: "Room summary (temporary)",
+    model,
+    permissions: [{ action: "*", resource: "*", effect: "deny" }]
+  });
+  try {
+    const text = summaryPrompt(messages.map(({ from, text }) => ({ name: from.name, text })));
+    await client.session.prompt({ sessionID, text });
+    await client.experimental.session.wait({ sessionID });
+    const { data } = await client.message.list({ sessionID, type: "assistant", order: "desc", limit: 1 });
+    const result = data[0]?.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim();
+    if (!result)
+      throw new Error("The model sent back no summary.");
+    return result;
+  } finally {
+    await client.session.remove({ sessionID }).catch(() => {});
+  }
+}
+function summaryRoom(session, option) {
   const { id: room, location } = session;
   const method = Together.methods.say;
   const client = session.server.client.rpc({
@@ -1277,10 +1329,13 @@ function summaryRoom(session) {
   const heading = el("b", "", "Opening summary…");
   const note = el("p");
   note.role = "status";
-  const input = Object.assign(el("textarea"), { ariaLabel: "Room summary", placeholder: "Type together" });
+  const input = el("textarea");
+  input.ariaLabel = "Room summary";
   input.style.maxHeight = "none";
   const send = el("button", "send", "Send");
   const hint = el("div", "hint");
+  const help = el("p", "", "Type together or let a separate model summarize the room chat.");
+  const write = el("button", "more", "Summarize chat · Enter");
   let seat, draft, receipt, sending, opening, refresh;
   let pending = Promise.resolve();
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
@@ -1292,6 +1347,7 @@ function summaryRoom(session) {
     input.readOnly = !draft || !!sender || sending;
     send.hidden = !input.value || !!sender;
     send.disabled = input.readOnly || !input.value.trim();
+    help.hidden = write.hidden = !draft || !!input.value;
     hint.textContent = sender ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
   }
   async function sync() {
@@ -1356,6 +1412,30 @@ function summaryRoom(session) {
       draw();
     });
   }
+  write.onclick = async () => {
+    const { draftID, version } = draft;
+    note.textContent = "";
+    write.disabled = true;
+    write.textContent = "Writing a summary…";
+    try {
+      const { messages } = await call("snapshot");
+      if (!messages.length) {
+        note.textContent = "No room chat to summarize yet.";
+        return;
+      }
+      const insert = await summarize(session, option, messages);
+      if (seat && !draft.sentBy && draft.draftID === draftID && !input.value) {
+        await call("update", { draftID, version, expectedVersion: version, diff: { start: 0, remove: 0, insert } });
+        flush();
+      }
+    } catch {
+      note.textContent = "Couldn't write a summary, so nothing was sent.";
+    } finally {
+      draw();
+      write.disabled = false;
+      write.textContent = "Summarize chat · Enter";
+    }
+  };
   input.oninput = () => {
     note.textContent = "";
     flush();
@@ -1369,7 +1449,12 @@ function summaryRoom(session) {
       return;
     event.preventDefault();
     event.stopPropagation();
-    send.click();
+    if (event.repeat)
+      return;
+    if (input.value)
+      send.click();
+    else
+      write.click();
   };
   const off = client.events.on("summary", ({ data }) => {
     if (data.room !== room || data.summary.draftID !== draft?.draftID || draft.sentBy)
@@ -1402,7 +1487,7 @@ function summaryRoom(session) {
         note.textContent = "";
       }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
-      page.replaceChildren(heading, note, input, hint, send);
+      page.replaceChildren(heading, note, help, write, input, hint, send);
       flush();
       if (!document.activeElement?.matches(":focus-visible"))
         input.focus();
@@ -1445,7 +1530,7 @@ var plugin_default = withHost({
     };
     createKeyed(current, (session) => {
       const server = session.server;
-      const summary = summaryRoom(session);
+      const summary = summaryRoom(session, ctx.options.summaryModel);
       const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } });
       const seat = { room, summary, drafts, key: session.key };
       let history;
