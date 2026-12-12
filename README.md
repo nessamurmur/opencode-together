@@ -86,7 +86,9 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
 
-Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** and **Diff** do not show session data yet.
+Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Diff** does not show session data yet.
+
+Open **Plan** to follow the agent's tasks and their status. The list updates each time the agent uses `todowrite` in this session. OpenCode 2.5.1 leaves that tool off by default, so you may see an empty list.
 
 ### Send a chat summary to the agent
 

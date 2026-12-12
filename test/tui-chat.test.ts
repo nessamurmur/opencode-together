@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { EventEmitter } from "node:events"
 import type { Plugin } from "@opencode/plugin/tui"
 import { BoxRenderable } from "@opentui/core"
 import "@opentui/solid/preload"
@@ -17,6 +18,8 @@ const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
 
 function openChat(draft = { text: "" }, send = async () => true, summary?: { text: string; finish(): void }) {
   const sessionID = crypto.randomUUID()
+  const events = new EventEmitter()
+  const history: unknown[] = []
   let failOnce = false
   const errors: string[] = []
   const [width, drag] = createSignal(67)
@@ -28,6 +31,13 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
     const renderer = useRenderer()
     const ctx = {
       renderer,
+      client: { message: { list: async () => ({ data: history, cursor: {} }) } },
+      data: {
+        on(type: string, listener: () => void) {
+          events.on(type, listener)
+          return () => events.off(type, listener)
+        },
+      },
       themeMode: "dark",
       theme: {
         text: {
@@ -107,6 +117,11 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
     fullscreen,
     errors,
     setMembers,
+    write(todos: { content: string; status: string }[]) {
+      const tool = { type: "tool", name: "todowrite", state: { status: "completed", input: { todos } } }
+      history.unshift({ type: "assistant", content: [tool] })
+      events.emit("session.tool.success", { data: { sessionID, metadata: { todos } } })
+    },
     failNextSave() {
       failOnce = true
     },
@@ -114,6 +129,27 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
 }
 
 const dimensions = { width: 160, height: 32 }
+
+test("Alt+3 shows the agent's next todo list without reopening Plan", async () => {
+  const chat = openChat()
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  screen.mockInput.pressKey("3", { meta: true })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("No plan to show")
+  chat.write([
+    { content: "Read the notes", status: "completed" },
+    { content: "Check the examples", status: "in_progress" },
+    { content: "Publish the draft", status: "pending" },
+  ])
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(
+    /Completed · Read the notes.*In progress · Check the examples.*Pending · Publish the draft/s,
+  )
+  chat.write([])
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("No plan to show")
+})
 
 for (const tab of ["Chat", "Summary"] as const) {
   for (const via of ["keyboard", "mouse"]) {

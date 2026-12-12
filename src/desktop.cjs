@@ -833,6 +833,100 @@ ${line}`;
 // src/desktop/panel.js
 init_dom();
 
+// src/plan-todos.ts
+var labels = { completed: "Completed", in_progress: "In progress", pending: "Pending", cancelled: "Cancelled" };
+var loading = { notice: "Loading plan…" };
+var statusLabel = (todo) => labels[todo.status];
+function isTodo(item) {
+  return !!item && typeof item === "object" && !Array.isArray(item) && typeof item.content === "string" && typeof item.status === "string" && Object.hasOwn(labels, item.status);
+}
+function latestTodos(messages) {
+  for (const message of messages) {
+    if (message.type !== "assistant")
+      continue;
+    for (const part of message.content.toReversed()) {
+      if (part.type !== "tool" || part.name !== "todowrite" || part.state.status !== "completed")
+        continue;
+      const todos = part.state.input.todos;
+      if (Array.isArray(todos) && todos.every(isTodo))
+        return todos;
+    }
+  }
+}
+async function readPlan(client, sessionID, signal) {
+  let cursor;
+  const limit = 50;
+  do {
+    const page = await client.message.list({ sessionID, limit, type: "assistant", ...cursor ? { cursor } : { order: "desc" } }, { signal });
+    const todos = latestTodos(page.data);
+    if (todos)
+      return todos;
+    cursor = page.data.length === limit ? page.cursor.next ?? undefined : undefined;
+  } while (cursor && !signal.aborted);
+  return [];
+}
+function watchPlan({ client, data }, sessionID, draw) {
+  let request;
+  const refresh = async () => {
+    request?.abort();
+    request = new AbortController;
+    const { signal } = request;
+    try {
+      const todos = await readPlan(client, sessionID, signal);
+      if (!signal.aborted)
+        draw(todos.length ? { todos } : { notice: "No plan to show" });
+    } catch {
+      if (!signal.aborted)
+        draw({ notice: "Could not load the plan. Reopen Plan to try again." });
+    }
+  };
+  const offWrite = data.on("session.tool.success", ({ data }) => {
+    if (data.sessionID === sessionID && Array.isArray(data.metadata?.todos))
+      refresh();
+  });
+  const offRevert = data.on("session.revert.committed", ({ data }) => {
+    if (data.sessionID === sessionID)
+      refresh();
+  });
+  const offConnect = data.on("server.connected", refresh);
+  refresh();
+  return () => {
+    request.abort();
+    offWrite();
+    offRevert();
+    offConnect();
+  };
+}
+
+// src/desktop/plan.js
+init_dom();
+function planPage(session, onCleanup) {
+  const page = el("div", "page log");
+  page.style.overflowWrap = "anywhere";
+  let stop;
+  onCleanup(() => stop?.());
+  return {
+    page,
+    show(visible) {
+      if (!visible || page.hidden) {
+        stop?.();
+        stop = undefined;
+      } else if (!stop) {
+        page.replaceChildren(loading.notice);
+        stop = watchPlan(session.server, session.id, (plan) => {
+          if (plan.notice)
+            return page.replaceChildren(plan.notice);
+          page.replaceChildren(...plan.todos.map((todo) => {
+            const row = el("p", "", el("b", "", statusLabel(todo)), " · ", todo.content);
+            row.style.marginBottom = "12px";
+            return row;
+          }));
+        });
+      }
+    }
+  };
+}
+
 // src/desktop/tabs.js
 init_dom();
 function tabStrip(pages, onSelect) {
@@ -971,15 +1065,17 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   const footer = el("footer", "", error, el("div", "field", input, send), hint, help);
   const chat = el("div", "page", list, log, footer);
   const notice = (title, body) => el("div", "page", el("div", "notice", el("b", "", title), el("p", "", body)));
+  const plan = planPage(ctx.sessions.current(), onCleanup);
   const pages = {
     Chat: chat,
     Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
-    Plan: notice("No plan to show", "Session tasks aren't available here yet."),
+    Plan: plan.page,
     Diff: notice("No changes to show", "Session changes aren't available here yet.")
   };
   let expanded = false;
   let pinned = true;
   const show = () => {
+    plan.show(panel.visible());
     if (panel.visible() && !chat.hidden && pinned) {
       setCount(0);
       requestAnimationFrame(bottom);
