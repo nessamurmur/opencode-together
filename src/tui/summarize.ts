@@ -1,5 +1,9 @@
 // /summary without the UI: a throwaway session writes the summary, a person edits it, and only `forAgent`'s
 // message reaches the coding session. No Solid, so a fake client can drive the whole flow in a test.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import type { LocationRef, OpenCodeClient } from "@opencode/client"
 import {
   type ChatLine,
@@ -17,7 +21,7 @@ type Client = OpenCodeClient
 /** The part of the SDK client the summary flow uses. */
 export type SummaryClient = {
   readonly config: Pick<Client["config"], "get">
-  readonly session: Pick<Client["session"], "create" | "prompt" | "remove">
+  readonly session: Pick<Client["session"], "create" | "prompt" | "remove" | "list" | "active">
   readonly message: Pick<Client["message"], "list">
   readonly experimental: { readonly session: Pick<Client["experimental"]["session"], "wait"> }
 }
@@ -35,6 +39,47 @@ export type SummaryOptions = {
   readonly sessionModel?: ModelRef
   /** Shows the draft for editing. Resolves to the edited text, or undefined when the person cancels. */
   readonly edit: (draft: string) => Promise<string | undefined>
+}
+
+const SUMMARY_TITLE = "Room summary (temporary)"
+
+function writerDirectory() {
+  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state")
+  return join(state, "opencode-together", "summaries")
+}
+
+// Servers can share the session database but only see their own running models.
+async function writerExited(id: string) {
+  if (!/^ses_[0-9a-f-]{36}$/.test(id)) return false
+  const pid = Number(await readFile(join(writerDirectory(), id), "utf8").catch(() => undefined))
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH"
+  }
+}
+
+async function removeSummary(session: SummaryClient["session"], sessionID: string, marker: string) {
+  await session.remove({ sessionID })
+  rmSync(marker, { force: true })
+}
+
+async function cleanUpSummaries(session: SummaryClient["session"], directory: string) {
+  let cursor: string | undefined
+  do {
+    const page = await session.list({ directory, search: SUMMARY_TITLE, cursor })
+    const leftovers = page.data.filter((item) => item.metadata?.["together.summary"] === item.id)
+    if (leftovers.length) {
+      const active = await session.active()
+      for (const { id } of leftovers) {
+        if (!active[id] && (await writerExited(id)))
+          await removeSummary(session, id, join(writerDirectory(), id)).catch(() => undefined)
+      }
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
 }
 
 export async function summarize(options: SummaryOptions): Promise<Outcome> {
@@ -62,12 +107,24 @@ export async function writeSummary({
   sessionModel,
 }: Omit<SummaryOptions, "sessionID" | "from" | "edit">): Promise<string> {
   const model = pickModel(option, await smallModel(client, location), sessionModel)
-  const scratch = await client.session.create({
-    location: { directory: location.directory },
-    title: "Room summary (temporary)",
-    permissions: [{ action: "*", resource: "*", effect: "deny" }],
-    ...(model ? { model } : {}),
-  })
+  await cleanUpSummaries(client.session, location.directory).catch(() => undefined)
+  const id = `ses_${crypto.randomUUID()}`
+  const marker = join(writerDirectory(), id)
+  mkdirSync(writerDirectory(), { recursive: true, mode: 0o700 })
+  writeFileSync(marker, String(process.pid), { flag: "wx", mode: 0o600 })
+  const scratch = await client.session
+    .create({
+      id,
+      metadata: { "together.summary": id },
+      location: { directory: location.directory },
+      title: SUMMARY_TITLE,
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+      ...(model ? { model } : {}),
+    })
+    .catch((error) => {
+      rmSync(marker, { force: true })
+      throw error
+    })
   try {
     await client.session.prompt({ sessionID: scratch.id, text: summaryPrompt(lines) })
     await client.experimental.session.wait({ sessionID: scratch.id })
@@ -85,7 +142,7 @@ export async function writeSummary({
       )
     return text
   } finally {
-    await client.session.remove({ sessionID: scratch.id }).catch(() => undefined)
+    await removeSummary(client.session, scratch.id, marker).catch(() => undefined)
   }
 }
 
