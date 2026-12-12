@@ -1,0 +1,225 @@
+import { expect, test } from "bun:test"
+import type { Plugin } from "@opencode/plugin/tui"
+import { BoxRenderable } from "@opentui/core"
+import "@opentui/solid/preload"
+import { PALETTE } from "../src/palette.ts"
+import { senderLabels } from "../src/tui/view.ts"
+
+const { testRender, useRenderer } = await import("@opentui/solid")
+const { createSignal, createEffect } = await import("solid-js")
+// Babel installs its own stack formatter when compiling JSX. Restore Bun's for Hegel's call-site lookup.
+const { prepareStackTrace, stackTraceLimit } = Error
+const { Chat } = await import("../src/tui/plugin.tsx")
+Object.assign(Error, { prepareStackTrace, stackTraceLimit })
+
+const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
+const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
+
+function openChat(draft = { text: "" }, send = async () => true) {
+  const sessionID = crypto.randomUUID()
+  let failOnce = false
+  const errors: string[] = []
+  const [width, drag] = createSignal(67)
+  const [fullscreen, takeover] = createSignal(false)
+  const [members, setMembers] = createSignal([me, ...peers])
+  const messages = [me, ...peers].map((from, i) => ({ from, at: i, id: String(i), text: "Hello" }))
+  const render = () => {
+    const renderer = useRenderer()
+    const ctx = {
+      renderer,
+      themeMode: "dark",
+      theme: {
+        text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
+        background: { base: "#000000", raised: { high: "#333333" } },
+        border: { base: "#444444" },
+      },
+      keymap: { layer() {} },
+      ui: { toast: { show: ({ message }: { message: string }) => errors.push(message) } },
+      storage: {
+        store: () => [
+          draft,
+          async (update: (d: typeof draft) => void) => {
+            if (failOnce) {
+              failOnce = false
+              throw new Error("disk full")
+            }
+            update(draft)
+          },
+        ],
+      },
+    } as unknown as Plugin.Context
+    const split = new BoxRenderable(renderer, { flexDirection: "row", width: 160 - 42, height: "100%" })
+    split.add(new BoxRenderable(renderer, { id: "session-pane", flexGrow: 1 }))
+    const panel = new BoxRenderable(renderer, { width: width() })
+    split.add(panel)
+    createEffect(() => {
+      panel.width = width()
+    })
+    panel.add(
+      Chat({
+        ctx,
+        sessionID,
+        view: () => ({
+          status: "joined",
+          room: sessionID,
+          me: me.memberID,
+          members: members(),
+          messages,
+        }),
+        focused: true,
+        get fullscreen() {
+          return fullscreen()
+        },
+        get width() {
+          return width()
+        },
+        takeover: () => takeover(true),
+        close() {},
+        read() {},
+        mount() {},
+        send,
+      }),
+    )
+    return split
+  }
+  return {
+    render,
+    drag,
+    fullscreen,
+    errors,
+    setMembers,
+    failNextSave() {
+      failOnce = true
+    },
+  }
+}
+
+const dimensions = { width: 160, height: 32 }
+
+test("a single Sam needs only an initial and a name", () => {
+  const label = senderLabels([me, peers[0]], me.memberID)
+  expect(label(peers[0])).toBe("[S] Sam")
+  expect(label(peers[0], "message")).toBe("[S] Sam")
+})
+
+test("your row keeps (you) and only your messages say You when names match", () => {
+  const label = senderLabels(peers, peers[0].memberID)
+  expect(label(peers[0])).toBe("[S] Sam (you)")
+  expect(label(peers[0], "message")).toBe("[S] You")
+  expect(label(peers[1])).toBe("[S] Sam (owl)")
+})
+
+test("a repeated palette entry uses join order and skips numbers already in a name", () => {
+  const first = peers[0]
+  const second = { ...first, memberID: "second" }
+  const label = senderLabels([me, first, second], me.memberID)
+  expect(label(first)).toBe("[S] Sam (turtle)")
+  expect(label(second)).toBe("[S] Sam 2")
+  const other = { ...peers[1], name: "Sam 2" }
+  const crowded = senderLabels([me, first, second, other], me.memberID)
+  expect(crowded(second)).toBe("[S] Sam 3")
+  expect(crowded(other)).toBe("[S] Sam 2")
+})
+
+test("the roster and message headers use palette words only while names match", async () => {
+  const chat = openChat()
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  const frame = screen.captureCharFrame()
+  expect(frame).toContain("[A] Ada (you)")
+  expect(frame).toContain("[A] You")
+  for (const word of ["turtle", "owl"]) expect(frame.split(`[S] Sam (${word})`).length - 1).toBe(2)
+  for (const member of [me, ...peers]) expect(frame).not.toContain(member.icon)
+  chat.setMembers([me, peers[0]])
+  await screen.flush()
+  const after = screen.captureCharFrame()
+  expect(after).not.toContain("[S] Sam (")
+  expect(after.split("[S] Sam").length - 1).toBe(3)
+})
+
+test("with 42 vertical tab columns, a divider drag leaves 50 session cells or opens fullscreen", async () => {
+  const chat = openChat()
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  await Bun.sleep(80)
+  expect(chat.fullscreen()).toBe(false)
+  chat.drag(73)
+  await screen.flush()
+  await Bun.sleep(80)
+  expect(chat.fullscreen()).toBe(true)
+})
+
+test("a draft write failure is reported and the next edit survives reopening", async () => {
+  const draft = { text: "" }
+  const chat = openChat(draft)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    chat.failNextSave()
+    await screen.mockInput.typeText("o")
+    await screen.flush()
+    expect(chat.errors).toEqual(["Couldn't save your draft. It stays here until you close OpenCode."])
+    expect(screen.captureCharFrame()).toContain("> o")
+    expect(draft.text).toBe("")
+    await screen.mockInput.typeText("k")
+    await screen.flush()
+    expect(draft.text).toBe("ok")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> ok")
+})
+
+test("a failed save keeps the latest draft when the pane reopens", async () => {
+  const draft = { text: "a" }
+  const chat = openChat(draft)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain("> a")
+    chat.failNextSave()
+    await screen.mockInput.typeText("b")
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain("> ab")
+    expect(draft.text).toBe("a")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> ab")
+})
+
+test("a sent message does not reappear as a draft when the pane reopens", async () => {
+  const draft = { text: "" }
+  const chat = openChat(draft)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    await screen.mockInput.typeText("hello")
+    await screen.flush()
+    expect(draft.text).toBe("hello")
+    screen.mockInput.pressEnter()
+    await screen.flush()
+    expect(draft.text).toBe("")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> Message the room")
+})
+
+test("a send that finishes after another edit keeps the newer draft", async () => {
+  const draft = { text: "a" }
+  const sending = Promise.withResolvers<boolean>()
+  const chat = openChat(draft, () => sending.promise)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    screen.mockInput.pressEnter()
+    await screen.mockInput.typeText("b")
+    sending.resolve(true)
+    await screen.flush()
+    expect(draft.text).toBe("ab")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> ab")
+})

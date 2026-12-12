@@ -8,7 +8,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.
 - OpenCode Desktop shows the room's roster and chat. A "in the room" pill above the composer opens the people in the session you are looking at, with their icon, initial and name, and a box to chat. It works with a room hosted on another server.
-- The terminal UI shows who is in the session's room in the sidebar (icon, initial and name, with colour as an extra cue) and adds a chat panel. `/room` lists the room and `/room name <name>` changes your name; `/chat` opens the panel and `/chat <message>` sends. Set your name with `OPENCODE_TOGETHER_NAME`.
+- The terminal UI shows who is in the session's room in the sidebar and adds a chat panel. Labels show an initial and name, with a word or number to distinguish people who share a name. `/room` lists the room and `/room name <name>` changes your name; `/chat` opens the panel and `/chat <message>` sends. Set your name with `OPENCODE_TOGETHER_NAME`.
 - CI model-checks the room protocol with TLA+, so a change that shows an expired member, lets chat reach the session or breaks the chat cap fails the build. Run it locally with `tla/check.sh`.
 - CI drives the real terminal UI with [Bombadil](https://github.com/antithesishq/bombadil) and fails, showing the screen, when you drop out of the roster, sent chat does not show in the chat panel or lands in the prompt or transcript, or an error appears. Run it locally with `bombadil/check.sh`.
 - Tests: property tests with Hegel check presence expiry, chat retention, the palette and name cleaning on generated inputs, and run in CI with the rest of the tests.
@@ -23,3 +23,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Clearer wording for `/summary` in the terminal UI: the palette description follows the order of the steps, the error toast says nothing was sent and gives the reason, and the temporary summarizer session is titled "Room summary (temporary)" in the session list.
 - Desktop now docks chat in a pinned Room tab with unread counts, a draft for each session and a separate view on narrow screens.
 - Fixed: OpenCode Desktop now shows chat sent in the same millisecond in the order it was sent, as the terminal UI does.
+- The terminal UI docks room chat beside the session and opens it full screen on narrow terminals. Ctrl+Alt+R toggles chat and Ctrl+Alt+M focuses a draft for the room. If a draft fails to save, you can reopen the pane and keep typing until you close OpenCode.

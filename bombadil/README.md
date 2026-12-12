@@ -6,10 +6,11 @@ The rules are the exported properties in [`specification.ts`](specification.ts):
 
 | Property                                | What it checks                                                                                            |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `localPersonAlwaysInRoster`             | Once the room has joined, the roster lists you with your icon, initial, name and "(you)".                 |
+| `localPersonAlwaysInRoster`             | Once the room has joined, the roster lists you with your initial, name and "(you)".                       |
 | `roomShowsConnectingOrPeople`           | While the room loads it says "Connecting to the room…"; after that it lists people, never an error.       |
 | `roomAlwaysOnScreen`                    | Once OpenCode is ready, the room is in the sidebar or chat panel unless a dialog covers it.               |
 | `roomJoinsWithin45Seconds`              | The plugin loads and you join the room.                                                                   |
+| `roomCanClose`                          | Chat opens and closes again with the local member visible in the sidebar.                                 |
 | `sentChatShowsInChatPanel`              | A message you send shows in the chat panel within 10 seconds.                                             |
 | `openChatPanelKeepsMeAndInputOnScreen`  | An open chat panel lists you and shows where to write, however many people are in the room.               |
 | `chatReachesThePanelWithin60Seconds`    | The run opens the chat panel and a message reaches it, so the chat checks are not met by sending nothing. |

@@ -66,7 +66,14 @@ A plain `http://` line that leaves this machine still crosses the network unencr
 
 Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before pasting the line. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
 
-The room's roster is in the session sidebar, and `/room` lists it. `/chat` opens the chat panel and `/chat <message>` sends. Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a model, a separate one; see below.
+The session sidebar and `/room` list the people in the room. To chat while the agent works, use these terminal commands.
+
+- **Room chat** (Ctrl+Alt+R or `/chat`) toggles the pane. Drag the divider to resize it. Chat takes the whole screen if the two panes have fewer than 108 columns available or the session would have fewer than 50. Vertical tabs count against the available space.
+- **Message the room** (Ctrl+Alt+M) puts the cursor in chat. If your terminal intercepts either shortcut, find both commands in the command palette (Ctrl+P).
+- Enter sends, Shift+Enter starts a new line and Esc returns to the prompt. Each room keeps its own draft. You can also send with `/chat <message>` from the prompt.
+- A line like **room 2 · 3 new** above the prompt counts unread messages. Scroll to the bottom of chat to clear it. Page Up and Page Down scroll while you type in chat.
+
+Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
 ### Send a chat summary to the agent
 
@@ -134,7 +141,7 @@ The value is a scheme, a host and an optional port, such as `https://opencode.ex
 
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
 
-- **See who is in the room.** Each person gets a colour and an icon (never colour alone), so you can tell who is who.
+- **See who is in the room.** Desktop shows a colour and an icon. In the terminal, labels like `[S] Sam` gain a word like `(turtle)` while names overlap. If the word also matches, later arrivals get a number in join order.
 - **Chat with each other.** Chat is kept on the host's machine and is never sent to the coding agent.
 - **Send only the context you want.** `/summary` turns the chat into a summary you edit, and only your edited text goes to the agent.
 - **See who is typing** and what they are looking at.
@@ -151,6 +158,7 @@ Each slice should be something two real people can use.
 
 ## Shipped beyond slice 1
 
+- **Docked room chat.** Chat beside the session on Desktop and in the terminal. On narrow screens, switch between chat and the session.
 - **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Not in the Desktop app yet.
 
 ## What it cannot do (today)

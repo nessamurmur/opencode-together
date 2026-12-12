@@ -165,16 +165,10 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
   }
 }
 
-// Desktop only loads this module. The terminal client can import these same decisions from it.
+// Desktop loads one file and the terminal loader only imports ES modules. The same tests cover both.
 function desktopLayout(width, preferred = 360) {
   const chat = width < 800 ? width : Math.max(320, Math.min(preferred, width - 480, 420))
   return { session: width - chat, chat, divider: 0 }
-}
-
-function terminalLayout(width, preferred = 34) {
-  if (width < 108) return { session: 0, chat: width, divider: 0 }
-  const chat = Math.max(24, Math.min(preferred, width - 51))
-  return { session: width - chat - 1, chat, divider: 1 }
 }
 
 function roster(members, me, expanded = false) {
@@ -377,7 +371,6 @@ exports.default = {
 }
 
 exports.desktopLayout = desktopLayout
-exports.terminalLayout = terminalLayout
 exports.roster = roster
 exports.unread = unread
 exports.createRoom = createRoom

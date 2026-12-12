@@ -1,5 +1,6 @@
 // What one terminal UI knows about the room of the session it has open, and the only way that changes.
 // Pure: no Solid, no I/O, no clock. The seat driver feeds it steps and renders whatever comes out.
+import { PALETTE } from "../palette.ts"
 import type { ChatEvent, ChatMessage, Joined, Member, PresenceEvent, RoomKey, Snapshot } from "../rpc.ts"
 
 export type View =
@@ -56,16 +57,54 @@ export function step(view: View, next: Step): View {
   }
 }
 
-/** Me first, then everyone else in the order the host joined them. */
-export function rosterOrder(view: View): readonly Member[] {
-  if (view.status !== "joined") return []
-  return [
-    ...view.members.filter((member) => member.memberID === view.me),
-    ...view.members.filter((member) => member.memberID !== view.me),
-  ]
+export function terminalLayout(width: number, preferred = 34) {
+  if (width < 108) return { session: 0, chat: width, divider: 0 }
+  const chat = Math.max(24, Math.min(preferred, width - 51))
+  return { session: width - chat - 1, chat, divider: 1 }
 }
 
-/** Rows a chat panel spends on padding, gaps and the line under the messages, whatever else it holds. */
+const words = ["fox", "turtle", "owl", "octopus", "cactus", "rocket", "bee", "mushroom"]
+const paletteWord = new Map(PALETTE.map(({ icon }, i) => [icon, words[i]]))
+const plainLabel = (member: Member) => `[${member.initial}] ${member.name}`
+
+export function senderLabels(members: readonly Member[], me: string) {
+  const self = members.find((member) => member.memberID === me)
+  const own = self && `${plainLabel(self)} (you)`
+  // Reserve literal names such as "Sam 2" before assigning suffixes in join order.
+  const taken = new Set(members.map(plainLabel))
+  const labels = new Map<string, string>()
+  for (const group of Map.groupBy(members, (member) => member.name).values()) {
+    for (const [i, member] of group.entries()) {
+      const base = plainLabel(member)
+      if (group.length === 1 && base !== own) continue
+      let label = group.length > 1 ? `${base} (${paletteWord.get(member.icon)})` : base
+      let n = i + 1
+      while (taken.has(label)) label = `${base} ${n++}`
+      taken.add(label)
+      labels.set(member.memberID, label)
+    }
+  }
+  return (member: Member, context: "roster" | "message" = "roster") => {
+    if (member.memberID === me && own) return context === "message" ? `[${member.initial}] You` : own
+    return labels.get(member.memberID) ?? plainLabel(member)
+  }
+}
+
+export function roster(members: readonly Member[], me: string, expanded = false) {
+  const people = [...members].sort((a, b) => Number(b.memberID === me) - Number(a.memberID === me))
+  return expanded ? { people, more: 0 } : { people: people.slice(0, 6), more: Math.max(0, people.length - 6) }
+}
+
+export function unread(count: number, mine: boolean, visibleAtBottom: boolean) {
+  return visibleAtBottom ? 0 : count + Number(!mine)
+}
+
+/** Me first, then everyone else in the order the host joined them. */
+export function rosterOrder(view: View): readonly Member[] {
+  return view.status === "joined" ? roster(view.members, view.me, true).people : []
+}
+
+/** Rows a chat panel spends on separators, the input and hints, whatever else it holds. */
 const PANEL_FIXED_ROWS = 5
 
 /**
