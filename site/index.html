@@ -40,23 +40,25 @@
     <li>Terminal UI <span class="chip">✓ Works now</span></li>
    </ul>
   </div>
-  <figure class="example" aria-label="Example room chat and a prompt typed by a teammate">
-   <div class="room">
-    <div class="bar row"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>Room chat</strong><span>2 in the room</span></div>
-    <div class="conversation">
-     <div class="message"><span class="avatar" aria-hidden="true">A<span>🦊</span></span>
-      <p><strong>Ada</strong> <time>10:24</time></p><p>That timer makes the login test flaky.</p>
+  <figure class="walkthrough">
+   <video controls playsinline preload="none" width="1280" height="720" poster="assets/landing-poster.webp" aria-label="How to share an OpenCode session" aria-describedby="description">
+    <source src="assets/landing.webm" type="video/webm">
+    <source src="assets/landing.mp4" type="video/mp4">
+    <track kind="captions" srclang="en" label="English" src="assets/landing.vtt" default>
+    Your browser can’t play this video.
+   </video>
+   <figcaption>
+    59 seconds · Narrated, with music and captions · <a href="assets/landing.mp4" download>Download the MP4</a> · <a href="assets/landing.vtt" download>Download captions (VTT)</a>
+    <details>
+     <summary>Read the transcript</summary>
+     <div id="description">
+      <p>How often do you ask a teammate, "Can you take a look?" With OpenCode Together, you can share one session, even if you use the terminal and they use Desktop.</p>
+      <p>Choose Host a room on Desktop, or type slash host in the terminal. The link works once, within five minutes. Share it privately with someone you trust. Guests get full server access. To join in the terminal, type slash join and paste the link. Check the server address before confirming.</p>
+      <p>You can see who's here. Sam asks if we can keep drafts when the page reloads. Talk it through in room chat. The coding agent never sees that conversation.</p>
+      <p>Agreed on a fix? Type slash summary in the terminal. A separate model reads the chat and writes a summary. You add a detail the chat missed: drafts should clear once they're sent. Press Enter. The coding agent gets only your edited summary. Install OpenCode Together and invite a teammate.</p>
      </div>
-     <div class="message"><span class="avatar bo" aria-hidden="true">B<span>🐢</span></span>
-      <p><strong>Bo</strong> <time>10:25</time></p><p>Can we wait for the form to load?</p>
-     </div>
-    </div>
-    <div class="prompt">
-     <strong><svg aria-hidden="true"><use href="#terminal"/></svg>Prompt to the agent</strong>
-     <p>Update the login test to wait for the form instead of using a timer.</p>
-    </div>
-   </div>
-   <figcaption>Illustration, not a screenshot. A teammate types the prompt by hand.</figcaption>
+    </details>
+   </figcaption>
   </figure>
   <ul class="safety" aria-label="Before you invite anyone">
    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><circle cx="12" cy="10" r="2"/><path d="M12 12v3"/></svg>
@@ -71,12 +73,25 @@
    <div class="pair">
     <article>
      <h3>OpenCode Desktop <span class="chip">✓ Works now</span></h3>
-     <p>Use the “in the room” button above the prompt to see the roster and chat with teammates.</p>
-     <figure>
-      <video controls preload="none" width="440" height="360" poster="assets/desktop-chat.webp" aria-label="OpenCode Desktop room chat" aria-describedby="description"><source src="assets/desktop-chat.webm" type="video/webm"><source src="assets/desktop-chat.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="assets/desktop-chat.vtt" default>Your browser can’t play this video.</video>
-      <figcaption>15 seconds · Narrated, with music and captions · <a href="assets/desktop-chat.mp4" download>Download the MP4</a></figcaption>
+     <p>Choose <strong>Room</strong> in the side panel to see the roster and chat with teammates.</p>
+     <figure class="example" aria-label="Example room chat and a prompt typed by a teammate">
+      <div class="room">
+       <div class="bar row"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>Room chat</strong><span>2 in the room</span></div>
+       <div class="conversation">
+        <div class="message"><span class="avatar" aria-hidden="true">A<span>🦊</span></span>
+         <p><strong>Ada</strong> <time>10:24</time></p><p>That timer makes the login test flaky.</p>
+        </div>
+        <div class="message"><span class="avatar bo" aria-hidden="true">B<span>🐢</span></span>
+         <p><strong>Bo</strong> <time>10:25</time></p><p>Can we wait for the form to load?</p>
+        </div>
+       </div>
+       <div class="prompt">
+        <strong><svg aria-hidden="true"><use href="#terminal"/></svg>Prompt to the agent</strong>
+        <p>Update the login test to wait for the form instead of using a timer.</p>
+       </div>
+      </div>
+      <figcaption>Illustration, not a screenshot. A teammate types the prompt by hand.</figcaption>
      </figure>
-     <details><summary>What happens in the recording</summary><p id="description">The “2 in the room” button opens the roster, showing Ada and Guest 2. Ada’s message “hi Desktop, can you see this?” arrives, and Guest 2 types “yes Ada, I can see you from Desktop”. A narrator says: “Two people. One OpenCode session. See who’s in the room. Room chat stays between you and your teammates. You choose what goes in the agent’s prompt. OpenCode Together. Early, and open source.”</p></details>
     </article>
     <article>
      <h3>Terminal UI <span class="chip">✓ Works now</span></h3>
@@ -128,8 +143,7 @@
 </main>
 <footer class="wrap row">
  <div><p>OpenCode Together is open source under the <a href="https://github.com/nessamurmur/opencode-together/blob/main/LICENSE">MIT licence</a>.</p>
- <p>Not affiliated with the OpenCode project.</p>
- <p>Music in the Desktop clip: “Something In the Air” by HoliznaCC0, <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>.</p></div>
+ <p>Not affiliated with the OpenCode project.</p></div>
  <nav aria-label="Project links"><a href="https://github.com/nessamurmur/opencode-together">Repository</a><a href="https://github.com/nessamurmur/opencode-together/blob/main/CONTRIBUTING.md">Contributing</a></nav>
 </footer>
 </body>
