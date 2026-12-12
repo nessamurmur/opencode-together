@@ -66,7 +66,6 @@ export function botChatServer(delay = 100, respond?: (request: Request) => strin
     JSON.stringify({ enabled_providers: ["timetable"], model: "timetable/train", provider: { timetable } }),
   )
   const password = crypto.randomUUID()
-  const env = { PATH: process.env.PATH, HOME: home, OPENCODE_PASSWORD: password }
   const headers = { authorization: `Basic ${btoa(`opencode:${password}`)}` }
   let server: Bun.Subprocess | undefined
 
@@ -77,8 +76,14 @@ export function botChatServer(delay = 100, respond?: (request: Request) => strin
   return {
     requests,
     home,
-    async start() {
+    async start(botHost?: string) {
       await stop()
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        OPENCODE_PASSWORD: password,
+        ...(botHost && { OPENCODE_TOGETHER_BOT_HOST: botHost }),
+      }
       const child = Bun.spawn(["opencode", "serve", "--port", "0"], {
         cwd: project,
         env,

@@ -4,6 +4,9 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Temporary rooms keep their bots separate from the regular server's bots. Deleting a room bot leaves the regular server's chat agents intact.
+- You can save and list bots over SSH even when the shell prints a startup notice that ends with a NUL byte.
+
 - When you connect with `--server`, `/host` now asks you to open a local session before you can share a directory.
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
@@ -22,6 +25,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - The landing page now puts the captioned walkthrough first, with install and join instructions directly below it.
 - Watch the 59-second video on the landing page to see how to host a room, invite a teammate, join, chat, and share an edited summary. It has narration, music, and captions.
+- In the terminal, reopening `/summary` lists you as an editor again after your seat expires or you change your name.
 - In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
 
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
