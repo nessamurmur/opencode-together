@@ -33,5 +33,5 @@ jobs:
           ls -l /dev/kvm
       - run: bun install --frozen-lockfile
       - run: python3 scripts/vm-image.py
-      - name: Boot Firecracker, edit a tar project and stream command output
-        run: bun test test/vm.test.ts tests/property/vm.test.ts
+      - name: Boot Firecracker, check project transfers and read a bot home after restart
+        run: bun test test/vm.test.ts test/vm-disk.test.ts tests/property/vm.test.ts

@@ -1,15 +1,18 @@
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { existsSync } from "node:fs"
-import { access, constants, mkdtemp, rm } from "node:fs/promises"
+import { access, constants, link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { request } from "node:http"
 import { createServer, type Socket } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { PassThrough, type Readable, type Writable } from "node:stream"
+import { promisify } from "node:util"
 
 export type VmSpec = {
+  botId?: string
   image: string
   disk: string
   vcpus: number
@@ -37,8 +40,9 @@ export type VmBackend = {
 }
 
 const cache = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "opencode-together", "vm")
-export function botSpec(): VmSpec {
+export function botSpec(botId?: string): VmSpec {
   return {
+    ...(botId === undefined ? {} : { botId }),
     image: join(cache(), "kernel"),
     disk: join(cache(), "initrd"),
     vcpus: 1,
@@ -81,11 +85,13 @@ type Guest = {
   close(): Promise<void>
 }
 
-type Machine = { guest: Guest; state: VmStatus; logs: PassThrough; stopping?: Promise<void> }
-
-function close(machine: Machine) {
-  machine.stopping ??= machine.guest.close().finally(() => machine.logs.end())
-  return machine.stopping
+type Machine = Vm & {
+  guest: Guest
+  state: VmStatus
+  logs: PassThrough
+  stopping?: Promise<void>
+  botId?: string
+  idle?: ReturnType<typeof setTimeout>
 }
 
 export function vmBackend(
@@ -94,6 +100,76 @@ export function vmBackend(
   start: (spec: VmSpec, logs: PassThrough, signal: AbortSignal) => Promise<Guest>,
 ): VmBackend {
   const machines = new Map<string, Machine>()
+  const bots = new Map<string, Promise<Machine>>()
+
+  function close(machine: Machine) {
+    clearTimeout(machine.idle)
+    machine.stopping ??= machine.guest.close().finally(() => {
+      if (machine.botId !== undefined) bots.delete(machine.botId)
+      machine.logs.end()
+    })
+    return machine.stopping
+  }
+
+  function resetIdle(machine: Machine) {
+    if (machine.botId === undefined || machine.state !== "ready") return
+    clearTimeout(machine.idle)
+    machine.idle = setTimeout(() => {
+      machine.state = "stopped"
+      close(machine).then(
+        () => machines.delete(machine.id),
+        () => {
+          machine.state = { failed: "VM shutdown failed" }
+        },
+      )
+    }, 300_000)
+  }
+
+  async function boot(spec: VmSpec, signal: AbortSignal) {
+    const available = await probe()
+    if (!available.ok) throw new Error(available.reason)
+    signal.throwIfAborted()
+    const logs = new PassThrough({ objectMode: true })
+    const guest = await start(spec, logs, signal)
+    if (signal.aborted) {
+      await guest.close()
+      signal.throwIfAborted()
+    }
+    guest.input.setEncoding("utf8")
+    const id = crypto.randomUUID()
+    const machine: Machine = { id, botId: spec.botId, guest, logs, state: "ready" }
+    machines.set(id, machine)
+    logs.write("Guest agent ready")
+    return machine
+  }
+
+  function create(spec: VmSpec, { timeoutMs }: Timeout) {
+    const { botId } = spec
+    return deadline(timeoutMs, async (signal) => {
+      if (botId === undefined) return { id: (await boot(spec, signal)).id }
+      for (;;) {
+        let pending = bots.get(botId)
+        if (!pending) {
+          pending = boot(spec, signal)
+          bots.set(botId, pending)
+          const forget = () => {
+            if (bots.get(botId) === pending) bots.delete(botId)
+          }
+          signal.addEventListener("abort", forget, { once: true })
+          pending.catch(forget)
+        }
+        const machine = await pending
+        signal.throwIfAborted()
+        if (!machine.stopping) {
+          resetIdle(machine)
+          return { id: machine.id }
+        }
+        await machine.stopping
+        signal.throwIfAborted()
+      }
+    })
+  }
+
   function stop({ id }: Vm, { timeoutMs }: Timeout) {
     return deadline(timeoutMs, () => {
       const machine = machines.get(id)
@@ -106,6 +182,7 @@ export function vmBackend(
     const machine = machines.get(id)
     if (machine?.state !== "ready") throw new Error("VM unavailable")
     checkTimeout(timeoutMs)
+    clearTimeout(machine.idle)
     machine.state = "running"
     const { input, output } = machine.guest
     function fail(reason: string) {
@@ -160,28 +237,13 @@ export function vmBackend(
     } finally {
       clearTimeout(timer)
       fail("Command stream closed")
+      resetIdle(machine)
     }
   }
   return {
     kind,
     probe: ({ timeoutMs }) => deadline(timeoutMs, probe),
-    create: (spec, { timeoutMs }) =>
-      deadline(timeoutMs, async (signal) => {
-        const available = await probe()
-        if (!available.ok) throw new Error(available.reason)
-        signal.throwIfAborted()
-        const logs = new PassThrough({ objectMode: true })
-        const guest = await start(spec, logs, signal)
-        if (signal.aborted) {
-          await guest.close()
-          signal.throwIfAborted()
-        }
-        guest.input.setEncoding("utf8")
-        const id = crypto.randomUUID()
-        machines.set(id, { guest, logs, state: "ready" })
-        logs.write("Guest agent ready")
-        return { id }
-      }),
+    create,
     status: ({ id }, { timeoutMs }) => deadline<VmStatus>(timeoutMs, () => machines.get(id)?.state ?? "stopped"),
     async *logs({ id }, { timeoutMs }) {
       const logs = machines.get(id)?.logs
@@ -217,7 +279,30 @@ export function vmBackend(
   }
 }
 
-async function firecracker(spec: VmSpec, api: string, socket: string) {
+async function homeDisk(botId: string, signal: AbortSignal) {
+  const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+  const dir = join(data, "opencode-together", "vm")
+  const key = createHash("sha256").update(botId).digest("hex")
+  const image = join(dir, `${key}.ext4`)
+  if (existsSync(image)) return image
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const stage = await mkdtemp(join(dir, ".home-"))
+  try {
+    const file = join(stage, "disk")
+    await writeFile(file, "", { mode: 0o600 })
+    await promisify(execFile)("mkfs.ext4", ["-q", "-F", "-m", "0", file, "64M"], { signal })
+    try {
+      await link(file, image)
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error
+    }
+    return image
+  } finally {
+    await rm(stage, { recursive: true, force: true })
+  }
+}
+
+async function firecracker(spec: VmSpec, api: string, socket: string, home?: string) {
   const put = async (path: string, body: object) => {
     const call = request({ socketPath: api, path: `/${path}`, method: "PUT", signal: AbortSignal.timeout(3000) })
     const result = once(call, "response")
@@ -230,8 +315,17 @@ async function firecracker(spec: VmSpec, api: string, socket: string) {
   await put("boot-source", {
     kernel_image_path: spec.image,
     initrd_path: spec.disk,
-    boot_args: "console=ttyS0 reboot=k panic=1 quiet",
+    boot_args: `console=ttyS0 reboot=k panic=1 quiet${home ? " bot_home=1" : ""}`,
   })
+  if (home) {
+    await put("drives/home", {
+      drive_id: "home",
+      path_on_host: home,
+      is_root_device: false,
+      is_read_only: false,
+      cache_type: "Writeback",
+    })
+  }
   for (const [i, image] of spec.mounts.entries()) {
     await put(`drives/${i}`, { drive_id: String(i), path_on_host: image, is_root_device: false, is_read_only: true })
   }
@@ -260,11 +354,18 @@ export function localBackend(): VmBackend {
     },
     async (spec, logs, signal) => {
       if (spec.network !== "off" || spec.env.LANG !== "C") throw new Error("Unsupported guest policy")
+      const home = spec.botId === undefined ? undefined : await homeDisk(spec.botId, signal)
+      signal.throwIfAborted()
       const dir = await mkdtemp(join(tmpdir(), "bot-"))
       const api = join(dir, "api")
       const vsock = join(dir, "v")
       const server = createServer()
-      const proc = spawn(bin, ["--api-sock", api, "--enable-pci"], {
+      const args = ["--api-sock", api, "--enable-pci"]
+      if (home) {
+        args.unshift("flock", "-w", "1", "-F", home, bin)
+        args.unshift("--pdeathsig", "KILL", "sh", "-c", '[ "$PPID" = "$0" ] && exec "$@"', String(process.pid))
+      }
+      const proc = spawn(home ? "setpriv" : bin, args, {
         env: { LANG: "C" },
         stdio: ["ignore", "pipe", "ignore"],
       })
@@ -285,11 +386,11 @@ export function localBackend(): VmBackend {
         await rm(dir, { recursive: true, force: true })
       }
       async function boot() {
-        server.listen(`${vsock}_52`)
+        server.listen(`${vsock}_${home ? 53 : 52}`)
         await once(server, "listening")
         const guest = once(server, "connection")
         for (let n = 0; n < 100 && !existsSync(api); n++) await Bun.sleep(20)
-        await firecracker(spec, api, vsock)
+        await firecracker(spec, api, vsock, home)
         return (await guest)[0] as Socket
       }
       try {
