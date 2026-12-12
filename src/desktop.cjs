@@ -1139,17 +1139,38 @@ function diff(before, after) {
   const middle = (chars) => chars.slice(left, chars.length - right).join("");
   return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
 }
+function move(before, { start, remove, insert }, offset) {
+  if (offset <= start)
+    return offset;
+  if (offset >= start + remove)
+    return offset + insert.length - remove;
+  for (let size = Math.min(32, remove);size; size--) {
+    for (const from of [offset - size, offset]) {
+      if (from < start || from + size > start + remove)
+        continue;
+      const anchor = before.slice(from, from + size);
+      const at = insert.indexOf(anchor);
+      if (at >= 0 && at === insert.lastIndexOf(anchor))
+        return start + at + offset - from;
+    }
+  }
+  return start + insert.length;
+}
 function merge(input, before, after) {
   if (before === after)
     return;
-  if (before !== input.value) {
-    const [a, b] = [diff(before, input.value), diff(before, after)].sort((x, y) => x.start - y.start);
-    const end = a.start + a.remove;
-    const tail = before.slice(Math.max(end, b.start + b.remove));
-    after = before.slice(0, a.start) + a.insert + before.slice(end, b.start) + b.insert + tail;
+  const local = input.value;
+  if (before !== local) {
+    const { start, remove, insert } = diff(before, local);
+    const remote = diff(before, after);
+    const at = move(before, remote, start);
+    const end = remove ? Math.max(at, move(before, remote, start + remove)) : at;
+    after = after.slice(0, at) + insert + after.slice(end);
   }
-  const { start, remove, insert } = diff(input.value, after);
-  input.setRangeText(insert, start, start + remove, "preserve");
+  const change = diff(local, after);
+  const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset));
+  input.value = after;
+  input.setSelectionRange(...selection);
 }
 async function summarize({ server, id, location }, option, messages) {
   const { client } = server;
@@ -1193,11 +1214,8 @@ function summaryRoom(session, option) {
   const hint = el("div", "hint");
   const help = el("p", "", "Type together or let a separate model summarize the room chat.");
   const write = el("button", "more", "Summarize chat · Enter");
-  let seat, draft, receipt;
-  let sending = false;
+  let seat, draft, receipt, sending, opening, refresh;
   let pending = Promise.resolve();
-  let opening = false;
-  let refresh = false;
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
   function draw() {
     const sender = draft?.sentBy;
@@ -1218,7 +1236,6 @@ function summaryRoom(session, option) {
       try {
         if (opening) {
           opening = false;
-          refresh = true;
           next = await call("open");
         } else if (!draft || draft.sentBy)
           break;
@@ -1265,6 +1282,7 @@ function summaryRoom(session, option) {
     }
   }
   function flush() {
+    refresh = true;
     draw();
     pending = pending.then(sync).catch(() => {
       sending = false;
@@ -1286,7 +1304,6 @@ function summaryRoom(session, option) {
       const insert = await summarize(session, option, messages);
       if (seat && !draft.sentBy && draft.draftID === draftID && !input.value) {
         await call("update", { draftID, version, expectedVersion: version, diff: { start: 0, remove: 0, insert } });
-        refresh = true;
         flush();
       }
     } catch {
@@ -1303,7 +1320,6 @@ function summaryRoom(session, option) {
   };
   send.onclick = () => {
     sending = true;
-    refresh = true;
     flush();
   };
   input.onkeydown = (event) => {
@@ -1321,7 +1337,6 @@ function summaryRoom(session, option) {
       return;
     if (data.summary.sentBy)
       receipt = data.summary;
-    refresh = true;
     flush();
   });
   return {
@@ -1337,7 +1352,6 @@ function summaryRoom(session, option) {
         return joined;
       },
       snapshot(...args) {
-        refresh = true;
         flush();
         return client.snapshot(...args);
       }
@@ -1346,10 +1360,10 @@ function summaryRoom(session, option) {
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
       page.replaceChildren(heading, note, help, write, input, hint, send);
       opening = !draft || !!draft.sentBy;
-      refresh = true;
       note.textContent = "";
       flush();
-      input.focus();
+      if (!document.activeElement?.matches(":focus-visible"))
+        input.focus();
     },
     async stop() {
       off();
