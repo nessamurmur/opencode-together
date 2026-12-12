@@ -8,6 +8,8 @@ import { Rpc } from "@opencode/plugin"
 
 export type RoomKey = string
 
+export type DraftRequest = { draftID: string; expectedVersion?: string }
+
 export type TextDiff = { start: number; remove: number; insert: string }
 
 // Compare whole code points, then count UTF-16 units for Y.Text.
@@ -91,6 +93,7 @@ const seat = { room, memberID: string, secret: string } as const
 const chunk = { type: "string", maxLength: 65_536 } as const
 const offset = { type: "integer", minimum: 0 } as const
 const draft = { ...seat, draftID: string }
+const conditionalDraft = { ...draft, expectedVersion: string }
 const change = { update: chunk, version: string, diff: input({ start: offset, remove: offset, insert: chunk }) }
 // A Standard Schema rather than JSON Schema so that `error(name, message)` needs no data argument.
 const noData = {
@@ -119,11 +122,15 @@ export const Together = Rpc.define({
     },
     open: { input: input(seat), output: object, errors: notMember },
     update: {
-      input: { type: "object", properties: { ...draft, ...change }, required: Object.keys(draft) },
+      input: { type: "object", properties: { ...conditionalDraft, ...change }, required: Object.keys(draft) },
       output: object,
       errors: { ...draftErrors, invalid_update: noData },
     },
-    send: { input: input(draft), output: object, errors: { ...draftErrors, empty_draft: noData } },
+    send: {
+      input: { type: "object", properties: conditionalDraft, required: Object.keys(draft) },
+      output: object,
+      errors: { ...draftErrors, empty_draft: noData },
+    },
     snapshot: { input: { type: "object", properties: seat, required: ["room"] }, output: object, errors: notMember },
   },
   events: {

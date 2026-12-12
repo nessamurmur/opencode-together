@@ -78,7 +78,9 @@ try {
   const { draftID, version, text } = initial
   const edited = await ada.update(draftID, { version, diff: diff(text, "Ready") })
   assert.equal(edited.text, "Ready")
-  const sent = await ada.send(draftID)
+  assert.deepEqual(await ada.update(draftID, { version, expectedVersion: version, diff: diff(text, "Late") }), edited)
+  assert.deepEqual(await ada.send(draftID, version), edited)
+  const sent = await ada.send(draftID, edited.version)
   assert.equal(sent.sentBy?.name, "Ada")
   assert.equal(sent.text, edited.text)
   console.log("PASS: Ada edited and sent the shared draft.")

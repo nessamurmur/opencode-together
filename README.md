@@ -76,6 +76,8 @@ Chat stays on the host's machine and never reaches the coding agent. Only `/summ
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
 
+By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a `workDir` that only the SSH account can write to. The `bots` subdirectory must be private to that account. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
+
 In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
 
 ### Switch room tabs
@@ -86,7 +88,7 @@ In the terminal, select **Summary** and press Enter to ask the summary model for
 
 ### Send a chat summary to the agent
 
-In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in the **Summary** tab. Edit it there. Shift+Enter starts a new line. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc cancels the draft. An empty draft sends nothing.
+In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
 The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
 

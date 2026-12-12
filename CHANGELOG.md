@@ -5,6 +5,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 ## Unreleased
 
 - Watch the 74-second video on the landing page to see how to host a room, invite a teammate, join, chat, and share an edited summary. It has narration, music, and captions.
+- In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
+
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
 
 - In Desktop's **Side tabs** layout, you can create, view, and delete the same bots you see in `/bots`.
@@ -14,6 +16,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
+
+- Set `OPENCODE_TOGETHER_BOT_HOST` on the server to save bot names and jobs on an SSH host with a pinned host key.
 
 - In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
 
