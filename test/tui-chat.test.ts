@@ -9,7 +9,7 @@ const { testRender, useRenderer } = await import("@opentui/solid")
 const { createSignal, createEffect } = await import("solid-js")
 // Babel installs its own stack formatter when compiling JSX. Restore Bun's for Hegel's call-site lookup.
 const { prepareStackTrace, stackTraceLimit } = Error
-const { Chat } = await import("../src/tui/plugin.tsx")
+const { Chat } = await import("../src/tui/chat.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
 const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
