@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const busybox = "/usr/bin/env"
@@ -16,6 +18,20 @@ func check(err error) {
 	if err != nil {
 		panic(err)
 	}
+}
+
+func expose(socket string) {
+	listener, err := net.Listen("unix", "port52")
+	check(err)
+	defer listener.Close()
+	guest, err := listener.Accept()
+	check(err)
+	defer guest.Close()
+	host, err := net.Dial("unix", socket)
+	check(err)
+	defer host.Close()
+	go io.Copy(host, guest)
+	io.Copy(guest, host)
 }
 
 func main() {
@@ -50,7 +66,27 @@ func main() {
 	check(os.Chdir(filepath.Dir(api)))
 	listener, err := net.Listen("unix", api)
 	check(err)
-	if string(mode) != "no-agent" && string(mode) != "late-vsock" {
+	switch string(mode) {
+	case "no-agent", "exit-once":
+	case "late-vsock":
+		launches, err := os.OpenFile(filepath.Join(dir, "launches"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		check(err)
+		check(json.NewEncoder(launches).Encode(os.Getpid()))
+		check(launches.Close())
+		go func() {
+			var timer *time.Timer
+			guest, err := dialGuest(func() (net.Conn, error) {
+				conn, err := net.Dial("unix", "port52")
+				if timer == nil {
+					timer = time.AfterFunc(40*time.Millisecond, func() { expose(socket) })
+				}
+				return conn, err
+			})
+			if err == nil {
+				serve(guest, guest)
+			}
+		}()
+	default:
 		guest, err := net.Dial("unix", socket)
 		check(err)
 		go serve(guest, guest)
@@ -61,7 +97,7 @@ func main() {
 	mux.HandleFunc("GET /vm/state", func(w http.ResponseWriter, r *http.Request) {
 		check(record.Encode(state))
 		check(json.NewEncoder(w).Encode(map[string]string{"state": state}))
-		if string(mode) == "late-vsock" && state == "VirtualMachineStateRunning" {
+		if string(mode) == "exit-once" && state == "VirtualMachineStateRunning" {
 			check(os.Rename(log.Name(), filepath.Join(dir, "missed")))
 			check(os.Remove(filepath.Join(dir, "mode")))
 			w.(http.Flusher).Flush()

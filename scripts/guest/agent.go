@@ -21,6 +21,10 @@ const project = "project"
 
 var commandEnv = []string{"LANG=C"}
 
+func dialGuest[T io.ReadWriteCloser](dial func() (T, error)) (T, error) {
+	return dial()
+}
+
 func run(q request, out *json.Encoder) error {
 	cmd := exec.Command(busybox, q.Cmd...)
 	cmd.Dir = project

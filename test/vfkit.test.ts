@@ -48,13 +48,15 @@ test("Intel Macs report Requires Apple silicon before launch", async () => {
 
 test("vfkit refuses persistent homes before launching a disposable VM", async () => {
   await rm(join(dir, "trace"), { force: true })
-  const create = backend.create(botSpec("saved"), opts)
-  try {
-    await expect(create).rejects.toThrow("vfkit does not support persistent bot homes")
-    expect(existsSync(join(dir, "trace"))).toBe(false)
-  } finally {
-    const vm = await create.catch(() => undefined)
-    if (vm) await backend.destroy(vm, opts)
+  for (const id of ["saved", ""]) {
+    const create = backend.create(botSpec(id), opts)
+    try {
+      await expect(create).rejects.toThrow("vfkit does not support persistent bot homes")
+      expect(existsSync(join(dir, "trace"))).toBe(false)
+    } finally {
+      const vm = await create.catch(() => undefined)
+      if (vm) await backend.destroy(vm, opts)
+    }
   }
 })
 
@@ -67,9 +69,35 @@ async function trace(file = "trace") {
   return { argv, states, sockets: dirname(decodeURIComponent(api.pathname)) }
 }
 
-test("vfkit recovers if the guest exits before the vsock listener opens", async () => {
+test("vfkit runs cat on one boot when the vsock listener opens late", async () => {
   const file = join(dir, "mode")
   await writeFile(file, "late-vsock")
+  try {
+    const deadline = performance.now() + 1000
+    const vm = await backend.create(spec, { timeoutMs: 1000 })
+    try {
+      const timeoutMs = Math.floor(deadline - performance.now())
+      expect(await collect(backend.exec(vm, ["cat"], { timeoutMs, stdin: "ready" }))).toEqual({
+        code: 0,
+        stdout: "ready",
+        stderr: "",
+      })
+      expect(performance.now()).toBeLessThan(deadline)
+    } finally {
+      await backend.destroy(vm, opts)
+    }
+    const pids = (await readFile(join(dir, "launches"), "utf8")).trim().split("\n").map(Number)
+    expect(pids).toHaveLength(1)
+    expect(() => process.kill(pids[0], 0)).toThrow(/ESRCH/)
+    expect(existsSync((await trace()).sockets)).toBe(false)
+  } finally {
+    await rm(file)
+  }
+})
+
+test("vfkit recovers if the guest exits before the vsock listener opens", async () => {
+  const file = join(dir, "mode")
+  await writeFile(file, "exit-once")
   try {
     const vm = await backend.create(spec, opts)
     try {
