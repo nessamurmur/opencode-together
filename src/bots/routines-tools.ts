@@ -1,5 +1,6 @@
-import type { Plugin } from "@opencode/plugin"
-import { type NewRoutine, routines } from "./routines.ts"
+import type { Plugin, Rpc } from "@opencode/plugin"
+import { type NewRoutine, routines, serializeBotWrites } from "./routines.ts"
+import type { botMethods } from "./rpc.ts"
 import type { botHandlers } from "./server.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -13,11 +14,13 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       typeof id !== "string" ||
       sessionID !== `ses_bot_${id}` ||
       agent !== `together-${id}` ||
-      session.agent !== agent ||
-      !(await handlers.listBots({})).bots.some((bot) => bot.id === id)
+      session.agent !== agent
     )
       throw new Error("Routines belong to the active bot chat.")
-    return routines(ctx, id)
+    return routines(ctx, id, async () => {
+      if (!(await handlers.listBots({})).bots.some((bot) => bot.id === id))
+        throw new Error("Routines belong to the active bot chat.")
+    })
   }
 
   await ctx.tool.transform((tools) => {
@@ -65,5 +68,28 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       },
     })
   })
-  return handlers
+  return {
+    ...handlers,
+    async createBot(input: unknown) {
+      const bot = await handlers.createBot(input)
+      await routines(ctx, bot.id).initialize()
+      return bot
+    },
+    deleteBot(input: unknown, context?: { error: Rpc.ErrorFactory<typeof botMethods.deleteBot> }) {
+      const { id } = input as { id: string }
+      return serializeBotWrites(id, async () => {
+        const bot = routines(ctx, id)
+        const result = await handlers.deleteBot(input, { cancelRoutines: bot.cancelAll })
+        await bot.forget()
+        return result
+      }).catch((error) => {
+        if (error?._tag !== "Automation.DisabledError" || !context) throw error
+        return context.error(
+          "automations_disabled",
+          "Enable automations or remove this bot's routines before deleting it.",
+          {},
+        )
+      })
+    },
+  }
 }
