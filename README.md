@@ -88,7 +88,7 @@ In the terminal, select **Summary** and press Enter to ask the summary model for
 
 ### Send a chat summary to the agent
 
-In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in the **Summary** tab. Edit it there. Shift+Enter starts a new line. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc cancels the draft. An empty draft sends nothing.
+In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
 The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
 

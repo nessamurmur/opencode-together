@@ -28,7 +28,7 @@ test("summary calls use the current seat after expiry and stop with it", async (
     },
     send: async (input, at) => {
       expect(at).toEqual({ location })
-      expect(input).toEqual({ room, memberID: "2", secret: "2", draftID })
+      expect(input).toEqual({ room, memberID: "2", secret: "2", draftID, expectedVersion: "v1" })
       throw { type: "draft_sent" }
     },
     snapshot: async (input, at) => {
@@ -50,7 +50,7 @@ test("summary calls use the current seat after expiry and stop with it", async (
     expect(await seat.open()).toEqual(summary)
     expect((await seat.update(draftID, change)).text).toBe("edited")
     expect((await seat.snapshot()).summary?.draftID).toBe(draftID)
-    await expect(seat.send(draftID)).rejects.toMatchObject({ type: "draft_sent" })
+    await expect(seat.send(draftID, summary.version)).rejects.toMatchObject({ type: "draft_sent" })
     expect(joins).toBe(2)
   } finally {
     await seat.stop()
