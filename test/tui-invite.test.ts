@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { invite } from "../src/tui/invite.ts"
+import { invite, REFUSED } from "../src/tui/invite.ts"
 
 // The line runs in a real POSIX shell with real jq. curl and opencode are stubs that record what they got.
 const dir = mkdtempSync(join(tmpdir(), "together-invite-test-"))
@@ -66,7 +66,7 @@ const run = (line: string, options: { curl?: "fail" | "error"; path?: string } =
 
 const made = (input: Partial<Parameters<typeof invite>[0]> = {}) => {
   const result = invite({ urls: ["http://192.168.1.5:4096"], code: "c0de", expiresInSeconds: 300, ...input })
-  if (!result) throw new Error("no invite")
+  if (result.kind !== "line") throw new Error(result.message)
   return result
 }
 
@@ -134,7 +134,7 @@ test("the line is well formed for odd URLs, codes and session IDs", () =>
     const code = tc.draw(word, "code")
     const sessionID = tc.draw(gs.booleans(), "in a session") ? tc.draw(word, "session") : undefined
     const result = invite({ urls: [base], code, expiresInSeconds: 300, sessionID })
-    if (!result) throw new Error("no invite")
+    if (result.kind !== "line") throw new Error(result.message)
     const ran = run(result.line)
     expect(ran.status).toBe(0)
     expect(ran.curl?.at(-1)).toBe(`${new URL(base).origin}/auth/connect/${encodeURIComponent(code)}`)
@@ -171,5 +171,70 @@ test("the message warns about full access and names what the teammate needs", ()
 })
 
 test("a server with no URLs has nothing to invite to", () => {
-  expect(invite({ urls: [], code: "c0de", expiresInSeconds: 300 })).toBeUndefined()
+  expect(invite({ urls: [], code: "c0de", expiresInSeconds: 300 })).toEqual({
+    kind: "refused",
+    message: "This server has no address to invite to.",
+  })
+})
+
+const PLAIN_HTTP = "This address uses plain HTTP"
+const tried = (urls: string[], insecure?: boolean) => invite({ urls, code: "c0de", expiresInSeconds: 300, insecure })
+
+test.each([
+  ["a private address", "http://10.0.0.5:4096", true],
+  ["a link-local address", "http://169.254.10.20:4096", true],
+  ["a Tailscale address", "http://100.101.102.103:4096", true],
+  ["a unique-local IPv6 address", "http://[fd7a:115c:a1e0::1]:4096", true],
+  ["a Tailscale name", "http://host.example.ts.net:4096", true],
+  ["HTTPS on a public address", "https://203.0.113.5:4096", false],
+  ["a loopback address", "http://127.0.0.1:4096", false],
+])("%s gets a line, with or without --insecure, and nothing about the override", (_, url, plain) => {
+  for (const insecure of [false, true]) {
+    const result = tried([url], insecure)
+    if (result.kind !== "line") throw new Error(result.message)
+    expect(result.message).toContain(result.line)
+    expect(result.message).not.toContain("--insecure")
+    expect(result.message.includes(PLAIN_HTTP)).toBe(plain)
+    expect(tried([url], !insecure)).toEqual(result)
+  }
+})
+
+test.each([
+  ["a public address", "http://203.0.113.5:4096"],
+  ["another host name", "http://pair.example.com:4096"],
+  ["a malformed address", "http://010.0.0.1:4096"],
+])("%s over plain HTTP is refused, with no line and no code", (_, url) => {
+  const result = tried([url])
+  expect(result).toEqual({ kind: "refused", message: REFUSED })
+  expect(result.message).not.toContain("c0de")
+  expect(result.message).not.toContain(url)
+})
+
+test("the refusal says why, what to do instead and how to override", () => {
+  expect(REFUSED).toContain("could cross the internet unencrypted")
+  expect(REFUSED).toContain("https or on a private network such as Tailscale")
+  expect(REFUSED).toContain("/invite --insecure")
+})
+
+test("--insecure on a public plain-HTTP address gives the line with the plain-HTTP warning", () => {
+  const result = tried(["http://127.0.0.1:4096", "http://203.0.113.5:4096"], true)
+  if (result.kind !== "line") throw new Error(result.message)
+  expect(run(result.line).opencode).toEqual(["--server", "http://203.0.113.5:4096"])
+  expect(result.message).toContain(PLAIN_HTTP)
+  expect(result.message).not.toContain("only listens on this machine")
+})
+
+test("a safe address wins over one that needs --insecure, which is offered only with --insecure", () => {
+  const urls = ["http://203.0.113.5:4096", "http://192.168.1.5:4096"]
+  const plain = tried(urls)
+  const forced = tried(urls, true)
+  if (plain.kind !== "line" || forced.kind !== "line") throw new Error("no line")
+  expect(run(plain.line).opencode?.[1]).toBe("http://192.168.1.5:4096")
+  expect(plain.message).not.toContain("203.0.113.5")
+  expect(run(forced.line).opencode?.[1]).toBe("http://192.168.1.5:4096")
+  expect(forced.message).toContain("replace it in both places with one of: http://203.0.113.5:4096.")
+})
+
+test("loopback plus a public plain-HTTP address is refused, since the loopback line works nowhere else", () => {
+  expect(tried(["http://127.0.0.1:4096", "http://203.0.113.5:4096"]).kind).toBe("refused")
 })

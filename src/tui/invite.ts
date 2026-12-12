@@ -1,3 +1,5 @@
+import { type Address, classify } from "./address.ts"
+
 // The one shell line a host pastes to a teammate. It holds a one-time pairing link, never a token: the
 // teammate's shell trades the link for a session token and hands it to OpenCode in OPENCODE_PASSWORD.
 
@@ -9,23 +11,31 @@ export type InviteInput = {
   readonly expiresInSeconds: number
   /** The room to open on arrival. */
   readonly sessionID?: string
+  /** The host ran `/invite --insecure`: plain HTTP on a public or unknown address is allowed. */
+  readonly insecure?: boolean
 }
 
-type Invite = {
-  readonly line: string
-  readonly message: string
-}
+/** Only an invite of kind `line` has a line to send. */
+export type Invite =
+  | { readonly kind: "line"; readonly line: string; readonly message: string }
+  | { readonly kind: "refused"; readonly message: string }
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"])
-const isLoopback = (url: string) => LOOPBACK.has(new URL(url).hostname)
+const SAFE: ReadonlySet<Address> = new Set(["private", "https"])
+
+export const REFUSED =
+  "No invite made. This server's address uses plain HTTP and is not a known private address, so the session token could cross the internet unencrypted. Put the server behind https or on a private network such as Tailscale, then run /invite again. To invite over plain HTTP anyway, run /invite --insecure."
 
 /** Quotes one word for a POSIX shell. */
 const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
 
-export function invite({ urls, code, expiresInSeconds, sessionID }: InviteInput): Invite | undefined {
-  const reachable = urls.filter((url) => !isLoopback(url))
-  const base = (reachable[0] ?? urls[0])?.replace(/\/+$/, "")
-  if (!base) return undefined
+export function invite({ urls, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
+  const reachable = urls.filter((url) => classify(url) !== "loopback")
+  // Safe addresses first. The rest only with the override.
+  const safe = reachable.filter((url) => SAFE.has(classify(url)))
+  const usable = insecure ? [...safe, ...reachable.filter((url) => !SAFE.has(classify(url)))] : safe
+  const base = (reachable.length === 0 ? urls[0] : usable[0])?.replace(/\/+$/, "")
+  if (!base)
+    return { kind: "refused", message: urls.length === 0 ? "This server has no address to invite to." : REFUSED }
   const link = `${new URL(base).origin}/auth/connect/${encodeURIComponent(code)}`
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60))
   const failed = `Could not use this invite. It works once, within ${minutes} minutes, and needs curl and jq. Ask the host for a new one.`
@@ -39,8 +49,8 @@ export function invite({ urls, code, expiresInSeconds, sessionID }: InviteInput)
     reachable.length === 0
       ? "This server only listens on this machine, so the line works here and nowhere else. To invite someone on another machine, restart it with `opencode serve --hostname <an address they can reach>`."
       : undefined,
-    reachable.length > 1
-      ? `If your teammate cannot reach ${base}, replace it in both places with one of: ${reachable
+    usable.length > 1
+      ? `If your teammate cannot reach ${base}, replace it in both places with one of: ${usable
           .slice(1)
           .map((url) => url.replace(/\/+$/, ""))
           .join(", ")}.`
@@ -56,5 +66,5 @@ export function invite({ urls, code, expiresInSeconds, sessionID }: InviteInput)
     "Your teammate needs curl, jq, and OpenCode with this plugin in their plugins folder.",
     ...notes,
   ].join("\n\n")
-  return { line, message }
+  return { kind: "line", line, message }
 }

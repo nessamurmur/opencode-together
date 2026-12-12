@@ -50,7 +50,9 @@ Without it they can still connect, but they see no roster or chat.
 
 If the link was already used or has expired, the line stops with "Could not use this invite" and the host runs `/invite` again.
 
-**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust. On a plain `http://` address the token crosses the network unencrypted, so invite over a VPN or a network you trust.
+**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust.
+
+On a plain `http://` address the token crosses the network unencrypted. So `/invite` makes a line only for an `https://` address or a private one: this machine, a local network (10.x, 172.16-31.x, 192.168.x), link-local, Tailscale (100.64.0.0/10 or a `*.ts.net` name) or IPv6 unique-local (fc00::/7). On a plain `http://` public address, or a host name it cannot tell is private, it makes no line and says why. `/invite --insecure` makes the line anyway. Any plain `http://` line that leaves this machine comes with a warning, so send it over a VPN or a network you trust.
 
 ### Names, roster and chat
 
