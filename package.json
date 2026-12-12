@@ -8,6 +8,7 @@
     "./gui-experimental": "./src/desktop.cjs"
   },
   "scripts": {
+    "build:desktop": "bun build src/desktop/plugin.js --format=cjs --packages=external --banner=\"// biome-ignore-all format lint/suspicious/noAssignInExpressions: Generated from src/desktop/plugin.js. Rebuild with bun run build:desktop.\" --outfile=src/desktop.cjs",
     "lint": "biome check . && tsc --noEmit",
     "test": "bun test",
     "e2e": "bun scripts/two-clients.ts"

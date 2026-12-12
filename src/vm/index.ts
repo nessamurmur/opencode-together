@@ -7,7 +7,7 @@ import { createServer, type Socket } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { PassThrough } from "node:stream"
+import { PassThrough, type Readable, type Writable } from "node:stream"
 
 export type VmSpec = {
   image: string
@@ -20,19 +20,20 @@ export type VmSpec = {
 }
 export type Probe = { ok: true } | { ok: false; reason: string }
 export type VmStatus = "creating" | "booting" | "ready" | "running" | "stopped" | { failed: string }
-export type ExecResult = { code: number; stdout: string; stderr: string }
-export type Vm = {
-  readonly id: string
-  status(): VmStatus
-  exec(cmd: string[], opts: { timeoutMs: number; stdin?: string }): Promise<ExecResult>
-  logs(): AsyncIterable<string>
-  stop(): Promise<void>
-  destroy(): Promise<void>
-}
+export type ExecEvent = { stdout: string } | { stderr: string } | { code: number }
+export type Vm = { readonly id: string }
+type Timeout = { timeoutMs: number }
 export type VmBackend = {
   readonly kind: string
-  probe(): Promise<Probe>
-  create(spec: VmSpec): Promise<Vm>
+  probe(opts: Timeout): Promise<Probe>
+  create(spec: VmSpec, opts: Timeout): Promise<Vm>
+  status(vm: Vm, opts: Timeout): Promise<VmStatus>
+  exec(vm: Vm, cmd: string[], opts: Timeout & { stdin?: string }): AsyncIterable<ExecEvent>
+  put(vm: Vm, archive: Uint8Array, opts: Timeout): Promise<void>
+  get(vm: Vm, opts: Timeout): Promise<Uint8Array>
+  logs(vm: Vm, opts: Timeout): AsyncIterable<string>
+  stop(vm: Vm, opts: Timeout): Promise<void>
+  destroy(vm: Vm, opts: Timeout): Promise<void>
 }
 
 const cache = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "opencode-together", "vm")
@@ -48,59 +49,171 @@ export function botSpec(): VmSpec {
   }
 }
 
-async function deadline<T>(p: T | Promise<T>, ms: number) {
+function checkTimeout(ms: number) {
+  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) throw new Error("Invalid timeout")
+}
+
+async function deadline<T>(ms: number, run: (signal: AbortSignal) => T | Promise<T>): Promise<T> {
+  checkTimeout(ms)
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("VM timeout")), ms)
+    timer = setTimeout(() => {
+      const error = new Error("VM timeout")
+      reject(error)
+      controller.abort(error)
+    }, ms)
   })
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+  try {
+    return await Promise.race([run(controller.signal), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-type Send = (cmd: string[], stdin: string) => ExecResult | Promise<ExecResult>
-function machine(send: Send, close: () => Promise<void>, logs = new PassThrough({ objectMode: true })): Vm {
-  let state: VmStatus = "ready"
-  let stopping: Promise<void> | undefined
-  function stop() {
-    state = "stopped"
-    stopping ??= close().finally(() => logs.end())
-    return stopping
+const maxTar = 8 << 20
+const maxFrame = 12 << 20
+type GuestRequest = { cmd: string[]; stdin: string } | { put: string } | { get: true }
+
+type Guest = {
+  input: Readable
+  output: Writable
+  close(): Promise<void>
+}
+
+type Machine = { guest: Guest; state: VmStatus; logs: PassThrough; stopping?: Promise<void> }
+
+function close(machine: Machine) {
+  machine.stopping ??= machine.guest.close().finally(() => machine.logs.end())
+  return machine.stopping
+}
+
+export function vmBackend(
+  kind: string,
+  probe: () => Promise<Probe>,
+  start: (spec: VmSpec, logs: PassThrough, signal: AbortSignal) => Promise<Guest>,
+): VmBackend {
+  const machines = new Map<string, Machine>()
+  function stop({ id }: Vm, { timeoutMs }: Timeout) {
+    return deadline(timeoutMs, () => {
+      const machine = machines.get(id)
+      if (!machine) return
+      machine.state = "stopped"
+      return close(machine)
+    })
   }
-  logs.write("Guest agent ready")
-  return {
-    id: crypto.randomUUID(),
-    status: () => state,
-    logs: () => logs,
-    stop,
-    destroy: stop,
-    async exec(cmd, { timeoutMs, stdin = "" }) {
-      if (state !== "ready") throw new Error("VM unavailable")
-      if (!cmd.length || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("Invalid command")
-      state = "running"
-      logs.write("Running command")
-      try {
-        const result = await deadline(send(cmd, stdin), timeoutMs)
-        if (stopping) throw new Error("VM stopped")
-        if (Buffer.byteLength(result.stdout) > 65536 || Buffer.byteLength(result.stderr) > 65536)
-          throw new Error("output limit")
-        logs.write(`Guest exit code ${result.code}`)
-        state = "ready"
-        return result
-      } catch (error) {
-        if (!stopping) {
-          await stop()
-          state = { failed: error instanceof Error ? error.message : "Guest failed" }
+  async function* exchange({ id }: Vm, message: GuestRequest, { timeoutMs }: Timeout) {
+    const machine = machines.get(id)
+    if (machine?.state !== "ready") throw new Error("VM unavailable")
+    checkTimeout(timeoutMs)
+    machine.state = "running"
+    const { input, output } = machine.guest
+    function fail(reason: string) {
+      if (machine?.state !== "running") return
+      machine.state = { failed: reason }
+      close(machine).catch(() => {})
+    }
+    const timer = setTimeout(() => {
+      fail("VM timeout")
+      input.destroy(new Error("VM timeout"))
+    }, timeoutMs)
+    try {
+      if ("cmd" in message) machine.logs.write("Running command")
+      output.write(`${JSON.stringify(message)}\n`)
+      let pending = ""
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        const lines: string[] = chunk.split("\n")
+        lines[0] = pending + lines[0]
+        pending = lines.pop() ?? ""
+        if (pending.length > maxFrame) throw new Error("Invalid guest response")
+        for (const line of lines) {
+          if (machine.stopping) throw new Error("VM stopped")
+          if (line.length > maxFrame) throw new Error("Invalid guest response")
+          const reply = JSON.parse(line)
+          if (Object.keys(reply).length !== 1) throw new Error("Invalid guest response")
+          const { stdout, stderr, code, tar, error } = reply
+          if ("cmd" in message) {
+            if (typeof stdout === "string") yield { stdout }
+            else if (typeof stderr === "string") yield { stderr }
+            else if (typeof code === "number" && Number.isInteger(code)) {
+              machine.logs.write(`Guest exit code ${code}`)
+              machine.state = "ready"
+              return code
+            } else throw new Error("Invalid guest response")
+          } else {
+            if (error === "Invalid project archive") {
+              machine.state = "ready"
+              throw new Error(error)
+            }
+            if ("get" in message ? typeof tar !== "string" : tar !== null) throw new Error("Invalid guest response")
+            const archive = Buffer.from(tar ?? "", "base64")
+            if (archive.length > maxTar) throw new Error("Invalid project archive")
+            machine.state = "ready"
+            return archive
+          }
         }
-        throw error
+      }
+      throw new Error("Guest disconnected")
+    } catch (error) {
+      fail(error instanceof Error ? error.message : "Guest failed")
+      throw error
+    } finally {
+      clearTimeout(timer)
+      fail("Command stream closed")
+    }
+  }
+  return {
+    kind,
+    probe: ({ timeoutMs }) => deadline(timeoutMs, probe),
+    create: (spec, { timeoutMs }) =>
+      deadline(timeoutMs, async (signal) => {
+        const available = await probe()
+        if (!available.ok) throw new Error(available.reason)
+        signal.throwIfAborted()
+        const logs = new PassThrough({ objectMode: true })
+        const guest = await start(spec, logs, signal)
+        if (signal.aborted) {
+          await guest.close()
+          signal.throwIfAborted()
+        }
+        guest.input.setEncoding("utf8")
+        const id = crypto.randomUUID()
+        machines.set(id, { guest, logs, state: "ready" })
+        logs.write("Guest agent ready")
+        return { id }
+      }),
+    status: ({ id }, { timeoutMs }) => deadline<VmStatus>(timeoutMs, () => machines.get(id)?.state ?? "stopped"),
+    async *logs({ id }, { timeoutMs }) {
+      const logs = machines.get(id)?.logs
+      if (!logs) throw new Error("VM unavailable")
+      checkTimeout(timeoutMs)
+      const timer = setTimeout(() => logs.destroy(new Error("VM timeout")), timeoutMs)
+      try {
+        yield* logs
+      } finally {
+        clearTimeout(timer)
       }
     },
-  }
-}
-
-export function fakeBackend(handler: Send): VmBackend {
-  return {
-    kind: "fake",
-    probe: async () => ({ ok: true }),
-    create: async () => machine(handler, async () => {}),
+    stop,
+    async destroy(vm, opts) {
+      await stop(vm, opts)
+      machines.delete(vm.id)
+    },
+    async *exec(vm, cmd, { timeoutMs, stdin = "" }) {
+      if (!cmd.length) throw new Error("Invalid command")
+      const result = yield* exchange(vm, { cmd, stdin }, { timeoutMs })
+      if (typeof result !== "number") throw new Error("Invalid guest response")
+      yield { code: result }
+    },
+    async put(vm, archive, opts) {
+      if (archive.length > maxTar) throw new Error("Invalid project archive")
+      await exchange(vm, { put: Buffer.from(archive).toString("base64") }, opts).next()
+    },
+    async get(vm, opts) {
+      const { value } = await exchange(vm, { get: true }, opts).next()
+      if (!Buffer.isBuffer(value)) throw new Error("Invalid guest response")
+      return value
+    },
   }
 }
 
@@ -126,19 +239,11 @@ async function firecracker(spec: VmSpec, api: string, socket: string) {
   await put("actions", { action_type: "InstanceStart" })
 }
 
-function reply(line: string): ExecResult {
-  const { code, stdout, stderr, error } = JSON.parse(line)
-  if (error === "output limit") throw new Error(error)
-  if (!Number.isInteger(code) || typeof stdout !== "string" || typeof stderr !== "string")
-    throw new Error("Invalid guest response")
-  return { code, stdout, stderr }
-}
-
 export function localBackend(): VmBackend {
   const bin = join(cache(), "firecracker")
-  return {
-    kind: "firecracker",
-    async probe() {
+  return vmBackend(
+    "firecracker",
+    async () => {
       if (process.platform !== "linux" || process.arch !== "x64") return { ok: false, reason: "Requires x86-64 Linux" }
       try {
         await access("/dev/kvm", constants.R_OK | constants.W_OK)
@@ -153,9 +258,7 @@ export function localBackend(): VmBackend {
         return { ok: false, reason: "Run python3 scripts/vm-image.py" }
       }
     },
-    async create(spec) {
-      const available = await this.probe()
-      if (!available.ok) throw new Error(available.reason)
+    async (spec, logs, signal) => {
       if (spec.network !== "off" || spec.env.LANG !== "C") throw new Error("Unsupported guest policy")
       const dir = await mkdtemp(join(tmpdir(), "bot-"))
       const api = join(dir, "api")
@@ -165,7 +268,6 @@ export function localBackend(): VmBackend {
         env: { LANG: "C" },
         stdio: ["ignore", "pipe", "ignore"],
       })
-      const logs = new PassThrough({ objectMode: true })
       createInterface({ input: proc.stdout }).on("line", (line) => {
         if (line === "Bot guest booted") logs.write(line)
       })
@@ -175,7 +277,7 @@ export function localBackend(): VmBackend {
         server.close()
         socket?.end()
         if (!socket) proc.kill("SIGKILL")
-        const [code] = await deadline(exited, 2000).catch(() => {
+        const [code] = await deadline(2000, () => exited).catch(() => {
           proc.kill("SIGKILL")
           return exited
         })
@@ -191,26 +293,16 @@ export function localBackend(): VmBackend {
         return (await guest)[0] as Socket
       }
       try {
+        signal.throwIfAborted()
+        signal.addEventListener("abort", () => proc.kill("SIGKILL"), { once: true })
         const stopped = exited.then(() => Promise.reject(new Error("VM exited during boot")))
-        socket = await deadline(Promise.race([boot(), stopped]), 20000)
-        socket.setEncoding("utf8")
+        socket = await deadline(20000, () => Promise.race([boot(), stopped]))
         socket.on("error", () => socket?.destroy())
-        const guest = socket
-        const send: Send = async (cmd, stdin) => {
-          guest.write(`${JSON.stringify({ cmd, stdin, lang: spec.env.LANG })}\n`)
-          let line = ""
-          for await (const data of guest.iterator({ destroyOnReturn: false })) {
-            line += data
-            if (line.length > 1048576) throw new Error("Invalid guest response")
-            if (line.endsWith("\n")) return reply(line)
-          }
-          throw new Error("Guest disconnected")
-        }
-        return machine(send, close, logs)
+        return { input: socket, output: socket, close }
       } catch (error) {
         await close()
         throw error
       }
     },
-  }
+  )
 }
