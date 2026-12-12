@@ -24,6 +24,14 @@ export function parseSkill(name: string, text: string): Skill {
   } catch {
     throw new Error("Invalid YAML in SKILL.md front matter.")
   }
+  // Bun keeps the last duplicate key. In a flat block mapping each field must add one key.
+  const fields = match[1].split(/[\r\n]/).filter((line) => line && !/^[ #]/.test(line))
+  if (
+    fields.some((line) => !/^(["']?)[\w-]+\1 *:/.test(line)) ||
+    fields.length !== Object.keys(header ?? {}).length ||
+    Object.values(header ?? {}).some((value) => value !== null && typeof value === "object")
+  )
+    throw new Error("Use unique YAML keys on separate unindented lines with scalar values in SKILL.md.")
   const { name: declared, description } = (header ?? {}) as Partial<Skill>
   if (declared !== name) throw new Error(`The SKILL.md name must match the folder "${name}".`)
   if (typeof description !== "string" || !description.trim()) throw new Error("Add a description to SKILL.md.")

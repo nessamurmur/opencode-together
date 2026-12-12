@@ -42,6 +42,7 @@ export async function openBotChat(
     throw new Error("This session no longer matches the bot or its permissions.")
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })
+    session.permissions = [...chat.permissions]
   }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
   for (let attempt = 0; ; attempt++) {

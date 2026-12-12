@@ -1,4 +1,4 @@
-import { botMethods } from "../bots/rpc.ts"
+import { botMethods, skillText } from "../bots/rpc.ts"
 import { botChat } from "./bot-chat.js"
 import { el } from "./dom.js"
 import { retryUnavailable } from "./room.js"
@@ -89,7 +89,7 @@ export function botSection(ctx, rpc, location) {
     skills.onclick = async () => {
       try {
         const result = await rpc.listBots({ skillsFor: bot.id }, { location })
-        await dialogs.alert({ title: `${bot.name} skills`, description: result.skills || "No skills yet." })
+        await dialogs.alert({ title: `${bot.name} skills`, description: skillText(result.skills) })
       } catch (error) {
         message.textContent = error?.message ?? String(error)
       }

@@ -196,6 +196,11 @@ var init_room = __esm(() => {
 });
 
 // src/bots/rpc.ts
+function skillText(skills) {
+  if (skills === undefined)
+    return "This server does not support bot skills.";
+  return skills || "No skills yet.";
+}
 var object, text, botMethods, memoryTools;
 var init_rpc = __esm(() => {
   object = { type: "object" };
@@ -261,6 +266,7 @@ async function openBotChat(client, bot, location, rpc = client.rpc({ id: "togeth
     throw new Error("This session no longer matches the bot or its permissions.");
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions });
+    session.permissions = [...chat.permissions];
   }
   if (!session.time.archived)
     await client.session.update({ sessionID: session.id, archived: true });
@@ -516,7 +522,7 @@ function botSection(ctx, rpc, location) {
     skills.onclick = async () => {
       try {
         const result = await rpc.listBots({ skillsFor: bot.id }, { location });
-        await dialogs.alert({ title: `${bot.name} skills`, description: result.skills || "No skills yet." });
+        await dialogs.alert({ title: `${bot.name} skills`, description: skillText(result.skills) });
       } catch (error) {
         message.textContent = error?.message ?? String(error);
       }

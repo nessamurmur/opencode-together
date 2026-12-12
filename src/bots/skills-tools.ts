@@ -31,7 +31,8 @@ export async function withSkills(ctx: Plugin.Context, handlers: ReturnType<typeo
           },
           text: {
             type: "string",
-            description: "YAML between --- lines with matching name and description, then Markdown instructions.",
+            description:
+              "Between --- lines, put name and description on separate unindented YAML lines, each once. Match the name to the folder. Follow with Markdown instructions.",
           },
         },
         required: ["name", "text"],

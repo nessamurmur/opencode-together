@@ -4,7 +4,7 @@ import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { assistantText, messagesSince } from "../bots/chat.ts"
-import { type BotList, botMethods } from "../bots/rpc.ts"
+import { type BotList, botMethods, skillText } from "../bots/rpc.ts"
 import type { Bot } from "../bots/store.ts"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted, press } from "./shared.ts"
@@ -135,7 +135,7 @@ export function BotView({
               flexBasis={0}
             >
               <text fg={ctx.theme.text.base} wrapMode="word">
-                {skills || "No skills yet."}
+                {skillText(skills)}
               </text>
             </scrollbox>
             <text fg={muted(ctx)} content="PgUp/PgDn scroll    esc back" />
