@@ -77,6 +77,7 @@ for (const display of [terminal, desktop]) {
       event: { subscribe: () => [] },
       message: {
         async list({ type, order, cursor, limit = 2 }) {
+          if (cursor && order) throw new Error("Cursor cannot be combined with order")
           const messages = type ? history.filter((m) => m.type === type) : history
           const start = Number(cursor ?? 0)
           const end = start + limit
@@ -122,10 +123,11 @@ for (const display of [terminal, desktop]) {
         },
       },
       message: {
-        async list({ sessionID: id, type, order }) {
+        async list({ sessionID: id, order }) {
           await firstRead.promise
-          if (id !== sessionID || type !== "user" || !last) return { data: [] }
-          return { data: [{ id: order === "asc" ? "first" : last }] }
+          if (id !== sessionID || order !== "asc" || !last) return { data: [], cursor: {} }
+          const ids = last === "first" ? ["first"] : ["first", last]
+          return { data: ids.map((id) => ({ type: "user", id })), cursor: {} }
         },
       },
       session: {

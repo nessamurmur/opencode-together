@@ -3,8 +3,18 @@ import type { Plugin } from "@opencode/plugin/tui"
 
 const empty = "No changes to show"
 
+type Range = { from: string; to: string }
+
 export function diffRows(files: readonly FileDiffInfo[]) {
-  return files.map(({ file, additions, deletions }) => `+${additions} -${deletions}  ${file}`)
+  const totals = new Map<string, { additions: number; deletions: number }>()
+  for (const { file, additions, deletions } of files) {
+    const total = totals.get(file)
+    if (total) {
+      total.additions += additions
+      total.deletions += deletions
+    } else totals.set(file, { additions, deletions })
+  }
+  return Array.from(totals, ([file, { additions, deletions }]) => `+${additions} -${deletions}  ${file}`)
 }
 
 export function watchDiff(
@@ -17,19 +27,31 @@ export function watchDiff(
   const { signal } = controller
   let latest = 0
   const failed = "Could not load changes."
-  const endpoint = async (order: "asc" | "desc") => {
-    const { data } = await client.message.list({ sessionID, type: "user", limit: 1, order }, { signal })
-    return data[0]?.id
-  }
   async function refresh() {
     const request = ++latest
     let text: string
     try {
-      // Without both endpoints OpenCode returns only the latest turn.
-      const [from, to] = await Promise.all([endpoint("asc"), endpoint("desc")])
-      if (signal.aborted || request !== latest) return
-      const files = from && to ? await client.session.diff({ sessionID, from, to, context: 0 }, { signal }) : []
-      text = diffRows(files).join("\n") || empty
+      const ranges: Range[] = []
+      let range: Range | undefined
+      let cursor: string | undefined
+      do {
+        const page = await client.message.list({ sessionID, ...(cursor ? { cursor } : { order: "asc" }) }, { signal })
+        if (signal.aborted || request !== latest) return
+        for (const message of page.data) {
+          if (message.type === "location-switched") range = undefined
+          if (message.type !== "user") continue
+          if (range) range.to = message.id
+          else {
+            range = { from: message.id, to: message.id }
+            ranges.push(range)
+          }
+        }
+        cursor = page.cursor.next ?? undefined
+      } while (cursor)
+      const files = await Promise.all(
+        ranges.map(({ from, to }) => client.session.diff({ sessionID, from, to, context: 0 }, { signal })),
+      )
+      text = diffRows(files.flat()).join("\n") || empty
     } catch (error) {
       text =
         error instanceof Error && error.message === "Turn range spans a location change"

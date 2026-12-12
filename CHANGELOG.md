@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Open **Diff** in the terminal or Desktop to see live line counts for each file changed between the first and latest turns.
+- Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
 - In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Press Enter on an empty draft to summarize the chat. Both apps show who sent it.
 

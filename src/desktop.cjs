@@ -833,26 +833,49 @@ ${line}`;
 // src/diff-files.ts
 var empty = "No changes to show";
 function diffRows(files) {
-  return files.map(({ file, additions, deletions }) => `+${additions} -${deletions}  ${file}`);
+  const totals = new Map;
+  for (const { file, additions, deletions } of files) {
+    const total = totals.get(file);
+    if (total) {
+      total.additions += additions;
+      total.deletions += deletions;
+    } else
+      totals.set(file, { additions, deletions });
+  }
+  return Array.from(totals, ([file, { additions, deletions }]) => `+${additions} -${deletions}  ${file}`);
 }
 function watchDiff(client, sessionID, show, cache) {
   const controller = new AbortController;
   const { signal } = controller;
   let latest = 0;
   const failed = "Could not load changes.";
-  const endpoint = async (order) => {
-    const { data } = await client.message.list({ sessionID, type: "user", limit: 1, order }, { signal });
-    return data[0]?.id;
-  };
   async function refresh() {
     const request = ++latest;
     let text;
     try {
-      const [from, to] = await Promise.all([endpoint("asc"), endpoint("desc")]);
-      if (signal.aborted || request !== latest)
-        return;
-      const files = from && to ? await client.session.diff({ sessionID, from, to, context: 0 }, { signal }) : [];
-      text = diffRows(files).join(`
+      const ranges = [];
+      let range;
+      let cursor;
+      do {
+        const page = await client.message.list({ sessionID, ...cursor ? { cursor } : { order: "asc" } }, { signal });
+        if (signal.aborted || request !== latest)
+          return;
+        for (const message of page.data) {
+          if (message.type === "location-switched")
+            range = undefined;
+          if (message.type !== "user")
+            continue;
+          if (range)
+            range.to = message.id;
+          else {
+            range = { from: message.id, to: message.id };
+            ranges.push(range);
+          }
+        }
+        cursor = page.cursor.next ?? undefined;
+      } while (cursor);
+      const files = await Promise.all(ranges.map(({ from, to }) => client.session.diff({ sessionID, from, to, context: 0 }, { signal })));
+      text = diffRows(files.flat()).join(`
 `) || empty;
     } catch (error) {
       text = error instanceof Error && error.message === "Turn range spans a location change" ? "Can't compare changes across worktrees." : failed;

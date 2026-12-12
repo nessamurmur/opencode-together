@@ -88,7 +88,7 @@ In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Pl
 
 Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** does not show session data yet.
 
-Open **Diff** to see lines added and removed per file between the first and latest turns. The list updates as the agent works and includes edits made between turns. OpenCode cannot compare changes across worktrees.
+Open **Diff** to see lines added and removed per file as the agent works. Diff compares the first and last turns in each uninterrupted stay in a worktree, including edits made between turns. It sums those net additions and deletions across worktrees into one row per path. If you switch worktrees during a turn, OpenCode may still reject the comparison.
 
 ### Send a chat summary to the agent
 
