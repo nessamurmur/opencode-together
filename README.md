@@ -116,7 +116,9 @@ Install the same plugin folder on the Desktop machine. Open a session and choose
 
 ### Behind an https proxy
 
-If your server sits behind an https reverse proxy, such as Caddy, nginx, Cloudflare Tunnel or `tailscale serve`, the server only knows its own plain `http://` address, so `/invite` refuses it or hands out an address teammates should not use. Set `OPENCODE_TOGETHER_PUBLIC_URL` to the proxy's address where you start the terminal UI, and `/invite` uses that address instead of the server's own:
+If your server sits behind an https reverse proxy, such as Caddy, nginx, Cloudflare Tunnel or `tailscale serve`, the server only knows its own plain `http://` address, so `/invite` either refuses it or hands out a plain `http://` address that skips your proxy. Set `OPENCODE_TOGETHER_PUBLIC_URL` to the proxy's address where you start the terminal UI, and `/invite` uses that address instead of the server's own.
+
+The proxy must pass every path through to the server.
 
 ```sh
 OPENCODE_PASSWORD='a long password' opencode serve --hostname 127.0.0.1 --port 4096
@@ -126,7 +128,7 @@ OPENCODE_TOGETHER_PUBLIC_URL=https://opencode.example.com OPENCODE_PASSWORD='a l
 
 With `tailscale serve 4096` instead of Caddy, set it to your machine's tailnet name, such as `https://host.example.ts.net`.
 
-The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. An `https://` address gets a line with no warning. A plain `http://` address goes through the same checks as the server's own addresses above. If the value is not a valid address, `/invite` says so and makes no line. The proxy must pass every path through to the server.
+The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. An `https://` address gets a line with no warning. A plain `http://` address goes through the same checks as the server's own addresses above. If the value is not a valid address, `/invite` says so and makes no line.
 
 ## What it will do
 
