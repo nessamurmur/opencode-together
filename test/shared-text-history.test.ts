@@ -93,6 +93,26 @@ test("reopening older logs cannot give two states the same last request as a ver
   expect(draft(b.log).edit(cy, edit(refreshed, 0, 1, "")).text).toBe("XbY")
 })
 
+test("a raw append survives a concurrent replacement in either delivery order", () => {
+  const { update } = raw("", 42, (text) => text.insert(0, "A"))
+  const append = raw(update, 42, (text) => text.insert(1, "!"))
+  const replace = raw(update, 43, (text) => {
+    text.delete(0, 1)
+    text.insert(0, "B")
+  })
+  for (const [first, second] of [
+    [append, replace],
+    [replace, append],
+  ]) {
+    const server = draft()
+    server.edit(ada, first)
+    const reopened = draft(server.log)
+    const merged = reopened.edit(bo, second)
+    expect(merged.text).toBe("!B")
+    expect(draft(reopened.log).view).toEqual(merged)
+  }
+})
+
 test("raw replacements with a reused insertion ID fail atomically in either order", () => {
   const source = draft()
   const { version, update } = source.edit(ada, edit("", 0, 0, "ab"))
