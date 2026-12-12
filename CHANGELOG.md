@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Stopping a temporary room removes its bot chat agents and leaves the host's agents and plugins intact.
 - Temporary rooms keep their bots separate from the regular server's bots. Deleting a room bot leaves the regular server's chat agents intact.
 - You can save and list bots over SSH even when the shell prints a startup notice that ends with a NUL byte.
 

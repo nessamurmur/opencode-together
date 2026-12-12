@@ -782,6 +782,7 @@ async function openFunnel(port) {
 var import_node_child_process2 = require("node:child_process");
 var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
+var import_node_path = require("node:path");
 var import_node_readline2 = require("node:readline");
 
 // src/invite-link.ts
@@ -835,13 +836,36 @@ function networks(interfaces = import_node_os.networkInterfaces()) {
 function hostChoices() {
   return [...networks(), { kind: funnelLabel, address: "127.0.0.1" }];
 }
+function roomHome() {
+  const config = process.env.XDG_CONFIG_HOME || import_node_path.join(process.env.HOME || import_node_os.homedir(), ".config");
+  const dataHome = import_node_fs.mkdtempSync(import_node_path.join(import_node_os.tmpdir(), "together-room-"));
+  const configHome = import_node_path.join(dataHome, "config");
+  try {
+    for (const subdir of ["", "agents"]) {
+      const source = import_node_path.join(config, "opencode", subdir);
+      const target = import_node_path.join(configHome, "opencode", subdir);
+      import_node_fs.mkdirSync(target, { recursive: true });
+      if (!import_node_fs.existsSync(source))
+        continue;
+      for (const name of import_node_fs.readdirSync(source)) {
+        if (!subdir && name.toLowerCase() === "agents")
+          continue;
+        import_node_fs.symlinkSync(import_node_path.join(source, name), import_node_path.join(target, name));
+      }
+    }
+    return { dataHome, configHome };
+  } catch (error) {
+    import_node_fs.rmSync(dataHome, { recursive: true, force: true });
+    throw error;
+  }
+}
 async function startHost(address, directory, [cli, ...args] = ["opencode"], sharePublicly = false) {
   if (sharePublicly && address !== "127.0.0.1")
     throw new Error("Funnel requires a local room");
   if (!networks().some((item) => item.address === address))
     throw new Error("Network unavailable");
   const password = crypto.randomUUID();
-  const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
+  const { dataHome, configHome } = roomHome();
   const child = import_node_child_process2.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
     env: {
@@ -849,6 +873,7 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
       OPENCODE_PASSWORD: password,
       OPENCODE_DB: ":memory:",
       OPENCODE_TOGETHER_BOT_HOST: undefined,
+      XDG_CONFIG_HOME: configHome,
       XDG_DATA_HOME: dataHome
     },
     stdio: ["pipe", "pipe", "ignore"]
