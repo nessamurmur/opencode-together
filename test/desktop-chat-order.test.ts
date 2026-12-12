@@ -6,8 +6,7 @@ import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 // Two says in the same millisecond can finish, and send their chat events, in the other order: the say handler
 // awaits storage between storing a message and announcing it. tla/RoomMutantOrder.cfg shows the interleaving.
-test.skip("Desktop shows two messages from one millisecond in send order when their events arrive reversed", async () => {
-  // Skipped: Desktop's mergeMessages sorts by time only, so a tie keeps arrival order; the terminal UI sorts by id too.
+test("Desktop shows two messages from one millisecond in send order when their events arrive reversed", async () => {
   const server = await startRoom(1_800_000_000_000)
   try {
     const room = freshRoom()
