@@ -29,7 +29,7 @@ export function registerHost(ctx: Plugin.Context) {
           title: "Your temporary room",
           options: [
             { title: "Join in another terminal", value: "join" },
-            { title: "Stop sharing", description: "Disconnect everyone and discard this session", value: "stop" },
+            { title: "Stop sharing", description: "Disconnect and discard session", value: "stop" },
           ],
         })
         if (action === "stop") {
