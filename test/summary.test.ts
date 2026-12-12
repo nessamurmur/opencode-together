@@ -97,6 +97,12 @@ describe("the summarizer's own session", () => {
     })
   }
 
+  test("is titled so it can be told apart from the palette command", async () => {
+    const { outcome, created } = run({}, async () => undefined)
+    await outcome
+    expect(created[0]?.input.title).toBe("Room summary (temporary)")
+  })
+
   test("has every tool denied", async () => {
     const { outcome, created } = run({}, async () => undefined)
     await outcome
@@ -142,7 +148,10 @@ describe("which model writes the summary", () => {
 
   test("a summaryModel that is not provider/model stops before any session is made", async () => {
     const { outcome, created, toCoding } = run({}, async () => "edited", { option: "llama3.2", sessionModel: session })
-    expect(await outcome).toEqual({ kind: "failed", reason: 'summaryModel should look like "provider/model"' })
+    expect(await outcome).toEqual({
+      kind: "failed",
+      reason: "Set summaryModel as provider/model, for example ollama/llama3.2.",
+    })
     expect(created).toEqual([])
     expect(toCoding()).toEqual([])
   })
