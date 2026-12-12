@@ -18,11 +18,12 @@ const bo = { ...PALETTE[1], memberID: "b", initial: "B", name: "Bo" }
 function room() {
   const fake = fakeClient({ reply: "Keep drafts." })
   const errors: string[] = []
+  const commands: string[] = []
   const ctx = {
     client: fake.client,
     options: {},
     data: { session: { get() {} } },
-    keymap: { dispatch() {} },
+    keymap: { dispatch: (command: string) => commands.push(command) },
     ui: {
       panel: { current() {}, open() {} },
       toast: { show: ({ message }: { message: string }) => errors.push(message) },
@@ -86,6 +87,7 @@ function room() {
     render,
     summary,
     fake,
+    commands,
     errors,
     field: () => field,
     read: () => latest.text,
@@ -102,6 +104,10 @@ test("an editor joining during open appears before either member types", async (
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("Editing · Ada, Bo")
   expect(r.fake.created).toHaveLength(0)
+  screen.mockInput.pressKey("RETURN")
+  await screen.flush()
+  expect(r.read()).toBe("Keep drafts.")
+  expect(r.commands).toEqual([])
   expect(r.errors).toEqual([])
 })
 

@@ -77,13 +77,13 @@ export function createSummary({
     })
   }
 
-  const sendSummary = async (mode?: "visit") => {
+  const sendSummary = async (mode?: "visit" | "write") => {
     const current = view()
     const owner = seat()
     const route = ctx.ui.router.current()
     if (!owner || current.status !== "joined" || route.type !== "session" || route.sessionID !== current.room)
       return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
-    if (mode !== "visit") {
+    if (mode === undefined) {
       select("Summary")
       if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
       setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
@@ -140,7 +140,7 @@ export function Summary(props: {
   ctx: Plugin.Context
   draft?: Draft
   writing: boolean
-  summarize: (mode?: "visit") => void
+  summarize: (mode?: "visit" | "write") => void
   focused: boolean
   mount: (editor?: TextareaRenderable) => void
 }) {
@@ -179,7 +179,7 @@ export function Summary(props: {
             focused={props.focused}
             mount={props.mount}
             writing={props.writing}
-            summarize={props.summarize}
+            summarize={() => props.summarize("write")}
           />
         </Show>
       )}
