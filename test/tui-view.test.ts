@@ -3,7 +3,7 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { PALETTE } from "../src/palette.ts"
 import type { ChatMessage, Member } from "../src/rpc.ts"
-import { pickName, rosterOrder, step, type View } from "../src/tui/view.ts"
+import { chatLayout, pickName, rosterOrder, step, type View } from "../src/tui/view.ts"
 
 const ROOM = "ses_a"
 const OTHER = "ses_b"
@@ -143,4 +143,26 @@ test("my chosen name wins over the environment, and a blank name lets the host n
   expect(pickName(" \t ", "")).toBeUndefined()
   expect(pickName(undefined, undefined)).toBeUndefined()
   expect(pickName(undefined, "  Ada  ")).toBe("Ada")
+})
+
+test("a crowded roster scrolls in a chat panel: it keeps me, a message row and the input", () =>
+  hegel.test((tc) => {
+    const panel = tc.draw(gs.integers({ minValue: 8, maxValue: 200 }), "panel rows")
+    const people = tc.draw(gs.integers({ minValue: 0, maxValue: 500 }), "people")
+    const { roster, messages } = chatLayout(panel, people)
+    // The heading and me, however crowded the room is.
+    expect(roster).toBeGreaterThanOrEqual(2)
+    expect(roster).toBeLessThanOrEqual(1 + Math.max(1, people))
+    expect(messages).toBeGreaterThanOrEqual(1)
+    // Padding, gaps and the input line are the other 5 rows: everything fits the panel exactly.
+    expect(roster + messages + 5).toBe(panel)
+    // A roster that already fits inside 40% of the panel is not cut.
+    if (1 + Math.max(1, people) <= Math.floor(panel * 0.4)) expect(roster).toBe(1 + Math.max(1, people))
+  }))
+
+test("8 people in a 12-row terminal keep a message row and the input; a small room is not cut", () => {
+  // 12 terminal rows leave a panel of 11 once the header line is taken.
+  expect(chatLayout(11, 8)).toEqual({ roster: 4, messages: 2 })
+  expect(chatLayout(44, 3)).toEqual({ roster: 4, messages: 35 })
+  expect(chatLayout(8, 50)).toEqual({ roster: 2, messages: 1 })
 })
