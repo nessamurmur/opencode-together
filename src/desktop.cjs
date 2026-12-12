@@ -1842,16 +1842,19 @@ function move(before, { start, remove, insert }, offset) {
   }
   return start + insert.length;
 }
-function merge(input, before, after) {
+function merge(input, before, after, edits) {
   if (before === after)
     return;
   const local = input.value;
-  if (before !== local) {
-    const { start, remove, insert } = diff(before, local);
+  for (const value of edits.length ? edits : [local]) {
+    if (before === value)
+      continue;
+    const { start, remove, insert } = diff(before, value);
     const remote = diff(before, after);
     const at = move(before, remote, start);
     const end = remove ? Math.max(at, move(before, remote, start + remove)) : at;
     after = after.slice(0, at) + insert + after.slice(end);
+    before = value;
   }
   const change = diff(local, after);
   const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset));
@@ -1900,7 +1903,7 @@ function summaryRoom(session, option) {
   const hint = el("div", "hint");
   const help = el("p", "", "Type together or let a separate model summarize the room chat.");
   const write = el("button", "more", "Summarize chat · Enter");
-  let seat, draft, receipt, sending, opening, refresh;
+  let seat, draft, receipt, sending, opening, refresh, typing;
   let pending = Promise.resolve();
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
   function draw() {
@@ -1918,6 +1921,7 @@ function summaryRoom(session, option) {
     while (seat) {
       const { draftID, version, text } = draft ?? {};
       const target = opening && draft && !draft.sentBy ? text : input.value;
+      const edits = [];
       let next;
       try {
         if (opening) {
@@ -1927,9 +1931,10 @@ function summaryRoom(session, option) {
           break;
         else if (receipt)
           next = receipt;
-        else if (target !== text)
+        else if (target !== text) {
+          typing = edits;
           next = await call("update", { draftID, version, diff: diff(text, target) });
-        else if (refresh) {
+        } else if (refresh) {
           refresh = false;
           next = (await call("snapshot")).summary;
           if (receipt || input.value !== target)
@@ -1945,6 +1950,8 @@ function summaryRoom(session, option) {
         if (error.type !== "draft_sent")
           throw error;
         next = receipt ?? (await call("snapshot")).summary;
+      } finally {
+        typing = undefined;
       }
       if (sending && (next.text !== target || next.sentBy || next.draftID !== draftID)) {
         sending = false;
@@ -1958,7 +1965,7 @@ function summaryRoom(session, option) {
         note.textContent = "Your edit moved to a new draft.";
         refresh = true;
       } else
-        merge(input, target, next.text);
+        merge(input, target, next.text, edits);
       draft = next;
       if (draft.sentBy || draftID !== next.draftID)
         receipt = undefined;
@@ -2001,6 +2008,7 @@ function summaryRoom(session, option) {
     }
   };
   input.oninput = () => {
+    typing?.push(input.value);
     note.textContent = "";
     flush();
   };

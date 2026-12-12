@@ -256,7 +256,7 @@ test.each([" Next", " "])("a pending Desktop insertion avoids resend while savin
       await update({ ...ada, draftID, version: next.version, diff: { start: 0, remove: 5, insert: "review " } })
       return update(request)
     }
-    type("send it now." + first)
+    type(`send it now.${first}`)
     await Bun.sleep(0)
     expect((await rpc.snapshot(ada)).summary.text).toBe("review all of it and resend later. Next")
     expect(input.value).toBe("review all of it and resend later. Next")
