@@ -4,8 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- The local bot VM backend now selects vfkit on Apple silicon Macs. It requires a separate arm64 Linux guest image.
-
+- Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
@@ -33,6 +32,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Set `OPENCODE_TOGETHER_BOT_HOST` on the server to save bot names and jobs on an SSH host with a pinned host key.
 
 - In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
+
+- The local bot VM backend now selects vfkit on Apple silicon Macs. It requires a separate arm64 Linux guest image.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
