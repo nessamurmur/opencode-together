@@ -33,7 +33,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - Set `OPENCODE_TOGETHER_BOT_HOST` on the server to save bot names and jobs on an SSH host with a pinned host key.
 
-- In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
+- In the terminal, open a bot in `/bots` and press Enter in **Chat** to send a message. Everyone on the server can follow the reply as it arrives. Each bot keeps its conversation across restarts.
 
 - The local bot VM backend now selects vfkit on Apple silicon Macs. It requires a separate arm64 Linux guest image.
 

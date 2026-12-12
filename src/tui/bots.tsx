@@ -3,6 +3,8 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { SelectRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createSignal, onMount, Show } from "solid-js"
+import { openBotChat } from "../bots/chat.ts"
+import type { BotList } from "../bots/rpc.ts"
 import type { Bot } from "../bots/store.ts"
 import { retryUnavailable } from "../client.ts"
 import { Together } from "../rpc.ts"
@@ -65,7 +67,7 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
     setError("")
     try {
       await change?.()
-      const list = (await retryUnavailable(() => rpc.listBots({}, { location }))) as { bots: Bot[] }
+      const list = (await retryUnavailable(() => rpc.listBots({}, { location }))) as BotList
       setBots(list.bots)
     } catch (cause) {
       setError(rpcMessage(cause))
@@ -145,7 +147,14 @@ function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: Locatio
     <>
       {list}
       <Show when={opened()} keyed>
-        {(bot: Bot) => <BotView ctx={ctx} bot={bot} back={() => setOpened(undefined)} />}
+        {(bot: Bot) => (
+          <BotView
+            ctx={ctx}
+            bot={bot}
+            openChat={() => openBotChat(ctx.client, bot, location)}
+            back={() => setOpened(undefined)}
+          />
+        )}
       </Show>
     </>
   )
