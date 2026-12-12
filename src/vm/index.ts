@@ -334,6 +334,7 @@ async function firecracker(spec: VmSpec, api: string, socket: string, home?: str
 }
 
 export function localBackend(): VmBackend {
+  if (process.platform === "darwin") return require("./vfkit.ts").vfkitBackend()
   const bin = join(cache(), "firecracker")
   return vmBackend(
     "firecracker",

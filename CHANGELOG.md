@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- The local bot VM backend now selects vfkit on Apple silicon Macs. It requires a separate arm64 Linux guest image.
+
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
