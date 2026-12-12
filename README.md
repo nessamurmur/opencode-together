@@ -86,6 +86,8 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 On Apple silicon, `localBackend()` uses [vfkit](https://github.com/crc-org/vfkit) to boot a Linux VM, run commands, stream logs, and stop the VM. The VM has no network device. It attaches only the disk images in `mounts`, all read-only. On Intel Macs, `probe()` reports `Requires Apple silicon`.
 
+Use `botSpec()` without a bot ID. The vfkit backend rejects persistent home requests because it supports only disposable VMs.
+
 Put `vfkit` on `PATH`. Place an uncompressed arm64 Linux kernel at `botSpec().image` and an initrd with the bot guest agent at `botSpec().disk`. The project does not ship an arm64 guest image.
 
 A real macOS boot has not been verified.

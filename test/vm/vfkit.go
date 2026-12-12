@@ -50,7 +50,7 @@ func main() {
 	check(os.Chdir(filepath.Dir(api)))
 	listener, err := net.Listen("unix", api)
 	check(err)
-	if string(mode) != "no-agent" {
+	if string(mode) != "no-agent" && string(mode) != "late-vsock" {
 		guest, err := net.Dial("unix", socket)
 		check(err)
 		go serve(guest, guest)
@@ -61,6 +61,13 @@ func main() {
 	mux.HandleFunc("GET /vm/state", func(w http.ResponseWriter, r *http.Request) {
 		check(record.Encode(state))
 		check(json.NewEncoder(w).Encode(map[string]string{"state": state}))
+		if string(mode) == "late-vsock" && state == "VirtualMachineStateRunning" {
+			check(os.Rename(log.Name(), filepath.Join(dir, "missed")))
+			check(os.Remove(filepath.Join(dir, "mode")))
+			w.(http.Flusher).Flush()
+			listener.Close()
+			return
+		}
 		state = "VirtualMachineStateRunning"
 		if string(mode) == "error" {
 			state = "VirtualMachineStateError"

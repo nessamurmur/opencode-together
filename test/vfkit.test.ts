@@ -5,7 +5,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { botSpec, localBackend } from "../src/vm/index.ts"
-import { contract } from "./vm/contract.ts"
+import { collect, contract } from "./vm/contract.ts"
 
 const dir = await mkdtemp(join(tmpdir(), "vfkit-"))
 const { platform, arch } = process
@@ -46,14 +46,49 @@ test("Intel Macs report Requires Apple silicon before launch", async () => {
   }
 })
 
-async function trace() {
-  const [argv, ...states] = (await readFile(join(dir, "trace"), "utf8"))
+test("vfkit refuses persistent homes before launching a disposable VM", async () => {
+  await rm(join(dir, "trace"), { force: true })
+  const create = backend.create(botSpec("saved"), opts)
+  try {
+    await expect(create).rejects.toThrow("vfkit does not support persistent bot homes")
+    expect(existsSync(join(dir, "trace"))).toBe(false)
+  } finally {
+    const vm = await create.catch(() => undefined)
+    if (vm) await backend.destroy(vm, opts)
+  }
+})
+
+async function trace(file = "trace") {
+  const [argv, ...states] = (await readFile(join(dir, file), "utf8"))
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line))
   const api = new URL(argv[argv.indexOf("--restful-uri") + 1])
   return { argv, states, sockets: dirname(decodeURIComponent(api.pathname)) }
 }
+
+test("vfkit recovers if the guest exits before the vsock listener opens", async () => {
+  const file = join(dir, "mode")
+  await writeFile(file, "late-vsock")
+  try {
+    const vm = await backend.create(spec, opts)
+    try {
+      const first = await trace("missed")
+      expect(first.states.at(-1)).toBe("VirtualMachineStateRunning")
+      expect(existsSync(first.sockets)).toBe(false)
+      expect((await trace()).sockets).not.toBe(first.sockets)
+      expect(await collect(backend.exec(vm, ["cat"], { ...opts, stdin: "ready" }))).toEqual({
+        code: 0,
+        stdout: "ready",
+        stderr: "",
+      })
+    } finally {
+      await backend.destroy(vm, opts)
+    }
+  } finally {
+    await rm(file, { force: true })
+  }
+})
 
 test("vfkit boots with a read-only disk, reports running and receives Stop", async () => {
   const mount = join(dir, "a disk")
