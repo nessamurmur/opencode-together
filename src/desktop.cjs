@@ -215,7 +215,8 @@ var init_rpc = __esm(() => {
     "routine_create",
     "routine_list",
     "routine_pause",
-    "routine_delete"
+    "routine_delete",
+    "skill_write"
   ];
 });
 
@@ -234,12 +235,12 @@ async function retryUnavailable2(call, { attempts = 20, delayMs = 250, sleep = (
 var isUnavailable = (error) => typeof error === "object" && error !== null && ("type" in error) && error.type === "rpc.unavailable";
 
 // src/bots/chat.ts
-function validPermissions(rules) {
+function validPermissions(rules, names = memoryTools) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny")
     return false;
   if (rules.length === 1)
     return true;
-  return rules.length === memoryTools.length + 1 && memoryTools.every((name, i) => {
+  return rules.length === names.length + 1 && names.every((name, i) => {
     const rule = rules[i + 1];
     return rule.action === name && rule.effect === "allow" && rule.resource === "*";
   });
@@ -255,9 +256,10 @@ async function openBotChat(client, bot, location, rpc = client.rpc({ id: "togeth
     throw new Error("Invalid bot chat permissions.");
   const session = await client.session.create({ ...chat, location });
   const rules = session.permissions;
-  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
+  const previous = memoryTools.filter((name) => name !== "skill_write");
+  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !(validPermissions(rules) || validPermissions(rules, previous)))
     throw new Error("This session no longer matches the bot or its permissions.");
-  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
+  if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions });
   }
   if (!session.time.archived)
@@ -507,7 +509,17 @@ function botSection(ctx, rpc, location) {
     const del = el("button", "", "Delete");
     del.ariaLabel = `Delete ${bot.name}`;
     del.onclick = () => remove(bot);
-    return el("li", "", view, del);
+    const skills = el("button", "", "Skills");
+    skills.ariaLabel = `Skills for ${bot.name}`;
+    skills.onclick = async () => {
+      try {
+        const result = await rpc.listBots({ skillsFor: bot.id }, { location });
+        await dialogs.alert({ title: `${bot.name} skills`, description: result.skills || "No skills yet." });
+      } catch (error) {
+        message.textContent = error?.message ?? String(error);
+      }
+    };
+    return el("li", "", view, skills, del);
   }
   const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
   const focus = (index) => (list.children[index]?.children[0] ?? add).focus();

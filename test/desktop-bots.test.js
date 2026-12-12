@@ -49,9 +49,12 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
   globalThis.document = { body: new Element(), createElement: () => new Element() }
   try {
     const answers = [" Finch ", " Review changes "]
-    let question
+    let question, alert
     const dialogs = {
       prompt: () => answers.shift(),
+      alert: (options) => {
+        alert = options
+      },
       confirm: (options) => {
         question = options
         return true
@@ -59,7 +62,6 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     }
     const rpc = botHandlers(store)
     const listBots = rpc.listBots
-    rpc.listBots = (query) => (query.chatFor ? { bots: [{ id: query.chatFor }] } : listBots(query))
     const sessions = { current: () => ({ server: {} }) }
     const { section, refresh } = botSection({ dialogs, sessions }, rpc, { directory: dir })
     const [header, , , list] = section.children
@@ -78,7 +80,16 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     const before = await saved()
     expect(rows()).toEqual(before)
     const index = before.findIndex(([, job]) => job === "Check links")
-    const [view, remove] = list.children[index].children
+    const [view, skills, remove] = list.children[index].children
+    const selected = (await store.list())[index]
+    rpc.listBots = (query) =>
+      query.skillsFor === selected.id
+        ? { skills: "links · Review links" }
+        : query.chatFor
+          ? { bots: [selected] }
+          : listBots(query)
+    await skills.onclick()
+    expect(alert).toEqual({ title: "Finch skills", description: "links · Review links" })
     view.onclick()
     const [opened] = document.body.children
     expect(opened.ariaLabel).toBe("Finch")

@@ -88,6 +88,8 @@ Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts o
 
 In **Chat**, ask a bot to save a fact, search its notes, or create, list, pause, and delete routines. The terminal and Desktop show each tool call. Bots cannot use native OpenCode tools.
 
+Ask a bot in **Chat** to save or revise a skill. Only that bot receives the instructions on its next run. Press **Alt+S** in the bot view or choose **Skills** beside the bot in Desktop to read them. Each `skills/<name>/SKILL.md` holds up to 8,192 UTF-8 bytes and starts with YAML fields `name` and `description` between `---` lines.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.

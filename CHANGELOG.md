@@ -47,6 +47,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - In the terminal and Desktop, bots can remember facts across restarts and manage routines. **Chat** shows which tools they call.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
+
+- Ask a bot to save or revise a skill for its next run. **Chat** shows each `skill_write` call, and you can read the bot's skills in the terminal and Desktop.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.

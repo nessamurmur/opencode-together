@@ -14,7 +14,9 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   const prompts: unknown[] = []
   let offline = true
   const keys = new Map<string, () => void>()
+  const alerts: unknown[] = []
   const ctx = {
+    ui: { dialog: { alert: (message: unknown) => alerts.push(message) } },
     data: {
       listen(fn: typeof listen) {
         listen = fn
@@ -22,6 +24,11 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
       },
     },
     client: {
+      rpc: () => ({
+        listBots: ({ skillsFor }: { skillsFor: string }) => ({
+          skills: skillsFor === "one" ? "links · Review links" : "",
+        }),
+      }),
       model: { default: async () => ({ data: { id: "train" } }) },
       message: {
         async list({ sessionID }: { sessionID: string }) {
@@ -63,6 +70,8 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   )
   await screen.flush()
   expect(synced).toEqual(["shared"])
+  await keys.get("alt+s")?.()
+  expect(alerts).toEqual([{ title: "Scout skills", message: "links · Review links" }])
   expect(screen.captureCharFrame()).toContain("Check this link")
   messages.unshift({ type: "user", id: "second", text: "And this one?" })
   listen({ details: { type: "session.inbox.delivered", data: { sessionID: "shared" } } })

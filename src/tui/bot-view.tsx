@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { assistantText, messagesSince } from "../bots/chat.ts"
+import { type BotList, botMethods } from "../bots/rpc.ts"
 import type { Bot } from "../bots/store.ts"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted, press } from "./shared.ts"
@@ -104,6 +105,16 @@ export function BotView({
     }
   }
 
+  async function showSkills() {
+    const rpc = ctx.client.rpc({ id: "together", methods: botMethods, events: {} })
+    try {
+      const { skills } = (await rpc.listBots({ skillsFor: bot.id }, { location: ctx.location })) as BotList
+      await ctx.ui.dialog.alert({ title: `${bot.name} skills`, message: skills || "No skills yet." })
+    } catch (cause) {
+      ctx.ui.toast.show({ message: rpcMessage(cause), variant: "error" })
+    }
+  }
+
   ctx.keymap.layer(() => ({
     priority: 1,
     commands: [
@@ -111,6 +122,7 @@ export function BotView({
       { bind: "tab", run: () => select((current) => (current + 1) % tabs.length) },
       { bind: "pageup", enabled: tab() === 0, run: () => log.scrollBy(-1, "viewport") },
       { bind: "pagedown", enabled: tab() === 0, run: () => log.scrollBy(1, "viewport") },
+      { bind: "alt+s", run: showSkills },
       { bind: "escape", run: back },
     ],
   }))
@@ -185,7 +197,7 @@ export function BotView({
           {tabs[tab()].empty}
         </text>
       </Show>
-      <text fg={muted(ctx)} content="tab next    Alt+1–4    esc back" />
+      <text fg={muted(ctx)} content="tab next    Alt+1–4    Alt+S skills    esc back" />
     </box>
   )
 }

@@ -14,6 +14,7 @@ const grants = [
   allow("routine_list"),
   allow("routine_pause"),
   allow("routine_delete"),
+  allow("skill_write"),
 ]
 
 function chatClient(saved: PermissionRule[], proposed: PermissionRule[] = grants) {
@@ -30,10 +31,12 @@ function chatClient(saved: PermissionRule[], proposed: PermissionRule[] = grants
   return { client, updates }
 }
 
-test("Chat upgrades a deny-only session to the seven bot tools", async () => {
-  const { client, updates } = chatClient([deny])
-  await openBotChat(client, bot)
-  expect(updates).toEqual([{ sessionID: "shared", permissions: grants }])
+test("Chat upgrades deny-only and seven-tool sessions to include skill_write", async () => {
+  for (const saved of [[deny], grants.slice(0, -1)]) {
+    const { client, updates } = chatClient(saved)
+    await openBotChat(client, bot)
+    expect(updates).toEqual([{ sessionID: "shared", permissions: grants }])
+  }
 })
 
 test("Chat rejects any extra tool in the proposed or saved session", async () => {
@@ -43,6 +46,7 @@ test("Chat rejects any extra tool in the proposed or saved session", async () =>
       chatClient(extra),
       chatClient(grants, extra),
       chatClient([...grants.slice(0, -1), allow(name)]),
+      chatClient([...grants.slice(0, -2), allow(name)]),
     ]) {
       await expect(openBotChat(client, bot)).rejects.toThrow("permissions")
     }

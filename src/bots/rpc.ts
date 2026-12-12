@@ -1,8 +1,8 @@
 import type { SessionCreateInput } from "@opencode/client"
 import type { Bot } from "./store.ts"
 
-export type BotListRequest = { chatFor?: string }
-export type BotList = { bots: Bot[]; chat?: SessionCreateInput }
+export type BotListRequest = { chatFor?: string; skillsFor?: string }
+export type BotList = { bots: Bot[]; chat?: SessionCreateInput; skills?: string }
 
 const object = { type: "object" } as const
 const text = { type: "string", minLength: 1 } as const
@@ -24,4 +24,5 @@ export const memoryTools = [
   "routine_list",
   "routine_pause",
   "routine_delete",
+  "skill_write",
 ] as const

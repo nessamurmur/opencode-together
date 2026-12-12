@@ -84,7 +84,17 @@ export function botSection(ctx, rpc, location) {
     const del = el("button", "", "Delete")
     del.ariaLabel = `Delete ${bot.name}`
     del.onclick = () => remove(bot)
-    return el("li", "", view, del)
+    const skills = el("button", "", "Skills")
+    skills.ariaLabel = `Skills for ${bot.name}`
+    skills.onclick = async () => {
+      try {
+        const result = await rpc.listBots({ skillsFor: bot.id }, { location })
+        await dialogs.alert({ title: `${bot.name} skills`, description: result.skills || "No skills yet." })
+      } catch (error) {
+        message.textContent = error?.message ?? String(error)
+      }
+    }
+    return el("li", "", view, skills, del)
   }
 
   const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement))

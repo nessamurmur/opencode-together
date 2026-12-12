@@ -33,7 +33,7 @@ assert.deepEqual(session.permissions, [
   { action: "*", resource: "*", effect: "deny" },
   ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
 ])
-console.log("PASS: Two concurrent opens found one bot session with only memory and routine grants.")
+console.log("PASS: Two concurrent opens found one bot session with only memory, routine and skill grants.")
 const text = "When does the first train leave?"
 await client.session.prompt({ sessionID, text })
 await client.experimental.session.wait({ sessionID })
