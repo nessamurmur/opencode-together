@@ -73,6 +73,57 @@ test("concurrent edits converge in every delivery order and keep each insertion 
     expect(expected).toContain(merge(base, edits))
   }))
 
+test("a deletion from an older version preserves every concurrent insertion", () =>
+  hegel.test((tc) => {
+    const words = tc.draw(gs.arrays(gs.sampledFrom(["a", "日", "🦊", "e\u0301"]), { minSize: 7, maxSize: 24 }), "words")
+    const base = `${words.join("")}b`
+    const room = new Map()
+    const author = join(room, "room", "Author", 0)
+    const source = new SharedText()
+    const initial = source.append([], author, { version: "", diff: { start: 0, remove: 0, insert: base } })
+    if (!initial) throw new Error("Rejected base")
+    const { version } = source.view
+    const insertAt = (start: number, insert: string) => ({
+      seat: join(room, "room", insert, 0),
+      diff: { start, remove: 0, insert },
+    })
+    const inserts = words.map((_, i) => insertAt(words.slice(0, i).join("").length, String(i)))
+    const order = tc.draw(gs.permutations(inserts.map((_, i) => i)), "delivery")
+    const suffix = insertAt(base.length, "Y")
+    const withSuffix = source.append(initial, suffix.seat, { version, diff: suffix.diff })
+    if (!withSuffix) throw new Error("Rejected suffix")
+    const deletion = { version: source.view.version, diff: { start: 0, remove: base.length - 1, insert: "" } }
+    const expected = `${inserts.map(({ diff }) => diff.insert).join("")}bY`
+    const replica = new Y.Doc()
+    try {
+      for (const [start, edits] of [
+        [withSuffix, inserts],
+        [initial, [...order.map((i) => inserts[i]), suffix]],
+      ] as const) {
+        const server = new SharedText(start)
+        let log = start
+        for (const { seat, diff } of edits) {
+          const next = server.append(log, seat, { version, diff })
+          if (!next) throw new Error("Rejected insertion")
+          log = next
+        }
+        const before = server.view
+        const result = server.append(log, author, deletion)
+        if (result) expect(server.view.text).toBe(expected)
+        else {
+          expect(start).toBe(initial)
+          expect(server.view).toEqual(before)
+        }
+        const reopened = new SharedText(result ?? log)
+        expect(reopened.view).toEqual(server.view)
+        Y.applyUpdate(replica, Buffer.from(reopened.view.update, "base64"))
+        expect(replica.getText("text").toString()).toBe(expected)
+      }
+    } finally {
+      replica.destroy()
+    }
+  }))
+
 test("an insertion inside a replacement stays before the replacement text", () =>
   hegel.test((tc) => {
     const left = tc.draw(gs.text({ codec: "utf-8", minSize: 1, maxSize: 12 }), "left")
@@ -140,9 +191,10 @@ test("an occupied Yjs ID cannot turn a replacement into a deletion", () => {
   if (!log) throw new Error("Rejected base")
   const change = { version: source.view.version, diff: { start: 0, remove: 1, insert: "b" } }
   const branch = new SharedText(log)
-  branch.append(log, writer, change)
+  const replacement = branch.append(log, writer, change)?.at(-1)
+  if (!replacement) throw new Error("Rejected replacement")
   const occupied = new Y.Doc()
-  occupied.clientID = Number.parseInt(branch.view.version.slice(0, 13), 16) + 2 ** 52
+  occupied.clientID = Y.decodeUpdate(Buffer.from(replacement.update, "base64")).structs[0].id.client
   occupied.getText("text").insert(0, "x")
   const update = Buffer.from(Y.encodeStateAsUpdate(occupied)).toString("base64")
   occupied.destroy()
