@@ -12,20 +12,37 @@ export function botChatServer(delay = 100) {
   mkdirSync(join(config, "plugins"), { recursive: true })
   symlinkSync(resolve(import.meta.dir, ".."), join(config, "plugins", "together"))
   const requests: { messages: { role: string; content: string }[]; tools?: { function: { name: string } }[] }[] = []
+  const calls: { name: string; input: object }[] = []
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       requests.push((await req.json()) as (typeof requests)[number])
+      const call = requests.at(-1)?.tools?.some((tool) => tool.function.name === "vm_bash") && calls.shift()
       const body = new ReadableStream({
         async start(controller) {
-          for (const content of ["The first train ", "leaves at ", "nine.", null]) {
+          const tool = call && {
+            index: 0,
+            type: "function",
+            id: `call_${requests.length}`,
+            function: { name: call.name, arguments: JSON.stringify(call.input) },
+          }
+          const deltas = tool
+            ? [{ tool_calls: [tool] }, {}]
+            : ["The first train ", "leaves at ", "nine.", null].map((content) => ({ content }))
+          for (const delta of deltas) {
             const chunk = {
               id: "chatcmpl-train",
               model: "train",
               object: "chat.completion.chunk",
               created: 1,
-              choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: content ? null : "stop" }],
+              choices: [
+                {
+                  index: 0,
+                  delta: { role: "assistant", ...delta },
+                  finish_reason: delta === deltas.at(-1) ? (call ? "tool_calls" : "stop") : null,
+                },
+              ],
             }
             controller.enqueue(`data: ${JSON.stringify(chunk)}\n\n`)
             await Bun.sleep(delay)
@@ -58,6 +75,8 @@ export function botChatServer(delay = 100) {
   }
   return {
     requests,
+    calls,
+    home,
     async start() {
       await stop()
       const child = Bun.spawn(["opencode", "serve", "--port", "0"], {

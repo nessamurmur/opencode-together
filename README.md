@@ -221,6 +221,8 @@ Each slice should be something two real people can use.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+With OpenCode 2.5.1 installed, run `bun test test/hands-opencode.test.ts` to try the four VM tools on a project copy. The test grants access explicitly and uses a fake backend if Firecracker is unavailable. Bot chat still has no tools.
+
 ## Licence
 
 [MIT](LICENSE)

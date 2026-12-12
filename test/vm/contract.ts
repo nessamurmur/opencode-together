@@ -1,37 +1,15 @@
 import { afterAll, expect, test } from "bun:test"
-import { execFileSync, spawn } from "node:child_process"
-import { once } from "node:events"
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
-import { botSpec, type ExecEvent, type Vm, type VmBackend, vmBackend } from "../../src/vm/index.ts"
+import { join } from "node:path"
+import { botSpec, type ExecEvent, type Vm, type VmBackend } from "../../src/vm/index.ts"
+import { buildFake, processBackend } from "./fake.ts"
 
 export function fakeBackend() {
   const dir = mkdtempSync(join(tmpdir(), "guest-"))
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
-  for (const source of ["scripts/guest/archive.go", "scripts/guest/agent.go", "test/vm/guest.go"]) {
-    copyFileSync(source, join(dir, basename(source)))
-  }
-  execFileSync("go", ["build", "-o", "fake", "guest.go", "archive.go", "agent.go"], { cwd: dir })
-  return vmBackend(
-    "fake",
-    async () => ({ ok: true }),
-    async () => {
-      const cwd = await mkdtemp(join(dir, "vm-"))
-      const proc = spawn(join(dir, "fake"), { cwd, stdio: ["pipe", "pipe", "inherit"] })
-      const stopped = once(proc, "close")
-      return {
-        input: proc.stdout,
-        output: proc.stdin,
-        async close() {
-          proc.stdin.end()
-          await stopped
-          await rm(cwd, { recursive: true, force: true })
-        },
-      }
-    },
-  )
+  buildFake(dir)
+  return processBackend(dir)
 }
 
 export async function collect(stream: AsyncIterable<ExecEvent>) {
