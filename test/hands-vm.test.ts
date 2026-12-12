@@ -17,20 +17,56 @@ for (const backend of [guest, localBackend()]) {
     continue
   }
 
-  test(`${backend.kind} bot runs an executable script on its edited copy and leaves the host untouched`, async () => {
-    const root = await mkdtemp(join(tmpdir(), "hands-"))
-    const directory = join(root, "project")
-    const previous = process.env.XDG_DATA_HOME
-    process.env.XDG_DATA_HOME = root
-    const id = crypto.randomUUID()
-    const hands = botHands(backend)
-    const run = (call: HandCall) => hands(id, directory, call)
-    const shell = (command: string) => run({ name: "vm_bash", command })
-    const read = (path: string) => run({ name: "vm_read", path })
-    const write = (path: string, content: string) => run({ name: "vm_write", path, content })
-    const patch = (path: string, oldText: string, newText: string) => run({ name: "vm_patch", path, oldText, newText })
-    try {
-      await mkdir(join(directory, "src"), { recursive: true, mode: 0o700 })
+  function projectTest(
+    name: string,
+    check: (dir: string, run: (call: HandCall) => Promise<string>, id: string, root: string) => Promise<void>,
+  ) {
+    test(`${backend.kind} ${name}`, async () => {
+      const root = await mkdtemp(join(tmpdir(), "hands-"))
+      const directory = join(root, "project")
+      const previous = process.env.XDG_DATA_HOME
+      process.env.XDG_DATA_HOME = root
+      const id = crypto.randomUUID()
+      const hands = botHands(backend)
+      const run = (call: HandCall) => hands(id, directory, call)
+      try {
+        await mkdir(directory)
+        await check(directory, run, id, root)
+      } finally {
+        await backend.destroy(await backend.create(botSpec(id), opts), opts)
+        if (previous === undefined) delete process.env.XDG_DATA_HOME
+        else process.env.XDG_DATA_HOME = previous
+        await rm(root, { recursive: true, force: true })
+      }
+    }, 90000)
+  }
+
+  projectTest("reads a project with unsupported filenames and reports skipped entries", async (dir, run) => {
+    await writeFile(join(dir, "log-12:35"), "omit")
+    await mkdir(join(dir, "bad\\dir"))
+    await writeFile(join(dir, "bad\\dir", "nested"), "omit")
+    await writeFile(join(dir, "word"), "readable")
+    const result = await run({ name: "vm_read", path: "word" })
+    expect(result).toContain("readable")
+    expect(result).toMatch(/skipped/i)
+    expect(await run({ name: "vm_read", path: "." })).toBe("word\n")
+  })
+
+  projectTest("rejects a patch without changing the Latin-1 bytes in the VM", async (dir, run) => {
+    await writeFile(join(dir, "word"), Buffer.from("abcé", "latin1"))
+    await expect(run({ name: "vm_patch", path: "word", oldText: "abc", newText: "xyz" })).rejects.toThrow("UTF-8")
+    expect(await run({ name: "vm_bash", command: "base64 < word" })).toBe("Exit code 0\nYWJj6Q==\n")
+  })
+
+  projectTest(
+    "bot runs an executable script on its edited copy and leaves the host untouched",
+    async (directory, run, id, root) => {
+      const shell = (command: string) => run({ name: "vm_bash", command })
+      const read = (path: string) => run({ name: "vm_read", path })
+      const write = (path: string, content: string) => run({ name: "vm_write", path, content })
+      const patch = (path: string, oldText: string, newText: string) =>
+        run({ name: "vm_patch", path, oldText, newText })
+      await mkdir(join(directory, "src"), { mode: 0o700 })
       const source = join(directory, "src", "word")
       await writeFile(source, "before\n")
       await writeFile(
@@ -84,13 +120,8 @@ for (const backend of [guest, localBackend()]) {
       await backend.destroy(await backend.create(botSpec(id), opts), opts)
       expect(await read("src/word")).toBe("before\n")
       if (backend.kind === "firecracker") expect(await shell('cat "$HOME/saved"')).toBe("Exit code 0\nnote\n")
-    } finally {
-      await backend.destroy(await backend.create(botSpec(id), opts), opts)
-      if (previous === undefined) delete process.env.XDG_DATA_HOME
-      else process.env.XDG_DATA_HOME = previous
-      await rm(root, { recursive: true, force: true })
-    }
-  }, 90000)
+    },
+  )
 }
 
 test("fake file tools reject a project root replaced with a symlink to a sibling", async () => {
