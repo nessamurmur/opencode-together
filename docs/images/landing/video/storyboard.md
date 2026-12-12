@@ -14,7 +14,7 @@ The threads follow the site's three person colours. The faces, large type and mo
 | 8    | 00:39.0 | Shrink the command to the left. Bring up `ask` beside it so viewers can read who sees the chat.                                              |
 | 9    | 00:46.2 | Centre the terminal editor. Step through `edit0` to `edit4` as the teammate adds the condition for clearing a draft.                         |
 | 10   | 00:50.4 | Cut to `sent`. Hold the actual message in the coding session.                                                                                |
-| 11   | 00:54.6 | Return to the three faces and title. Hold the invitation to install until 00:59.                                                             |
+| 11   | 00:55.0 | Return to the three faces and title. Hold the invitation to install until 00:59.                                                             |
 
 ## Sources
 

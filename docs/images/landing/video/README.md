@@ -26,7 +26,7 @@ The table in `mux.sh` splits the recording at pauses. Each row gives the end tim
 npm run mux
 ```
 
-The voice controls a sidechain compressor on the music. Two-pass loudness normalization targets −16 LUFS integrated with a −1.8 dBTP ceiling for codec headroom. The script measures both encoded tracks and saves the [summaries](ebur128.txt) in `out/ebur128.txt`.
+The voice controls a sidechain compressor on the music. Two-pass loudness normalization targets −16 LUFS integrated with a −1.8 dBTP ceiling for codec headroom. `mux.sh` measures both encoded tracks and writes the summaries to `out/ebur128.txt`. The committed [ebur128.txt](ebur128.txt) is a copy of that output because Git ignores `out/`. After a rebuild, run `cp out/ebur128.txt ebur128.txt` to refresh it.
 
 This writes the 1280 × 720 files `landing.mp4` (H.264/AAC, faststart), `landing.webm` (VP9/Opus) and `landing-poster.webp` in `site/assets/`. For a local preview, use `ASSETS=out/preview npm run mux`.
 

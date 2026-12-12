@@ -14,7 +14,7 @@ The picture follows the edited voice track and ends at 00:59. The last column li
 | 8    | 00:39.0 | Agreed on a fix? Type slash summary in the terminal. A separate model reads the chat and writes a summary.          | Terminal · `/summary` · A separate model reads the chat.    |
 | 9    | 00:46.2 | You add a detail the chat missed: drafts should clear once they're sent.                                            | Edit the summary.                                           |
 | 10   | 00:50.4 | Press Enter. The coding agent gets only your edited summary.                                                        | What the agent gets                                         |
-| 11   | 00:54.6 | Install OpenCode Together and invite a teammate.                                                                    | OpenCode Together · Install the plugin                      |
+| 11   | 00:55.0 | Install OpenCode Together and invite a teammate.                                                                    | OpenCode Together · Install the plugin                      |
 
 ## Narration (exact)
 
