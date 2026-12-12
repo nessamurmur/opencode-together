@@ -1,4 +1,5 @@
 import { invite, LAN_WARNING } from "../tui/invite.ts"
+import { diffPage } from "./diff.js"
 import { el } from "./dom.js"
 import { draftText, problemText, submitDraft } from "./draft.js"
 import { planPage } from "./plan.js"
@@ -103,7 +104,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     Chat: chat,
     Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
     Plan: plan.page,
-    Diff: notice("No changes to show", "Session changes aren't available here yet."),
+    Diff: diffPage(seat.session, onCleanup),
   }
   let expanded = false
   let pinned = true

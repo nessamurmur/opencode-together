@@ -7,13 +7,14 @@ try {
   await page.goto(new URL("../../../../site/index.html", import.meta.url).href)
   const video = page.locator(".walkthrough video")
   assert(await video.isVisible(), "Reduced motion hides the captioned player")
-  assert(await video.evaluate((v) => v.poster && v.controls && v.paused && !v.autoplay))
+  assert(await video.evaluate((v) => v.poster && v.paused && !v.autoplay))
 
-  await video.press("Space")
+  await page.getByRole("button", { name: /Play walkthrough/ }).press("Space")
   await page.waitForFunction(() => {
     const video = document.querySelector(".walkthrough video")
     const track = video.textTracks[0]
     return (
+      video.controls &&
       !video.paused &&
       track.kind === "captions" &&
       track.language === "en" &&

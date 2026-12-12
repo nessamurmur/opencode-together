@@ -31,8 +31,9 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
     const renderer = useRenderer()
     const ctx = {
       renderer,
-      client: { message: { list: async () => ({ data: history, cursor: {} }) } },
+      client: { message: { list: async () => ({ data: history, cursor: {} }) }, event: { subscribe: () => [] } },
       data: {
+        session: { message: { list: () => history } },
         on(type: string, listener: () => void) {
           events.on(type, listener)
           return () => events.off(type, listener)
