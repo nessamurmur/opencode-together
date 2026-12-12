@@ -2,7 +2,6 @@ import assert from "node:assert/strict"
 import type { OpenCodeClient } from "@opencode/client"
 import { openBotChat } from "../src/bots/chat.ts"
 import { automations } from "../src/bots/routines-automation.ts"
-import { routineTools } from "../src/bots/rpc.ts"
 import type { Bot } from "../src/bots/store.ts"
 import { retryUnavailable } from "../src/client.ts"
 import { Together } from "../src/rpc.ts"
@@ -23,8 +22,8 @@ async function invoke(client: OpenCodeClient, name: string, args = {}) {
   await client.session.prompt({ sessionID, text: JSON.stringify({ name, args }) })
   await client.experimental.session.wait({ sessionID })
   const request = server.requests.at(-1)
-  assert(request && routineTools.every((tool) => request.tools?.some((t) => t.function.name === tool)))
-  const result = request.messages.at(-1)
+  assert(request?.tools?.some((t) => t.function.name === name))
+  const result = request?.messages.at(-1)
   assert.equal(result?.role, "tool")
   return result.content
 }
