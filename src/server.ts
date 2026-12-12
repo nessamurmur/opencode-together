@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto"
 import { Plugin, type StorageEntry } from "@opencode/plugin"
 import { chatKey, chatPrefix, parseText, retain, tooOld } from "./chat.ts"
-import { authenticate, beat, type Credentials, expire, join, leave, type Presence, roster } from "./presence.ts"
+import {
+  authenticate,
+  beat,
+  type Credentials,
+  expire,
+  join,
+  leave,
+  type Presence,
+  roster,
+  type Seat,
+} from "./presence.ts"
 import {
   type ChatEvent,
   type ChatMessage,
@@ -11,13 +21,20 @@ import {
   type Snapshot,
   Together,
 } from "./rpc.ts"
+import { SharedText, type TextChange } from "./shared-text.ts"
 
 // Each project directory loads its own copy of this module, and a hot reload drops module state.
 // globalThis is the one place every copy in the process shares, so live presence lives there.
 const PRESENCE = Symbol.for("opencode-together/presence@1")
-const shared = globalThis as typeof globalThis & { [PRESENCE]?: Presence }
+const DRAFTS = Symbol.for("opencode-together/drafts@1")
+const shared = globalThis as typeof globalThis & {
+  [PRESENCE]?: Presence
+  [DRAFTS]?: WeakMap<Map<string, Seat>, SharedText>
+}
 shared[PRESENCE] ??= new Map()
 const presence = shared[PRESENCE]
+shared[DRAFTS] ??= new WeakMap()
+const drafts = shared[DRAFTS]
 
 export type Options = {
   readonly now?: () => number
@@ -65,6 +82,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
+          const seats = presence.get(room)
+          if (seats?.size === 1) drafts.delete(seats)
           await announce(room)
           return { ...(await snapshot(room)), memberID: seat.member.memberID, secret: seat.secret } satisfies Joined
         },
@@ -92,6 +111,17 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           await history(credentials.room)
           await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
           return { message }
+        },
+        updateText: async (input, { error }) => {
+          const change = input as Credentials & TextChange
+          const seat = authenticate(presence, change, now())
+          const seats = presence.get(change.room)
+          if (!seat || !seats) return error("not_member", "Not in this room; join again")
+          const draft = drafts.get(seats) ?? new SharedText()
+          drafts.set(seats, draft)
+          return (
+            draft.apply(seat, change) ?? error("invalid_update", "Expected a Yjs update or a diff on your last version")
+          )
         },
         snapshot: async (input) => snapshot((input as { room: RoomKey }).room),
       })

@@ -188,3 +188,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Licence
 
 [MIT](LICENSE)
+
+The plugin bundles Yjs 13.6.33 and lib0 0.2.121 under the [MIT licence](vendor/yjs/LICENSE) so a fresh clone works without a package install.

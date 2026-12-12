@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+
+# Rebuild in an empty directory with a package.json containing {}.
+# npm install --ignore-scripts --save-exact yjs@13.6.33 lib0@0.2.121 esbuild@0.25.12
+# node_modules/.bin/esbuild node_modules/yjs/dist/yjs.mjs --bundle --platform=browser --format=cjs --minify --outfile=yjs.cjs
+# Keep the two Biome directives above the bundle and refresh both MIT notices.
+sha256sum -c <<'SHA256'
+fd9e2e81f1e579d4b23aa86509b856569b025abb16ba2b2724883ac926139bd6  vendor/yjs/yjs.cjs
+SHA256
