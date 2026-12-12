@@ -1,3 +1,4 @@
+import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { SelectRenderable } from "@opentui/core"
 import { createSignal, onMount, Show } from "solid-js"
@@ -7,21 +8,39 @@ import { Together } from "../rpc.ts"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted } from "./shared.ts"
 
-type Route = ReturnType<Plugin.Context["ui"]["router"]["current"]>
+const pickerName = "together.bots"
 
 export function registerBots(ctx: Plugin.Context) {
-  const { router } = ctx.ui
-  let back: Route = { type: "home" }
-  router.register({ name: "bots", render: () => <Bots ctx={ctx} back={back} /> })
+  const { router, panel } = ctx.ui
+  let previous: string | undefined
+  const back = () => {
+    if (!previous || !panel.open(previous)) panel.close()
+  }
+  ctx.ui.slot({
+    append: "session.panel",
+    render: (input) => (
+      <Show when={input.name === pickerName}>
+        <Bots ctx={ctx} location={ctx.data.session.get(input.sessionID)?.location} back={back} />
+      </Show>
+    ),
+  })
+  router.register({
+    name: "bots",
+    render: () => <Bots ctx={ctx} location={ctx.location} back={() => router.navigate({ type: "home" })} />,
+  })
   ctx.keymap.layer(() => ({
     mode: "global",
     commands: [
       {
-        id: "together.bots",
+        id: pickerName,
         title: "Manage bots",
         slash: { name: "bots" },
         run() {
-          back = { ...router.current() }
+          if (router.current().type === "session") {
+            previous = panel.current()?.name
+            panel.open(pickerName, { presentation: "fullscreen" })
+            return
+          }
           router.navigate({ type: "plugin", name: "bots" })
         },
       },
@@ -29,10 +48,9 @@ export function registerBots(ctx: Plugin.Context) {
   }))
 }
 
-function Bots({ ctx, back }: { ctx: Plugin.Context; back: Route }) {
-  const { dialog, router } = ctx.ui
+function Bots({ ctx, location, back }: { ctx: Plugin.Context; location?: LocationRef; back: () => void }) {
+  const { dialog } = ctx.ui
   const rpc = ctx.client.rpc(Together)
-  const location = back.type === "session" ? ctx.data.session.get(back.sessionID)?.location : ctx.location
   const [bots, setBots] = createSignal<Bot[]>([])
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal("")
@@ -73,7 +91,7 @@ function Bots({ ctx, back }: { ctx: Plugin.Context; back: Route }) {
     commands: [
       { bind: "n", enabled: !busy(), run: () => refresh(create) },
       { bind: "d", enabled: !busy() && bots().length > 0, run: () => refresh(remove) },
-      { bind: "escape", run: () => router.navigate(back) },
+      { bind: "escape", run: back },
     ],
   }))
 
