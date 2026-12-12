@@ -151,6 +151,11 @@ export const roomShowsConnectingOrPeople = always(() => {
   return room === null || (room.length > 0 && (room[0] === CONNECTING || isMember(room[0])))
 })
 
+/** Once OpenCode is ready, the room is in the sidebar or the chat panel unless a dialog covers it. */
+export const roomAlwaysOnScreen = always(
+  () => !screen.current.ready || screen.current.dialog || screen.current.room !== null,
+)
+
 /** Starting from nothing, the plugin loads and the local person joins the room. */
 export const roomJoinsWithin45Seconds = eventually(meInRoom).within(45, "seconds")
 
@@ -164,6 +169,11 @@ export const sentChatShowsInChatPanel = always(() => {
     )
   )
 })
+
+/** The run opens the chat panel and sends chat into it, so the chat checks are never met by doing nothing. */
+export const chatReachesThePanelWithin60Seconds = eventually(() =>
+  new RegExp(`${NAME}: bmb[a-z0-9]{6}`).test(screen.current.side),
+).within(60, "seconds")
 
 /** From the screen after the one where it is sent, chat text is out of the prompt box and never in the transcript. */
 export const sentChatStaysOutOfPromptAndTranscript = always(() => {

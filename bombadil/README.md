@@ -4,16 +4,18 @@
 
 The rules are the exported properties in [`specification.ts`](specification.ts):
 
-| Property                                | What it checks                                                                                      |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `localPersonAlwaysInRoster`             | Once the room has joined, the roster lists you with your icon, initial, name and "(you)".           |
-| `roomShowsConnectingOrPeople`           | While the room loads it says "Connecting to the room…"; after that it lists people, never an error. |
-| `roomJoinsWithin45Seconds`              | The plugin loads and you join the room.                                                             |
-| `sentChatShowsInChatPanel`              | A message you send shows in the chat panel within 10 seconds.                                       |
-| `sentChatStaysOutOfPromptAndTranscript` | Sent chat text leaves the prompt box and never shows in the agent transcript.                       |
-| `seededTranscriptLineShows`             | The transcript line the launcher seeds is on screen, so the check above reads the real transcript.  |
-| `noErrorOrCrashScreen`                  | No red error toast and no crash text.                                                               |
-| `exitSuccess`, `noReplacementChars`     | Bombadil's defaults: the UI never exits with an error and never prints broken UTF-8.                |
+| Property                                | What it checks                                                                                            |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `localPersonAlwaysInRoster`             | Once the room has joined, the roster lists you with your icon, initial, name and "(you)".                 |
+| `roomShowsConnectingOrPeople`           | While the room loads it says "Connecting to the room…"; after that it lists people, never an error.       |
+| `roomAlwaysOnScreen`                    | Once OpenCode is ready, the room is in the sidebar or chat panel unless a dialog covers it.               |
+| `roomJoinsWithin45Seconds`              | The plugin loads and you join the room.                                                                   |
+| `sentChatShowsInChatPanel`              | A message you send shows in the chat panel within 10 seconds.                                             |
+| `chatReachesThePanelWithin60Seconds`    | The run opens the chat panel and a message reaches it, so the chat checks are not met by sending nothing. |
+| `sentChatStaysOutOfPromptAndTranscript` | Sent chat text leaves the prompt box and never shows in the agent transcript.                             |
+| `seededTranscriptLineShows`             | The transcript line the launcher seeds is on screen, so the check above reads the real transcript.        |
+| `noErrorOrCrashScreen`                  | No red error toast and no crash text.                                                                     |
+| `exitSuccess`, `noReplacementChars`     | Bombadil's defaults: the UI never exits with an error and never prints broken UTF-8.                      |
 
 ## Run it locally
 
