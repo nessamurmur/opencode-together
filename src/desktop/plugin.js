@@ -1,5 +1,4 @@
-// Rebuild the file OpenCode loads with Bun 1.4.4 from the repository root.
-// bun build src/desktop/plugin.js --format=cjs --packages=external --minify-whitespace --banner="// biome-ignore-all format lint/suspicious/noAssignInExpressions: Bun generates the CommonJS wrapper from src/desktop/plugin.js for Desktop's single-file loader." --outfile=src/desktop.cjs
+// Run `bun run build:desktop` with Bun 1.4.4 to rebuild src/desktop.cjs.
 import { el } from "./dom.js"
 import { problemText, submitDraft } from "./draft.js"
 import { createView, desktopLayout, roster } from "./panel.js"

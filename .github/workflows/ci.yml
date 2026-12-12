@@ -17,5 +17,6 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      - run: bun run build:desktop && git diff --exit-code -- src/desktop.cjs
       - run: bun run lint
       - run: bun run test
