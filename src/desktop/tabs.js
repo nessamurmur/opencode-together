@@ -40,6 +40,7 @@ function tabStrip(pages, onSelect) {
       Object.values(pages)[i].hidden = i !== index
     })
     if (focus) buttons[index].focus()
+    if (!pages.Summary.hidden) pages.Summary.dispatchEvent(new Event("together-summary", { bubbles: true }))
     onSelect(index)
   }
   return { tabs, select }
