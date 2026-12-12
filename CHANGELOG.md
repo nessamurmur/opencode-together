@@ -7,6 +7,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
+- Local Firecracker guests can fetch HTTPS URLs on named hosts through a proxy that adds bearer credentials from the host keyring. Access stays off by default.
+
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
 
 - In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Press Enter on an empty draft to summarize the chat. Both apps show who sent it.
