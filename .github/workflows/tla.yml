@@ -22,6 +22,6 @@ jobs:
           java-version: "21"
       - name: TLC passes on the room model
         run: tla/check.sh spec
-      - name: TLC catches a broken room model (NoExpiredMemberShown)
+      - name: TLC catches each broken room model
         if: ${{ !cancelled() }}
         run: tla/check.sh mutant
