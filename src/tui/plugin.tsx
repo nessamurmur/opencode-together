@@ -192,7 +192,10 @@ export default Plugin.define({
           edit: editSummary,
         })
         if (outcome.kind === "failed")
-          ctx.ui.toast.show({ message: `Could not write a summary: ${outcome.reason}`, variant: "error" })
+          ctx.ui.toast.show({
+            message: `Couldn't write a summary, so nothing was sent. ${outcome.reason}`,
+            variant: "error",
+          })
       } catch (error) {
         ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
       }
@@ -270,7 +273,7 @@ export default Plugin.define({
             {
               id: "together.summary",
               title: "Room summary",
-              description: "Edit a summary of the room chat, then send only that to the agent",
+              description: "Summarize the room chat, edit it, then send only your edit to the agent",
               group: "Room",
               palette: true,
               slash: { name: "summary" },
