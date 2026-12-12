@@ -141,10 +141,14 @@ test.each(["exit 0", "exit 1", "kill -INT $$", "missing"])(
   "restore the terminal after the child (%s)",
   async (action) => {
     const requests: string[] = []
+    const freshCode = `${"B".repeat(21)}A`
     await using server = host((req) => {
       const path = new URL(req.url).pathname
       requests.push(path)
-      if (path === `/auth/connect/${code}` && req.headers.get("accept") === "application/json")
+      if (
+        [`/auth/connect/${code}`, `/auth/connect/${freshCode}`].includes(path) &&
+        req.headers.get("accept") === "application/json"
+      )
         return Response.json({ token: "fixture" })
       if (
         path === `/api/session/${sessionID}` &&
@@ -155,6 +159,7 @@ test.each(["exit 0", "exit 1", "kill -INT $$", "missing"])(
     })
     const dir = mkdtempSync(join(tmpdir(), "join-"))
     const path = process.env.PATH
+    const state = process.env.XDG_STATE_HOME
     const password = process.env.OPENCODE_PASSWORD
     try {
       if (action !== "missing")
@@ -163,11 +168,13 @@ test.each(["exit 0", "exit 1", "kill -INT $$", "missing"])(
           `#!/bin/sh
 [ "$OPENCODE_PASSWORD" = fixture ] || exit 2
 printf '%s\\n' "$@" > "$PATH/args"
+printf '%s\\n' "$XDG_STATE_HOME" >> "$PATH/states"
 ${action}
 `,
           { mode: 0o700 },
         )
       process.env.PATH = dir
+      process.env.XDG_STATE_HOME = dir
       const term = terminal(true)
       const line = link(server.url.origin)
       await Promise.all([term.run(line), term.run(line)])
@@ -181,12 +188,22 @@ ${action}
         ])
       }
       expect(process.env.OPENCODE_PASSWORD === password).toBe(true)
+      expect(process.env.XDG_STATE_HOME).toBe(dir)
       if (action === "exit 1" || action === "missing") {
         expect(term.events).toEqual(["suspend", "resume", "toast"])
         expect(term.errors).toEqual(["Check that OpenCode is installed and ask the host for a new invite."])
       } else expect(term.events).toEqual(["suspend", "resume"])
+      if (action === "exit 0") {
+        const next = inviteLink({ origin: server.url.origin, code: freshCode, sessionID })
+        await term.run(next)
+        const [first, second] = readFileSync(join(dir, "states"), "utf8").trim().split("\n")
+        expect(first).toStartWith(`${dir}/`)
+        expect(second).toBe(first)
+      }
     } finally {
       process.env.PATH = path
+      if (state === undefined) delete process.env.XDG_STATE_HOME
+      else process.env.XDG_STATE_HOME = state
       rmSync(dir, { recursive: true, force: true })
     }
   },

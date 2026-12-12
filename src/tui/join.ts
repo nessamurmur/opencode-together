@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto"
+import { homedir } from "node:os"
+import { resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin/tui"
 import { type InviteLink, parseInvite } from "../invite-link.ts"
 import { classify } from "./address.ts"
@@ -49,10 +52,17 @@ async function join(ctx: JoinContext, { origin, code, sessionID }: InviteLink) {
   const { data } = (await session.json()) as { data?: { id?: unknown } }
   if (data?.id !== sessionID) return MISSING
 
+  // Each TUI rewrites prompt history and stashed drafts from its own in-memory copy.
+  const state = process.env.XDG_STATE_HOME || resolve(homedir(), ".local", "state")
+  const room = createHash("sha256").update(`${origin}/${sessionID}`).digest("hex")
   try {
     await ctx.renderer.suspend()
     const child = Bun.spawn(["opencode", "--server", origin, "--session", sessionID], {
-      env: { ...process.env, OPENCODE_PASSWORD: token },
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: resolve(state, "opencode-together", room),
+        OPENCODE_PASSWORD: token,
+      },
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

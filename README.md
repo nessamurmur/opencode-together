@@ -55,7 +55,7 @@ The command contains the same link. Once a guest joins, neither works again. If 
 
 ### Join from the terminal
 
-In OpenCode, run `/join <link>` with the full invite link. OpenCode saves the command in your local prompt history. Check the server address before you confirm. Run `/exit` to return to your original terminal UI.
+In OpenCode, run `/join <link>` with the full invite link. OpenCode saves the command in your local prompt history. Check the server address before you confirm. Each room keeps separate prompt history and stashed drafts on your machine. Run `/exit` to return to your original terminal UI.
 
 If the host sent a shell command, review it first. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
 
