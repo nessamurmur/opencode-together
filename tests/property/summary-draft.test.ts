@@ -292,3 +292,24 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
     ])
   })
 })
+
+test("rejoining under a new name and retrying the original Yjs update preserves the teammate's prefix", async () => {
+  const { join } = host()
+  const ada = await join("Ada")
+  const bo = await join("Bo")
+  const initial = await ada.open()
+  const { draftID } = initial
+  const pending = desktop(initial, 0, "A")
+  await ada.update(draftID, pending)
+  await ada.close()
+  const latest = await bo.open()
+  await bo.update(draftID, terminal(latest, "XA"))
+  await bo.close()
+  const renamed = await join("Cy")
+  try {
+    expect((await renamed.update(draftID, pending)).text).toBe("XA")
+    expect((await renamed.snapshot())?.text).toBe("XA")
+  } finally {
+    await renamed.close()
+  }
+})
