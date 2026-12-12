@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import type { Plugin } from "@opencode/plugin"
+import { withMemory } from "./memory-tools.ts"
 import type { BotList, BotListRequest } from "./rpc.ts"
 import { sshBotStore } from "./ssh-store.ts"
 import { type Bot, type BotStore, localBotStore } from "./store.ts"
@@ -68,4 +70,10 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
       return {}
     },
   }
+}
+
+export async function setupBots(ctx: Plugin.Context) {
+  const handlers = await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST))
+  await (await import("./hands.ts")).registerHands(ctx, handlers)
+  return handlers
 }

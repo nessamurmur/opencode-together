@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { openBotChat } from "../src/bots/chat.ts"
 import { handPermissions } from "../src/bots/hands.ts"
 import type { Bot } from "../src/bots/store.ts"
@@ -14,32 +14,25 @@ if (process.env.REQUIRE_KVM === "1" && !Bun.which("opencode")) throw new Error("
 
 if (Bun.which("opencode")) {
   test("OpenCode offers only the four registered VM tools to a bot with explicit grants", async () => {
-    await using server = botChatServer(1)
     const available = await localBackend().probe({ timeoutMs: 5000 })
     if (!available.ok && process.env.REQUIRE_KVM === "1") throw new Error(available.reason)
+    const calls = [
+      { name: "vm_read", args: { path: "value" } },
+      { name: "vm_patch", args: { path: "value", oldText: "before", newText: "after" } },
+      { name: "vm_write", args: { path: "result", content: "tests passed\n" } },
+      { name: "vm_bash", args: { command: "sh test.sh" } },
+    ]
+    await using server = botChatServer(
+      1,
+      (request) =>
+        request.tools?.some((tool) => tool.function.name === "vm_bash") ? (calls.shift() ?? "Done.") : "No tools.",
+      available.ok ? "bot-memory-server.ts" : "hands-fake-server.ts",
+    )
     if (available.ok) {
       const cache = join(server.home, ".cache", "opencode-together")
       mkdirSync(cache, { recursive: true })
       symlinkSync(dirname(botSpec().image), join(cache, "vm"))
     } else buildFake(server.home)
-    const fixture = join(server.home, ".config", "opencode", "plugins", "hands")
-    mkdirSync(fixture)
-    const bots = resolve(import.meta.dir, "../src/bots")
-    writeFileSync(
-      join(fixture, "package.json"),
-      JSON.stringify({ name: "hands", type: "module", exports: "./index.ts" }),
-    )
-    writeFileSync(
-      join(fixture, "index.ts"),
-      `
-      import { Plugin } from "@opencode/plugin"
-      import { registerHands } from ${JSON.stringify(join(bots, "hands.ts"))}
-      import { botHandlers } from ${JSON.stringify(join(bots, "server.ts"))}
-      import { botHands } from ${JSON.stringify(join(bots, "hands-vm.ts"))}
-      import { processBackend } from ${JSON.stringify(resolve(import.meta.dir, "vm/fake.ts"))}
-      export default Plugin.define({ id: "hands", setup: (ctx) => registerHands(ctx, botHandlers(), ${available.ok ? "undefined" : "botHands(processBackend(process.env.HOME))"}) })
-    `,
-    )
     const { client, project } = await server.start()
     const { location } = await client.session.create({ location: { directory: project } })
     const rpc = client.rpc(Together)
@@ -50,20 +43,27 @@ if (Bun.which("opencode")) {
     await client.session.update({ sessionID, permissions: handPermissions })
     writeFileSync(join(project, "value"), "before\n")
     writeFileSync(join(project, "test.sh"), '[ "$(cat value)" = after ] && cat result')
-    server.calls.push(
-      { name: "vm_read", input: { path: "value" } },
-      { name: "vm_patch", input: { path: "value", oldText: "before", newText: "after" } },
-      { name: "vm_write", input: { path: "result", content: "tests passed\n" } },
-      { name: "vm_bash", input: { command: "sh test.sh" } },
-    )
     const text = "Check the project, edit the value and run its tests."
     await client.session.prompt({ sessionID, text })
     await client.experimental.session.wait({ sessionID })
-    const request = server.requests.find((r) => r.messages.some((m) => m.role === "user" && m.content === text))
-    const tools = request?.tools?.map((t) => t.function.name).sort()
-    expect(tools).toEqual(["vm_bash", "vm_patch", "vm_read", "vm_write"])
-    console.log("OpenCode with explicit grants:", tools?.join(", "))
-    const results = server.requests
+    const turns = server.requests.filter((r) => r.messages.some((m) => m.role === "user" && m.content === text))
+    expect(turns.length).toBeGreaterThan(0)
+    for (const turn of turns) {
+      expect(turn.tools?.map((tool) => tool.function.name).sort()).toEqual([
+        "vm_bash",
+        "vm_patch",
+        "vm_read",
+        "vm_write",
+      ])
+    }
+    console.log(
+      "OpenCode with explicit grants:",
+      turns[0].tools
+        ?.map((tool) => tool.function.name)
+        .sort()
+        .join(", "),
+    )
+    const results = turns
       .at(-1)
       ?.messages.filter((m) => m.role === "tool")
       .map((m) => m.content)
