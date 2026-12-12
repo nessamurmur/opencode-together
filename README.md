@@ -152,6 +152,35 @@ With `tailscale serve 4096` instead of Caddy, set it to your machine's tailnet n
 
 The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. The same network checks apply. An invalid address stops the invite.
 
+## Allow HTTPS from a Firecracker guest
+
+Guests start without network access. [Build the guest image](CONTRIBUTING.md#test-the-micro-vm), then set `egress` in the bot's VM spec. The local backend reuses a running VM by bot ID. Destroy the VM before you change its rules.
+
+In this example, `bot` is a saved bot and `host` is the exact DNS name to allow.
+
+```ts
+import type { EgressSpec } from "./src/vm/egress.ts"
+import { botSpec, localBackend } from "./src/vm/index.ts"
+
+const backend = localBackend()
+const spec: EgressSpec = { ...botSpec(bot.id), egress: [{ host }] }
+const opts = { timeoutMs: 30_000 }
+const vm = await backend.create(spec, opts)
+try {
+  for await (const event of backend.exec(vm, ["wget", "-O", "-", `https://${host}/`], opts)) {
+    if ("stdout" in event) process.stdout.write(event.stdout)
+    if ("stderr" in event) process.stderr.write(event.stderr)
+    if ("code" in event && event.code) throw new Error("Download failed")
+  }
+} finally {
+  await backend.destroy(vm, opts)
+}
+```
+
+BusyBox `wget` sends requests over vsock to the host proxy. The proxy makes HTTPS GET requests on port 443. It refuses IP literals, nonpublic DNS answers, redirects, compressed responses, and bodies over 4 MiB. Each VM can fetch up to four pages at once.
+
+For a trusted service, use `{ host, auth: "bearer" }`. Store the token on the host with `Bun.secrets.set` under service `opencode-together` and name `<bot ID>:<lowercase host without a final dot>`. The proxy adds the Authorization header after it checks the destination. The guest can use the credential on every path at that host.
+
 ## What it will do
 
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
