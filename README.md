@@ -106,7 +106,13 @@ A local model works. For example, with [Ollama](https://ollama.com) running on t
 
 ### Desktop
 
-The OpenCode Desktop app loads its part from the same plugin folder. With the folder in the Desktop machine's config, opening a session on the host's server shows an "in the room" pill above the composer, with the roster and chat. `/invite` makes a line for the terminal UI only.
+Install the same plugin folder on the Desktop machine. Open a session and choose **Room** in the side panel. You can keep chatting while the agent works. Switch to another tab to see a count like **Room · 3**. It clears when you reach the bottom of the chat. If you close the side panel, its tabs disappear too.
+
+- **Room chat** (Mod+Alt+Shift+R) toggles the panel. **Message the room** (Mod+Alt+M) puts the cursor in chat. Mod is Command on macOS and Ctrl elsewhere. Both commands are in the palette.
+- Enter sends. Shift+Enter adds a line. Esc returns to the session prompt. Each session keeps its own unsent draft on this device.
+- Drag the divider to resize chat between 320 and 420 pixels. If there isn't room for chat and 480 pixels of session, chat opens on its own screen. Below 768 pixels use the mobile **Room** tab. Choose **Back to session** to return.
+
+`/invite` makes a line for the terminal UI only.
 
 ### Behind an https proxy
 

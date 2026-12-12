@@ -21,6 +21,7 @@ export type RoomRpc = {
 }
 
 export type Room = {
+  readonly me: string | undefined
   readonly state: RoomState
   subscribe(listener: (state: RoomState) => void): () => void
   start(): void
@@ -50,3 +51,9 @@ export const MAX_MESSAGES: number
 export function submitDraft(field: { value: string }, say: (text: string) => Promise<void>): Promise<unknown>
 
 export function problemText(error: unknown): string
+
+type Layout = { session: number; chat: number; divider: number }
+export function desktopLayout(width: number, preferred?: number): Layout
+export function terminalLayout(width: number, preferred?: number): Layout
+export function roster(members: readonly Member[], me: string, expanded?: boolean): { people: Member[]; more: number }
+export function unread(count: number, mine: boolean, visibleAtBottom: boolean): number

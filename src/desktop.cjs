@@ -1,6 +1,3 @@
-// The Desktop part: a pill above the composer with the room's headcount. It opens the roster and chat of the
-// session you are looking at, on the server that session lives on, which can be another machine.
-//
 // Desktop loads this file on its own, so it must stay one file: it may only require modules the app provides.
 // Those are required inside `setup`, so tests can load the room logic below without the app.
 
@@ -113,6 +110,9 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
   }
 
   return {
+    get me() {
+      return seat?.memberID
+    },
     get state() {
       return state
     },
@@ -159,14 +159,25 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
   }
 }
 
-// ---- The view: roster and chat as plain DOM -----------------------------------------------------------------
-// Everything a person typed goes in through textContent.
+// Desktop only loads this module. The terminal client can import these same decisions from it.
+function desktopLayout(width, preferred = 360) {
+  const chat = width < 800 ? width : Math.max(320, Math.min(preferred, width - 480, 420))
+  return { session: width - chat, chat, divider: 0 }
+}
 
-const el = (tag, style, text) => {
-  const node = document.createElement(tag)
-  if (style) Object.assign(node.style, style)
-  if (text !== undefined) node.textContent = text
-  return node
+function terminalLayout(width, preferred = 34) {
+  if (width < 108) return { session: 0, chat: width, divider: 0 }
+  const chat = Math.max(24, Math.min(preferred, width - 51))
+  return { session: width - chat - 1, chat, divider: 1 }
+}
+
+function roster(members, me, expanded = false) {
+  const people = [...members].sort((a, b) => Number(b.memberID === me) - Number(a.memberID === me))
+  return expanded ? { people, more: 0 } : { people: people.slice(0, 6), more: Math.max(0, people.length - 6) }
+}
+
+function unread(count, mine, visibleAtBottom) {
+  return visibleAtBottom ? 0 : count + Number(!mine)
 }
 
 const waiting = {
@@ -206,119 +217,6 @@ function problemText(error) {
   return "Could not send that message."
 }
 
-/**
- * @param {object} options
- * @param {ReturnType<typeof import("./room.cjs").createRoom>} options.room
- * @param {() => "dark" | "light"} options.mode
- * @param {(stop: () => void) => void} options.onGone Gets the function that stops the view listening; call it when the view goes away.
- * @returns {HTMLElement}
- */
-function createView({ room, mode, onGone }) {
-  const root = el("div", {
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px",
-    width: "320px",
-    maxHeight: "420px",
-    padding: "8px",
-    fontSize: "13px",
-  })
-  const status = el("div", { opacity: "0.7" })
-  const roster = el("ul", {
-    margin: "0",
-    padding: "0",
-    listStyle: "none",
-    display: "flex",
-    flexDirection: "column",
-    gap: "4px",
-  })
-  const log = el("div", {
-    overflowY: "auto",
-    minHeight: "80px",
-    maxHeight: "200px",
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-  })
-  const form = el("form", { display: "flex", gap: "4px" })
-  const input = el("input", { flex: "1", minWidth: "0" })
-  const send = el("button", undefined, "Send")
-  const problem = el("div", { color: "var(--text-critical, #cf222e)" })
-  input.placeholder = "Message the room"
-  input.setAttribute("aria-label", "Message the room")
-  send.type = "submit"
-  form.append(input, send)
-  root.append(status, roster, log, problem, form)
-
-  // Colour is an extra cue: the icon, the initial and the name carry the meaning.
-  const tint = (member) => member.colour[mode()]
-  const who = (member) => {
-    const row = el("span", { display: "inline-flex", alignItems: "center", gap: "6px" })
-    const badge = el(
-      "span",
-      {
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        boxSizing: "border-box",
-        lineHeight: "1",
-        width: "20px",
-        height: "20px",
-        borderRadius: "50%",
-        border: `2px solid ${tint(member)}`,
-        fontSize: "11px",
-        fontWeight: "600",
-      },
-      member.initial,
-    )
-    row.append(el("span", undefined, member.icon), badge, el("span", undefined, member.name))
-    return row
-  }
-
-  const draw = (state) => {
-    status.textContent = statusText(state) ?? ""
-    status.hidden = status.textContent === ""
-    form.hidden = log.hidden = roster.hidden = state.status !== "joined"
-    if (state.status !== "joined") return
-    roster.replaceChildren(
-      ...state.members.map((member) => {
-        const item = el("li")
-        item.append(who(member))
-        return item
-      }),
-    )
-    const stuck = log.scrollTop + log.clientHeight >= log.scrollHeight - 8
-    log.replaceChildren(
-      ...state.messages.map((message) => {
-        const line = el("div")
-        const time = el(
-          "span",
-          { opacity: "0.6", marginLeft: "6px", fontSize: "11px" },
-          new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        )
-        const head = who(message.from)
-        head.append(time)
-        line.append(
-          head,
-          el("div", { whiteSpace: "pre-wrap", overflowWrap: "anywhere", paddingLeft: "2px" }, message.text),
-        )
-        return line
-      }),
-    )
-    if (stuck) log.scrollTop = log.scrollHeight
-  }
-
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault()
-    const error = await submitDraft(input, room.say)
-    problem.textContent = error === undefined ? "" : problemText(error)
-  })
-
-  onGone(room.subscribe(draw))
-  draw(room.state)
-  return root
-}
-
 // ---- The plugin ---------------------------------------------------------------------------------------------
 
 const any = { type: "object" }
@@ -337,10 +235,19 @@ const Together = {
 
 exports.default = {
   setup(ctx) {
-    const { ComposerPill, createKeyed } = require("@opencode/plugin/gui")
-    const { createSignal, onCleanup } = require("solid-js")
+    const { Command, Panel, Style, createKeyed, usePanel } = require("@opencode/plugin/gui")
+    const { createEffect, createSignal, onCleanup } = require("solid-js")
     const [active, setActive] = createSignal(undefined)
-    const [state, setState] = createSignal(undefined)
+    const { Schema } = require("effect")
+    const [count, setCount] = createSignal(0)
+    const [size, setSize] = createSignal(0)
+    const key = "together:room"
+    ctx.add(Style, css)
+    const back = () => {
+      if (ctx.layout.narrow()) document.querySelector('[data-slot="session-mobile-view-tabs"] [role="tab"]')?.click()
+      else ctx.layout.hide(key, current())
+      ctx.screen.current()?.composer.focus()
+    }
 
     // One room at a time: the session on screen. Routing to it again keeps the seat; routing elsewhere leaves it.
     const current = () => {
@@ -352,9 +259,29 @@ exports.default = {
       (session) => {
         const server = session.server
         const room = createRoom({ rpc: server.client.rpc(Together), room: session.id, location: session.location })
-        room.subscribe(setState)
-        setState(room.state)
-        setActive({ key: session.key, room })
+        const draft = ctx.storage.store("draft", {
+          scope: { session },
+          schema: Schema.Struct({ text: Schema.String }),
+          initial: { text: "" },
+        })
+        const seat = { room, draft }
+        let history
+        setCount(0)
+        room.subscribe(({ messages, members, status }) => {
+          setSize(members.length)
+          if (status !== "joined" || history === messages) return
+          if (history) {
+            const seen = new Set(history.map((m) => m.id))
+            for (const m of messages) {
+              if (seen.has(m.id)) continue
+              const next = unread(count(), m.from.memberID === room.me, seat.view?.reading())
+              if (next === 1 && !count()) seat.first = m.id
+              setCount(next)
+            }
+          }
+          history = messages
+        })
+        setActive(seat)
         room.start()
         let connected = server.connected
         const watch = setInterval(() => {
@@ -370,31 +297,308 @@ exports.default = {
       { equals: (a, b) => a.key === b.key },
     )
 
-    ctx.add(ComposerPill, {
+    const tab = {
       id: "room",
-      show: (input) => {
-        const seat = active()
-        const now = state()
-        if (!seat || seat.key !== input.session.key || !now) return undefined
-        const joined = now.status === "joined"
-        return {
-          label: joined ? `${now.members.length} in the room` : "Room…",
-          icon: "speech-bubble",
-          title: joined ? `In the room: ${now.members.map((member) => member.name).join(", ")}` : "Room: connecting",
-        }
+      title: "Room",
+      pinned: true,
+      closable: false,
+      label() {
+        const badge = el("span", "together-tab")
+        badge.role = "img"
+        createEffect(() => {
+          const n = count()
+          badge.classList.toggle("new", n > 0)
+          badge.textContent = n ? `Room · ${n > 99 ? "99+" : n}` : "Room"
+          badge.ariaLabel = n ? `Open room chat, ${n} new, ${size()} in the room` : "Room"
+        })
+        return el("span", "together-label", ctx.ui.Icon({ name: "pin", size: "small" }), badge)
       },
-      menu: (input) => {
-        const seat = active()
-        if (!seat || seat.key !== input.session.key) return undefined
-        return createView({ room: seat.room, mode: () => ctx.appearance.mode(), onGone: onCleanup })
+    }
+    ctx.add(Panel, {
+      id: tab.id,
+      region: "side",
+      width: 360,
+      list: () => (current() ? [tab] : []),
+      mobile: { title: "Room", kind: "tab", order: 20 },
+      render() {
+        const panel = usePanel()
+        const root = el("aside", "together-room")
+        root.ariaLabel = "Room chat"
+        createKeyed(active, (seat) => {
+          const view = createView({ ctx, seat, root, panel, back, setCount, createEffect, onCleanup })
+          createKeyed(panel.visible, () => {
+            seat.view = view
+            view.show()
+            onCleanup(() => {
+              if (seat.view === view) seat.view = undefined
+            })
+          })
+        })
+        return root
       },
     })
+    for (const [id, title, bind] of [
+      ["chat", "Room chat", "mod+alt+shift+r"],
+      ["message", "Message the room", "mod+alt+m"],
+    ]) {
+      ctx.add(Command, {
+        id,
+        title,
+        bind,
+        section: "session",
+        get enabled() {
+          return !!active()
+        },
+        run() {
+          if (id === "chat" && active()?.view) return back()
+          const prompt = ctx.screen.current()?.composer
+          const restore = prompt?.focused()
+          ctx.layout.open(key, current())
+          requestAnimationFrame(() => {
+            if (id === "message") active()?.view?.input.focus()
+            else if (restore) prompt.focus()
+          })
+        },
+      })
+    }
   },
 }
 
+exports.desktopLayout = desktopLayout
+exports.terminalLayout = terminalLayout
+exports.roster = roster
+exports.unread = unread
 exports.createRoom = createRoom
 exports.retryUnavailable = retryUnavailable
 exports.mergeMessages = mergeMessages
 exports.submitDraft = submitDraft
 exports.problemText = problemText
 exports.MAX_MESSAGES = MAX_MESSAGES
+
+const css = `
+.together-room,.together-tab{--accent:#0550ae;--ink:white;--tint:#eef3fb;--edge:#767676}
+[data-color-scheme=dark] :is(.together-room,.together-tab){--accent:#79c0ff;--ink:#0b1220;--tint:#2b3445;--edge:#8b929e}
+.together-label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.together-tab.new,.together-room .send:enabled{background:var(--accent);color:var(--ink);border-color:var(--accent)}
+.together-tab.new{padding:2px 8px;border-radius:99px;font-weight:600}
+[data-pane-row]:has(.together-room.solo) > [data-slot=session-chat-panel]{display:none}
+[data-slot=session-review-content]:has(.together-room.solo){width:100%!important}
+.together-room{
+ display:flex;flex-direction:column;height:100%;min-height:0;font-size:13px;line-height:1.5;
+ background:var(--v2-background-bg-layer-01,var(--background-base));color:var(--text-strong);--line:1px solid var(--border-weak-base);
+ & :is(header,li,.who,.field,.hint,.divider){display:flex;align-items:center;gap:8px}
+ & :is(time,small,footer p,.hint,.divider){font-size:12px;color:color-mix(in srgb,var(--text-base),var(--text-strong) 25%)}
+ & button{min-height:24px;cursor:pointer;border-radius:4px}
+ & button:enabled:hover{background:var(--surface-base-hover)}
+ & :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ & .back,& .close{display:flex;align-items:center;gap:8px;justify-content:center}
+ & .back{justify-content:start;padding:10px 16px;text-align:left}
+ & .note{background:var(--tint);padding:8px 16px;font-size:12px}
+ &:not(.single) :is(.back,.note),&.single .close{display:none}
+ & header{padding:12px 16px 8px}
+ & .close{width:24px;margin-left:auto;font-size:18px}
+ & ul{padding:0 16px 12px;overflow:auto;max-height:min(216px,32%);border-bottom:var(--line)}
+ & li{padding:2px 0}
+ & .more{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+ & .icon{width:20px;font-size:16px;text-align:center}
+ & .identity-ring{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid var(--person);font-size:12px;font-weight:600;flex:none}
+ & .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ & .log{flex:1;overflow:auto;min-height:0;padding:16px;outline-offset:-2px}
+ & .empty{display:grid;place-content:center;justify-items:center;gap:12px;height:100%;text-align:center;color:var(--text-base)}
+ & article{border-left:3px solid var(--person);padding:4px 8px 4px 12px;border-radius:0 4px 4px 0}
+ & article+article{margin-top:12px}
+ & article p{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+ & .mine{background:var(--tint)}
+ & .divider{color:var(--accent);margin:12px 0;font-weight:600}
+ & .divider:before,& .divider:after{content:"";border-top:1px solid;flex:1}
+ & footer{padding:16px;border-top:var(--line)}
+ & .field{align-items:end;gap:12px}
+ & textarea,& .send{padding:8px;border:1px solid var(--edge);border-radius:4px;background:var(--background-base)}
+ & textarea{flex:1;min-width:0;resize:none;line-height:1.5;field-sizing:content;min-height:calc(2lh + 18px);max-height:calc(6lh + 18px)}
+ & .send{padding-inline:12px}
+ & .send:disabled{cursor:default;color:var(--text-base)}
+ & .hint{flex-wrap:wrap;gap:4px}
+ & time,& .hint b{margin-left:auto;white-space:nowrap}
+ & footer p,& .hint:not(:empty){margin-top:8px}
+}
+`
+function el(tag, cls = "", ...children) {
+  const node = document.createElement(tag)
+  node.className = cls
+  node.append(...children)
+  return node
+}
+
+function createView({ ctx, seat, root, panel, back, setCount, createEffect, onCleanup }) {
+  const { room, draft } = seat
+  const mobile = panel.placement() === "mobile"
+  const icon = (name) => ctx.ui.Icon({ name })
+  const empty = el(
+    "div",
+    "empty",
+    icon("speech-bubble"),
+    el("p", "", "Only you are here.", el("br"), "To bring someone in, run ", el("code", "", "/invite"), "."),
+  )
+  const exit = el("button", "back", icon("arrow-left"), "Back to session")
+  exit.ariaLabel = "Back to session"
+  const close = el("button", "close", icon("chevron-right"))
+  close.title = close.ariaLabel = "Collapse room chat"
+  close.onclick = exit.onclick = back
+  const note = el("p", "note", "The window is narrow, so chat opens on its own screen.")
+  const count = el("small")
+  const list = el("ul")
+  list.ariaLabel = "People in the room"
+  const log = el("div", "log")
+  log.role = "region"
+  log.ariaLabel = "Room messages"
+  log.tabIndex = 0
+  const input = el("textarea")
+  input.placeholder = input.ariaLabel = "Message the room"
+  const send = el("button", "send", "Send")
+  const error = el("div")
+  error.role = "alert"
+  const hint = el("div", "hint")
+  const help = el("p", "", "Only people in this room see this. The agent doesn't.")
+  input.ariaDescribedByElements = [hint, help]
+  const footer = el("footer", "", error, el("div", "field", input, send), hint, help)
+  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), list, log, footer)
+
+  let expanded = false
+  let pinned = true
+  function sync() {
+    const n = Array.from(input.value).length
+    send.disabled = !input.value.trim() || n > 2000 || room.state.status !== "joined"
+    hint.replaceChildren()
+    if (n) hint.append("Enter sends · Shift+Enter new line")
+    if (n >= 1800)
+      hint.append(el("b", "", n > 2000 ? problemText({ type: "invalid_text" }) : `${2000 - n} characters left`))
+  }
+  createEffect(() => {
+    const text = draft.value?.text
+    if (text !== undefined && input.value !== text) {
+      input.value = text
+      sync()
+      input.scrollTop = input.scrollHeight
+    }
+  })
+  input.oninput = () => {
+    sync()
+    draft.set({ text: input.value })
+  }
+  send.onclick = async () => {
+    const pending = submitDraft(input, room.say)
+    input.oninput()
+    input.focus()
+    const problem = await pending
+    error.textContent = problem ? problemText(problem) : ""
+    if (problem) input.oninput()
+  }
+  root.onkeydown = (event) => {
+    if (event.isComposing) return
+    if (event.key === "Escape") {
+      event.stopPropagation()
+      if (root.classList.contains("single")) back()
+      else ctx.screen.current()?.composer.focus()
+    }
+    if (event.target === input && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      send.click()
+    }
+  }
+  const bottom = () => {
+    log.scrollTop = log.scrollHeight
+  }
+  log.onscroll = () => {
+    if (!panel.visible()) return
+    pinned = log.scrollTop + log.clientHeight >= log.scrollHeight - 4
+    if (pinned) setCount(0)
+  }
+  const observer = new ResizeObserver(() => {
+    if (pinned) bottom()
+  })
+  observer.observe(log)
+  onCleanup(() => observer.disconnect())
+
+  function who(node, member, message = false) {
+    const self = member.memberID === room.me
+    const name = el(message ? "b" : "span", "name", self && message ? "You" : member.name)
+    name.title = member.name
+    node.style.setProperty("--person", member.colour[ctx.appearance.mode()])
+    node.append(el("span", "icon", member.icon), el("span", "identity-ring", member.initial), name)
+    if (!message && self) node.append(el("small", "", "(you)"))
+    return node
+  }
+  function draw({ members, messages }) {
+    const { people, more } = roster(members, room.me, expanded)
+    const summary = members.length === 1 ? "Just you" : `${members.length} in the room`
+    count.textContent = `· ${statusText(room.state) ?? summary}`
+    list.replaceChildren(...people.map((member) => who(el("li"), member)))
+    if (more) {
+      const button = el("button", "more", `+${more} more`)
+      button.title = button.ariaLabel = "Show everyone in the room"
+      button.onclick = () => {
+        expanded = true
+        draw(room.state)
+        list.tabIndex = 0
+        list.focus()
+        list.scrollTop = list.children[5].offsetHeight * 5
+      }
+      list.append(el("li", "", button))
+    }
+    const content = document.createDocumentFragment()
+    if (!messages.length && members.length === 1) content.append(empty)
+    let prev
+    let group
+    for (const m of messages) {
+      const divider = m.id === seat.first
+      if (divider) content.append(el("div", "divider", "New messages"))
+      if (divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
+        const head = who(el("div", "who"), m.from, true)
+        head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })))
+        group = el("article", m.from.memberID === room.me ? "mine" : "", head)
+        group.style.setProperty("--person", m.from.colour[ctx.appearance.mode()])
+        content.append(group)
+      }
+      group.append(el("p", "", m.text))
+      prev = m
+    }
+    log.replaceChildren(content)
+    if (pinned) bottom()
+    sync()
+  }
+  createEffect(() => draw(room.state))
+  onCleanup(room.subscribe(draw))
+  let preferred, applied
+  root.classList.toggle("single", mobile)
+  createEffect(() => {
+    if (!panel.visible() || mobile) return root.classList.remove("solo")
+    const row = root.closest("[data-pane-row]")
+    if (!row) return
+    const stored = ctx.layout.side.width("room") ?? 360
+    if (stored !== applied) preferred = stored
+    const resize = () => {
+      const width = row.clientWidth - parseFloat(getComputedStyle(row).columnGap)
+      const { session, chat } = desktopLayout(width, preferred)
+      root.classList.toggle("solo", !session)
+      root.classList.toggle("single", !session)
+      if (session && stored !== chat) {
+        applied = chat
+        ctx.layout.side.resize("room", chat)
+      }
+    }
+    const sizes = new ResizeObserver(resize)
+    sizes.observe(row)
+    onCleanup(() => sizes.disconnect())
+  })
+  return {
+    input,
+    reading: () => pinned,
+    show() {
+      if (pinned) {
+        setCount(0)
+        requestAnimationFrame(bottom)
+      }
+    },
+  }
+}
