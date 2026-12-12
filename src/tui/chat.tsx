@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { Plan } from "./plan.tsx"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, CONNECTING, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
 import { type createSummary, type Draft, Summary } from "./summary.tsx"
@@ -401,16 +402,19 @@ export function Chat(props: {
         <Show
           when={tab() === "Summary"}
           fallback={
-            <box paddingY={1}>
-              <text fg={theme.text.base}>
-                <b>{tab() === "Plan" ? "No plan to show" : "No changes to show"}</b>
-              </text>
-              <text fg={muted(ctx)}>
-                {tab() === "Plan"
-                  ? "Session tasks aren't available here yet."
-                  : "Session changes aren't available here yet."}
-              </text>
-            </box>
+            <Show
+              when={tab() === "Plan"}
+              fallback={
+                <box paddingY={1}>
+                  <text fg={theme.text.base}>
+                    <b>No changes to show</b>
+                  </text>
+                  <text fg={muted(ctx)}>Session changes aren't available here yet.</text>
+                </box>
+              }
+            >
+              <Plan ctx={ctx} sessionID={sessionID} focused={props.focused} />
+            </Show>
           }
         >
           <Summary
