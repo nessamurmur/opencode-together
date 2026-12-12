@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
+import type { JSX } from "@opentui/solid"
 import "@opentui/solid/preload"
 
 const { testRender } = await import("@opentui/solid")
@@ -7,14 +8,23 @@ const { prepareStackTrace, stackTraceLimit } = Error
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
-test("Chat streams saved turns and refuses sends after deletion", async () => {
+test("Chat checks skill support, scrolls long skills, streams saved turns and refuses sends after deletion", async () => {
   let listen!: (event: unknown) => void
   const messages: unknown[] = [{ type: "user", id: "question", text: "Check this link" }]
   const synced: string[] = []
   const prompts: unknown[] = []
   let offline = true
   const keys = new Map<string, () => void>()
+  let renderSkills!: () => JSX.Element
+  let skillReply: { skills?: string } = {}
   const ctx = {
+    ui: {
+      dialog: {
+        show: (render: typeof renderSkills) => {
+          renderSkills = render
+        },
+      },
+    },
     data: {
       listen(fn: typeof listen) {
         listen = fn
@@ -22,6 +32,9 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
       },
     },
     client: {
+      rpc: () => ({
+        listBots: ({ skillsFor }: { skillsFor: string }) => (skillsFor === "one" ? skillReply : {}),
+      }),
       model: { default: async () => ({ data: { id: "train" } }) },
       message: {
         async list({ sessionID }: { sessionID: string }) {
@@ -63,6 +76,30 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   )
   await screen.flush()
   expect(synced).toEqual(["shared"])
+  for (const [reply, expected] of [
+    [{ skills: "" }, "No skills yet."],
+    [{}, "This server does not support bot skills."],
+  ] as const) {
+    skillReply = reply
+    await keys.get("alt+s")?.()
+    await using dialog = await testRender(renderSkills, { width: 64, height: 16 })
+    await dialog.flush()
+    expect(dialog.captureCharFrame()).toContain(expected)
+  }
+  skillReply = { skills: ["links · Review links", ...Array(30).fill("Check a link."), "Last instruction."].join("\n") }
+  await keys.get("alt+s")?.()
+  await using skills = await testRender(renderSkills, { width: 64, height: 16 })
+  await skills.flush()
+  expect(skills.captureCharFrame()).toContain("links · Review links")
+  expect(skills.captureCharFrame()).not.toContain("Last instruction.")
+  for (let page = 0; page < 6; page++) {
+    keys.get("pagedown")?.()
+    await skills.flush()
+  }
+  expect(skills.captureCharFrame()).toContain("Last instruction.")
+  keys.get("pageup")?.()
+  await skills.flush()
+  expect(skills.captureCharFrame()).not.toContain("Last instruction.")
   expect(screen.captureCharFrame()).toContain("Check this link")
   messages.unshift({ type: "user", id: "second", text: "And this one?" })
   listen({ details: { type: "session.inbox.delivered", data: { sessionID: "shared" } } })

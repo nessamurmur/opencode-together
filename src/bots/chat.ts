@@ -9,12 +9,15 @@ import { retryUnavailable } from "../client.ts"
 import { type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
+const previousTools = memoryTools.filter((name) => name !== "skill_write")
+
 function validPermissions(rules: SessionCreateInput["permissions"]) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
   if (rules.length === 1) return true
+  const names = rules.length === previousTools.length + 1 ? previousTools : memoryTools
   return (
-    rules.length === memoryTools.length + 1 &&
-    memoryTools.every((name, i) => {
+    rules.length === names.length + 1 &&
+    names.every((name, i) => {
       const rule = rules[i + 1]
       return rule.action === name && rule.effect === "allow" && rule.resource === "*"
     })
@@ -37,8 +40,9 @@ export async function openBotChat(
   const rules = session.permissions
   if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.")
-  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
+  if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })
+    session.permissions = [...chat.permissions]
   }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
   for (let attempt = 0; ; attempt++) {
