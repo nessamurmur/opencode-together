@@ -1395,11 +1395,14 @@ function summaryRoom(session) {
         return client.snapshot(...args);
       }
     },
+    visible: () => input.parentElement?.hidden === false,
     visit(page) {
+      if (!input.parentElement || input.parentElement === page) {
+        opening = !draft || !!draft.sentBy;
+        note.textContent = "";
+      }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
       page.replaceChildren(heading, note, input, hint, send);
-      opening = !draft || !!draft.sentBy;
-      note.textContent = "";
       flush();
       if (!document.activeElement?.matches(":focus-visible"))
         input.focus();
@@ -1508,6 +1511,8 @@ var plugin_default = withHost({
         root.addEventListener("together-summary", (event) => active()?.summary.visit(event.target));
         createKeyed(active, (seat) => {
           const view = createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup });
+          if (seat.summary.visible())
+            root.querySelector('[aria-keyshortcuts="Alt+2"]').click();
           createKeyed(panel.visible, () => {
             seat.view = view;
             view.show();
