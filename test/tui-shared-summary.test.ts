@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SummaryEvent } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
 import { openSeat, type SeatRpc } from "../src/tui/seat.ts"
-import { createDraft, type DraftState, moveCursor } from "../src/tui/summary-diff.ts"
+import { createDraft, type DraftState, merge, moveCursor } from "../src/tui/summary-diff.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
 
 type Terminal = Awaited<ReturnType<typeof terminal>>
@@ -224,6 +224,44 @@ test("a queued insertion stays in its word when both adjacent fragments repeat",
     await ada.seat.stop()
     expect((await bo.seat.open()).text).toBe("black chat at noon!")
   })
+})
+
+test("overlapping deletions leave the surviving copy alone", () => {
+  expect(merge("old cat, new cat.", "new cat.", "old , new cat.")).toBe("new cat.")
+  expect(merge("old cat, cat.", "cat.", "old , cat.")).toBe("cat.")
+})
+
+test("an insertion at the start of a replacement stays before it", () => {
+  expect(merge("cat, new cat.", "dog, new cat.", "a cat, new cat.")).toBe("a dog, new cat.")
+})
+
+test("a rejected paste does not block the corrected draft on leaving", async () => {
+  const initial = { draftID: "one", text: "", version: "", editors: [], update: "" }
+  const rejected = Promise.withResolvers<void>()
+  let saved = ""
+  const unexpected = (): never => {
+    throw new Error("Unexpected call")
+  }
+  const editor = createDraft(
+    {
+      open: unexpected,
+      send: unexpected,
+      snapshot: async () => ({ room: "room", members: [], messages: [], summary: initial }),
+      update: async (_, { diff }) => {
+        if (!diff || diff.insert.length > 65_536) throw Object.assign(new Error(), { type: "rpc.invalid_input" })
+        saved = diff.insert
+        return { ...initial, text: saved }
+      },
+    },
+    initial,
+    () => {},
+    () => rejected.resolve(),
+  )
+  editor.change("x".repeat(65_537))
+  await rejected.promise
+  editor.change("shortened draft")
+  await editor.stop()
+  expect(saved).toBe("shortened draft")
 })
 
 test("a queued insertion stays between two remote changes in one reply", async () => {

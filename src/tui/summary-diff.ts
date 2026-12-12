@@ -1,19 +1,20 @@
-import { diff, type Summary } from "../rpc.ts"
+import { diff, type Summary, type TextDiff } from "../rpc.ts"
 import type { Seat } from "./seat.ts"
 
 export type DraftState = { summary: Summary; text: string; note?: string }
 
-export function moveCursor(before: string, after: string, offset: number) {
-  const { start, remove, insert } = diff(before, after)
+function position(before: string, { start, remove, insert }: TextDiff, offset: number) {
   if (offset < start) return offset
   if (offset < start + remove) {
-    for (let size = Math.min(32, before.length); size > 0; size--) {
+    for (let size = Math.min(32, before.length, insert.length); size > 0; size--) {
       const first = Math.max(0, offset - size)
       const last = Math.min(offset, before.length - size)
       for (let from = first; from <= last; from++) {
+        if (offset === start && (from === offset || from + size === offset)) continue
         const anchor = before.slice(from, from + size)
-        const at = after.indexOf(anchor)
-        if (at >= 0 && at === after.lastIndexOf(anchor)) return at + offset - from
+        const at = insert.indexOf(anchor)
+        if (at < 0 || at !== insert.lastIndexOf(anchor)) continue
+        if (before.indexOf(anchor) === before.lastIndexOf(anchor)) return start + at + offset - from
       }
     }
   }
@@ -21,15 +22,24 @@ export function moveCursor(before: string, after: string, offset: number) {
   return start + insert.length + Math.max(0, offset - start - remove)
 }
 
+export function moveCursor(before: string, after: string, offset: number) {
+  return position(before, diff(before, after), offset)
+}
+
 export function merge(before: string, remote: string, local: string) {
   if (local === before) return remote
   if (remote === before) return local
   const edit = diff(before, local)
-  const at = moveCursor(before, remote, edit.start)
-  if (remote.startsWith(before.slice(edit.start, edit.start + edit.remove), at)) {
+  const change = diff(before, remote)
+  const at = position(before, change, edit.start)
+  const endOfReplacement = change.start + change.insert.length
+  if (
+    !edit.remove ||
+    (at + edit.remove <= endOfReplacement && remote.startsWith(before.slice(edit.start, edit.start + edit.remove), at))
+  ) {
     return remote.slice(0, at) + edit.insert + remote.slice(at + edit.remove)
   }
-  const [a, b] = [edit, diff(before, remote)].sort((a, b) => a.start - b.start)
+  const [a, b] = [edit, change].sort((a, b) => a.start - b.start)
   const end = a.start + a.remove
   return (
     before.slice(0, a.start) +
@@ -40,8 +50,8 @@ export function merge(before: string, remote: string, local: string) {
   )
 }
 
-function draftSent(error: unknown) {
-  return typeof error === "object" && error !== null && "type" in error && error.type === "draft_sent"
+function errorType(error: unknown) {
+  return typeof error === "object" && error !== null && "type" in error ? error.type : undefined
 }
 
 export function createDraft(
@@ -138,7 +148,15 @@ export function createDraft(
             summary = result
           } else break
         } catch (cause) {
-          if (!draftSent(cause)) throw cause
+          const type = errorType(cause)
+          if (type === "rpc.invalid_input" || type === "invalid_update") {
+            unconfirmedText = undefined
+            if (text !== target) {
+              submitted = undefined
+              continue
+            }
+          }
+          if (type !== "draft_sent") throw cause
           await afterSend()
         }
         show()
