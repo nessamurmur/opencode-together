@@ -1,6 +1,7 @@
 // Run `bun run build:desktop` with Bun 1.4.4 to rebuild src/desktop.cjs.
 import { el } from "./dom.js"
 import { problemText, submitDraft } from "./draft.js"
+import { withHost } from "./host.js"
 import { withOpenLink } from "./open-link.js"
 import { createView, desktopLayout, roster } from "./panel.js"
 import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable, Together } from "./room.js"
@@ -10,7 +11,7 @@ function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine)
 }
 
-export default withOpenLink({
+const plugin = withHost({
   setup(ctx) {
     const { Command, Panel, Style, createKeyed, usePanel } = require("@opencode/plugin/gui")
     const { createEffect, createSignal, onCleanup } = require("solid-js")
@@ -138,6 +139,8 @@ export default withOpenLink({
     }
   },
 })
+
+export default withOpenLink(plugin)
 
 export {
   createRoom,

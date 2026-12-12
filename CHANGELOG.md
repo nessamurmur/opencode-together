@@ -6,6 +6,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - The join page can open the shared session in OpenCode Desktop after you confirm the server address. It also explains how to install Desktop and paste the invite.
 
+- Run `/host` or choose **Host a room** in Desktop to start a temporary session and get a single-use invite link without changing your server configuration.
+
 - Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.

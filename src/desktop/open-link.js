@@ -110,7 +110,14 @@ function listen(ctx) {
 
 export function withOpenLink(plugin) {
   return {
-    main,
+    main(ctx) {
+      const stopHost = plugin.main(ctx)
+      const stopListening = main(ctx)
+      return () => {
+        stopListening()
+        return stopHost()
+      }
+    },
     setup(ctx) {
       plugin.setup(ctx)
       if (ctx.desktop) listen(ctx)
