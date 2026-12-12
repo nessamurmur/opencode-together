@@ -39,5 +39,6 @@ jobs:
         run: |
           npm install --global @opencode/cli@2.5.1
           bun test test/bot-chat.test.ts test/hands-opencode.test.ts test/hands-vm.test.ts tests/property/hands.test.ts
+          (umask 077; bun test test/hands-vm.test.ts)
       - name: Check guest HTTPS access to a named host, an unnamed host and a raw IP
         run: bun test tests/property/egress-firecracker.test.ts

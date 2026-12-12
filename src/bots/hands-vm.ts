@@ -64,8 +64,10 @@ function components(path: string) {
   return parts
 }
 
+// The guest agent starts each shell in "project" relative to its own working directory.
 const guard = `
-[ ! -L /project ] || exit 1
+root=/proc/$PPID/cwd/project
+[ ! -L "$root" ] && [ "$root" -ef . ] || exit 1
 path=.
 for part; do
   path="$path/$part"
@@ -109,6 +111,7 @@ async function run(backend: VmBackend, vm: Vm, call: HandCall, parts: string[]) 
   await shell(
     `${guard}
     [ ! -e "$path" ] || [ -f "$path" ] || exit 1
+    umask 077
     mkdir -p "\${path%/*}" && cat > "$path"`,
     content,
   )

@@ -55,7 +55,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - CI model-checks the room protocol with TLA+, so a change that shows an expired member, lets chat reach the session or breaks the chat cap fails the build. Run it locally with `tla/check.sh`.
 - CI drives the real terminal UI with [Bombadil](https://github.com/antithesishq/bombadil) and fails, showing the screen, when you drop out of the roster, sent chat does not show in the chat panel or lands in the prompt or transcript, or an error appears. Run it locally with `bombadil/check.sh`.
 - Tests: property tests with Hegel check presence expiry, chat retention, the palette and name cleaning on generated inputs, and run in CI with the rest of the tests.
-- The Micro-VM job checks that a bot can read, write, patch, and test a project copy in Firecracker without changing the host files. The test supplies the tool registration and permissions.
+- The Micro-VM job grants a bot access to read, write, patch, and run scripts on a project copy in Firecracker. It checks that directories stay private, scripts keep their execute bits, and host files stay unchanged.
 - Fixed: with more chat than fits in the terminal UI's chat panel, the people in the room disappeared from the panel, leaving only the "Room" heading.
 - Fixed: in a room of more than 8 people a newcomer could get an icon someone else already had while another was free, and chat sent in the same millisecond could show out of order.
 - Fixed: in the terminal UI's chat panel, a crowded room or a long chat history could push the messages or the input off screen. The roster now takes at most 40% of the panel and scrolls, with you listed first, and the messages and input keep the rows that are left.
