@@ -50,6 +50,8 @@ async function instance(
   const ctx = {
     location: { directory },
     storage,
+    tool: { transform: async () => {} },
+    session: { hook: async () => {} },
     rpc: {
       register: async (_definition: unknown, registered: Record<string, Handler>) => {
         handlers = registered
