@@ -3,6 +3,7 @@ import { once } from "node:events"
 import { createServer, type IncomingMessage } from "node:http"
 import { request } from "node:https"
 import { BlockList, isIP } from "node:net"
+import { domainToASCII } from "node:url"
 import type { VmSpec } from "./index.ts"
 
 type Rule = { host: string; auth?: "bearer" }
@@ -10,7 +11,13 @@ export type EgressSpec = VmSpec & { egress?: readonly Rule[] }
 
 function hostname(value: string) {
   const name = value.replace(/\.$/, "").toLowerCase()
-  if (name.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(name)) {
+  const labels = name.split(".")
+  if (
+    name.length > 253 ||
+    !/\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(name) ||
+    !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+    domainToASCII(name) !== name
+  ) {
     throw new Error("Invalid egress host")
   }
   return name
@@ -62,32 +69,46 @@ reserved.addSubnet("2001:db8::", 32, "ipv6")
 reserved.addSubnet("2002::", 16, "ipv6")
 reserved.addSubnet("3fff::", 20, "ipv6")
 
-export function publicAddress(answers: readonly { address: string }[]) {
-  for (const { address } of answers) {
+export function publicAddresses(answers: readonly { address: string }[]) {
+  if (!answers.length) throw new Error("No address")
+  return answers.map(({ address }) => {
     const family = isIP(address) === 4 ? "ipv4" : "ipv6"
     if ((family === "ipv6" && !globalV6.check(address, family)) || reserved.check(address, family)) {
       throw new Error("Address denied")
     }
-  }
-  if (!answers.length) throw new Error("No address")
-  return (answers.find(({ address }) => isIP(address) === 4) ?? answers[0]).address
+    return address
+  })
 }
 
-async function get(host: string, path: string, address: string, token: string | null, signal: AbortSignal) {
-  const call = request({
-    hostname: address,
-    servername: host,
-    rejectUnauthorized: true,
-    agent: false,
-    headers: { host, "accept-encoding": "identity", ...(token && { authorization: `Bearer ${token}` }) },
-    path,
-    signal,
-  })
-  const reply = once(call, "response")
-  call.end()
-  const [response] = (await reply) as [IncomingMessage]
+async function connect(host: string, path: string, addresses: string[], token: string | null, signal: AbortSignal) {
+  for (const address of addresses) {
+    signal.throwIfAborted()
+    const call = request({
+      hostname: address,
+      servername: host,
+      rejectUnauthorized: true,
+      agent: false,
+      headers: { host, "accept-encoding": "identity", ...(token && { authorization: `Bearer ${token}` }) },
+      path,
+      signal,
+    })
+    const reply = once(call, "response")
+    call.end()
+    try {
+      const [response] = await reply
+      return response as IncomingMessage
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (!code || !["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "EADDRNOTAVAIL"].includes(code)) throw error
+    }
+  }
+  throw new Error("Host unreachable")
+}
+
+async function readResponse(response: IncomingMessage, token: string | null) {
   const status = response.statusCode
-  if (!status || (status >= 300 && status < 400) || response.headers["content-encoding"]) {
+  const encoding = response.headers["content-encoding"]?.trim().toLowerCase()
+  if (!status || (status >= 300 && status < 400) || (encoding && encoding !== "identity")) {
     response.destroy()
     throw new Error("Response denied")
   }
@@ -107,28 +128,37 @@ export async function listenForEgress({ botId, egress }: EgressSpec, vsock: stri
   if (!egress?.length) return
   const match = allowlist(egress)
   const stopped = new AbortController()
+  let active = 0
   const server = createServer(async (req, res) => {
     res.setHeader("Connection", "close")
+    if (active >= 4) {
+      res.writeHead(429).end()
+      return
+    }
+    active++
     try {
       if (req.method !== "GET" || !req.url) throw new Error("Invalid request")
       const { host, auth, path } = match(req.url)
       const signal = AbortSignal.any([stopped.signal, AbortSignal.timeout(10_000)])
-      const address = publicAddress(await lookup(host, { all: true }))
+      const addresses = publicAddresses(await lookup(`${host}.`, { all: true }))
       let token: string | null = null
       if (auth) {
         if (!botId) throw new Error("Missing bot")
         token = await Bun.secrets.get({ service: "opencode-together", name: `${botId}:${host}` })
         if (!token || !/^[!-~]+$/.test(token)) throw new Error("Invalid credential")
       }
-      signal.throwIfAborted()
-      const { status, body } = await get(host, path, address, token, signal)
+      const response = await connect(host, path, addresses, token, signal)
+      const { status, body } = await readResponse(response, token)
       res.writeHead(status, { "Content-Length": body.length })
       res.end(body)
     } catch {
       res.writeHead(403, { "Content-Length": 0 })
       res.end()
+    } finally {
+      active--
     }
   })
+  server.maxConnections = 8
   server.setTimeout(15_000)
   server.listen(`${vsock}_54`)
   await once(server, "listening")

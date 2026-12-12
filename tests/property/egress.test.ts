@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { allowlist, listenForEgress, publicAddress } from "../../src/vm/egress.ts"
+import { allowlist, listenForEgress, publicAddresses } from "../../src/vm/egress.ts"
 import { botSpec } from "../../src/vm/index.ts"
 
 const label = gs.arrays(gs.sampledFrom(["a", "b", "z", "0"]), { minSize: 1, maxSize: 12 }).map((cs) => cs.join(""))
@@ -95,10 +95,10 @@ test("one private or special DNS answer denies the whole set in either order", (
     )
     const good = { address: publicIP }
     const bad = { address: privateIP }
-    expect(publicAddress([good])).toBe(publicIP)
-    expect(() => publicAddress([good, bad])).toThrow()
-    expect(() => publicAddress([bad, good])).toThrow()
-    expect(() => publicAddress([])).toThrow()
+    expect(publicAddresses([good])).toEqual([publicIP])
+    expect(() => publicAddresses([good, bad])).toThrow()
+    expect(() => publicAddresses([bad, good])).toThrow()
+    expect(() => publicAddresses([])).toThrow()
   }))
 
 async function guest(socket: string, target: string, method = "GET") {
@@ -120,7 +120,7 @@ test("without a policy the host does not bind the egress port", async () => {
   }
 })
 
-test("the host pins DNS, supplies its own auth, and refuses redirects and reflected secrets", async () => {
+async function proxy() {
   const dir = await mkdtemp(join(tmpdir(), "egress-"))
   const socket = join(dir, "v")
   const exited = Promise.withResolvers<void>()
@@ -148,12 +148,20 @@ test("the host pins DNS, supplies its own auth, and refuses redirects and reflec
   const ca = await readFile(cert)
   const token = crypto.randomUUID()
   const seen: { path?: string; host?: string; authenticated: boolean }[] = []
-  let location = ""
+  const redirect = { location: "" }
+  const full = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   const origin = https.createServer({ cert: ca, key: await readFile(key) }, (req, res) => {
     seen.push({ path: req.url, host: req.headers.host, authenticated: req.headers.authorization === `Bearer ${token}` })
     res.setHeader("X-Echo", token)
     if (req.url === "/large") return res.end(Buffer.alloc(4 * 1024 * 1024 + 1))
-    if (req.url === "/redirect") res.writeHead(302, { location })
+    if (req.url === "/redirect") res.writeHead(302, redirect)
+    if (req.url === "/identity") res.setHeader("Content-Encoding", "Identity")
+    if (req.url === "/hold") {
+      if (seen.length === 4) full.resolve()
+      release.promise.then(() => res.end("answer"))
+      return
+    }
     if (req.url === "/echo") {
       res.write(token.slice(0, 5))
       res.end(token.slice(5))
@@ -168,57 +176,120 @@ test("the host pins DNS, supplies its own auth, and refuses redirects and reflec
   const outbound = spyOn(https, "request").mockImplementation((options) => {
     if (typeof options === "string" || options instanceof URL) throw new Error("Expected HTTPS options")
     dialed.push(String(options.hostname))
+    if (options.hostname === unreachable) return send({ ...options, hostname: "127.0.0.1", port: 1 })
     return send({ ...options, hostname: "127.0.0.1", port: addr.port, ca })
   })
   const resolver: { lookup(name: string, opts: { all: true }): Promise<LookupAddress[]> } = dns
   const resolve = spyOn(resolver, "lookup").mockResolvedValue([{ address: publicIP, family: 4 }])
   const secret = spyOn(Bun.secrets, "get").mockResolvedValue(token)
-  try {
-    const egress = [{ host: "example.com", auth: "bearer" }, { host: "other.test" }] as const
-    await listenForEgress({ ...botSpec("bot"), egress }, socket, exited.promise)
-    const result = await guest(socket, "https://EXAMPLE.com./a?q=1")
-    expect(result.includes(token)).toBe(false)
-    expect(result).toStartWith("HTTP/1.1 200 ")
-    expect(result).toEndWith("answer")
-    expect(seen).toEqual([{ path: "/a?q=1", host: "example.com", authenticated: true }])
-    expect(dialed).toEqual([publicIP])
-    expect(secret).toHaveBeenCalledWith({ service: "opencode-together", name: "bot:example.com" })
-    const echo = await guest(socket, "https://example.com/echo")
-    expect(echo.includes(token)).toBe(false)
-    expect(echo).toStartWith("HTTP/1.1 403 ")
-    await hegel.testAsync(
-      async (tc) => {
-        location = `https://${tc.draw(label, "redirect")}.example.com/`
-        const before = dialed.length
-        const result = await guest(socket, "https://example.com/redirect")
-        expect(result).toStartWith("HTTP/1.1 403 ")
-        expect(result).not.toContain(location)
-        expect(dialed.length).toBe(before + 1)
-      },
-      { testCases: 20 },
-    )
-    expect(await guest(socket, "https://other.test/")).toStartWith("HTTP/1.1 403 ")
-    expect(await guest(socket, "https://example.com/large")).toStartWith("HTTP/1.1 403 ")
-    const before = dialed.length
-    secret.mockResolvedValue(null)
-    expect(await guest(socket, "https://example.com/")).toStartWith("HTTP/1.1 403 ")
-    expect(await guest(socket, "https://example.com/", "POST")).toStartWith("HTTP/1.1 403 ")
-    secret.mockResolvedValue(token)
-    resolve.mockResolvedValue([
-      { address: publicIP, family: 4 },
-      { address: "127.0.0.1", family: 4 },
-    ])
-    expect(await guest(socket, "https://example.com/")).toStartWith("HTTP/1.1 403 ")
-    expect(dialed.length).toBe(before)
-    exited.resolve()
-    await exited.promise
-    expect(existsSync(`${socket}_54`)).toBe(false)
-  } finally {
-    exited.resolve()
-    outbound.mockRestore()
-    resolve.mockRestore()
-    secret.mockRestore()
-    origin.close()
-    await rm(dir, { force: true, recursive: true })
+  const egress = [{ host: "example.com", auth: "bearer" }, { host: "other.test" }] as const
+  await listenForEgress({ ...botSpec("bot"), egress }, socket, exited.promise)
+  return {
+    socket,
+    token,
+    seen,
+    dialed,
+    resolve,
+    secret,
+    exited,
+    redirect,
+    full,
+    release,
+    async [Symbol.asyncDispose]() {
+      release.resolve()
+      exited.resolve()
+      outbound.mockRestore()
+      resolve.mockRestore()
+      secret.mockRestore()
+      origin.close()
+      await rm(dir, { force: true, recursive: true })
+    },
   }
+}
+
+const unreachable = "93.184.216.35"
+
+test("a Punycode top-level domain matches its HTTPS URL", () => {
+  const host = "example.xn--p1ai"
+  expect(allowlist([{ host }])(`https://${host}/`).host).toBe(host)
+  expect(() => allowlist([{ host: "example.xn--a" }])).toThrow()
+})
+
+test("DNS lookup uses an absolute name", async () => {
+  await using fixture = await proxy()
+  await guest(fixture.socket, "https://example.com/")
+  expect(fixture.resolve).toHaveBeenCalledWith("example.com.", { all: true })
+})
+
+test("identity encoding returns the uncompressed body", async () => {
+  await using fixture = await proxy()
+  expect(await guest(fixture.socket, "https://example.com/identity")).toEndWith("answer")
+})
+
+test("a failed IPv4 connection falls back to a checked IPv6 address", async () => {
+  await using fixture = await proxy()
+  const ipv6 = "2606:2800:220:1:248:1893:25c8:1946"
+  fixture.resolve.mockResolvedValue([
+    { address: unreachable, family: 4 },
+    { address: ipv6, family: 6 },
+  ])
+  expect(await guest(fixture.socket, "https://example.com/")).toEndWith("answer")
+  expect(fixture.dialed).toEqual([unreachable, ipv6])
+  expect(fixture.resolve).toHaveBeenCalledTimes(1)
+})
+
+test("four active downloads block a fifth until one finishes", async () => {
+  await using fixture = await proxy()
+  const pending = Array.from({ length: 4 }, () => guest(fixture.socket, "https://example.com/hold"))
+  try {
+    await fixture.full.promise
+    expect(await guest(fixture.socket, "https://example.com/")).toStartWith("HTTP/1.1 429 ")
+    expect(fixture.dialed).toHaveLength(4)
+  } finally {
+    fixture.release.resolve()
+    await Promise.all(pending)
+  }
+  expect(await guest(fixture.socket, "https://example.com/")).toEndWith("answer")
+})
+
+test("the host pins DNS, supplies its own auth, and refuses redirects and reflected secrets", async () => {
+  await using fixture = await proxy()
+  const { socket, token, seen, dialed, resolve, secret, exited, redirect } = fixture
+  const result = await guest(socket, "https://EXAMPLE.com./a?q=1")
+  expect(result.includes(token)).toBe(false)
+  expect(result).toStartWith("HTTP/1.1 200 ")
+  expect(result).toEndWith("answer")
+  expect(seen).toEqual([{ path: "/a?q=1", host: "example.com", authenticated: true }])
+  expect(dialed).toEqual([publicIP])
+  expect(secret).toHaveBeenCalledWith({ service: "opencode-together", name: "bot:example.com" })
+  const echo = await guest(socket, "https://example.com/echo")
+  expect(echo.includes(token)).toBe(false)
+  expect(echo).toStartWith("HTTP/1.1 403 ")
+  await hegel.testAsync(
+    async (tc) => {
+      redirect.location = `https://${tc.draw(label, "redirect")}.example.com/`
+      const before = dialed.length
+      const result = await guest(socket, "https://example.com/redirect")
+      expect(result).toStartWith("HTTP/1.1 403 ")
+      expect(result).not.toContain(redirect.location)
+      expect(dialed.length).toBe(before + 1)
+    },
+    { testCases: 20 },
+  )
+  expect(await guest(socket, "https://other.test/")).toStartWith("HTTP/1.1 403 ")
+  expect(await guest(socket, "https://example.com/large")).toStartWith("HTTP/1.1 403 ")
+  const before = dialed.length
+  secret.mockResolvedValue(null)
+  expect(await guest(socket, "https://example.com/")).toStartWith("HTTP/1.1 403 ")
+  expect(await guest(socket, "https://example.com/", "POST")).toStartWith("HTTP/1.1 403 ")
+  secret.mockResolvedValue(token)
+  resolve.mockResolvedValue([
+    { address: publicIP, family: 4 },
+    { address: "127.0.0.1", family: 4 },
+  ])
+  expect(await guest(socket, "https://example.com/")).toStartWith("HTTP/1.1 403 ")
+  expect(dialed.length).toBe(before)
+  exited.resolve()
+  await exited.promise
+  expect(existsSync(`${socket}_54`)).toBe(false)
 }, 15_000)

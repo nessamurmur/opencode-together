@@ -177,7 +177,7 @@ try {
 }
 ```
 
-BusyBox `wget` sends requests over vsock to the host proxy. The proxy makes HTTPS GET requests on port 443. It refuses IP literals, nonpublic DNS answers, redirects, compressed responses, and bodies over 4 MiB.
+BusyBox `wget` sends requests over vsock to the host proxy. The proxy makes HTTPS GET requests on port 443. It refuses IP literals, nonpublic DNS answers, redirects, compressed responses, and bodies over 4 MiB. Each VM can fetch up to four pages at once.
 
 For a trusted service, use `{ host, auth: "bearer" }`. Store the token on the host with `Bun.secrets.set` under service `opencode-together` and name `<bot ID>:<lowercase host without a final dot>`. The proxy adds the Authorization header after it checks the destination. The guest can use the credential on every path at that host.
 
