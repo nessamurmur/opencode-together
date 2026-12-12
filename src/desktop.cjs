@@ -92,6 +92,162 @@ function problemText(error) {
   return "Could not send that message.";
 }
 
+// src/host.ts
+var import_node_child_process = require("node:child_process");
+var import_node_crypto = require("node:crypto");
+var import_node_os = require("node:os");
+var import_node_readline = require("node:readline");
+var warning = "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands.";
+function networks(interfaces = import_node_os.networkInterfaces()) {
+  const choices = [{ kind: "This machine only", address: "127.0.0.1" }];
+  for (const [name, entries] of Object.entries(interfaces)) {
+    const tailscale = /^tailscale/i.test(name) || entries?.some((ip) => ip.address.startsWith("fd7a:115c:a1e0:"));
+    for (const { address, family, internal } of entries ?? []) {
+      if (internal || family !== "IPv4")
+        continue;
+      const [a, b] = address.split(".").map(Number);
+      if (tailscale && a === 100 && b >= 64 && b <= 127)
+        choices.unshift({ kind: "Tailnet", address });
+      else if (a === 10 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168)
+        choices.push({ kind: "LAN", address });
+    }
+  }
+  return choices;
+}
+function handoff(url, code, id) {
+  if (!code || !/^[\w-]+$/.test(code) || !/^ses[\w-]+$/.test(id))
+    throw new Error("Invalid invite");
+  return [
+    `(i='#${url},${code},${id}'; IFS=,; set -- \${i#*#};`,
+    'r=$(curl -fsS "$1/auth/connect/$2") && t=$(printf %s "$r" | jq -er .token) &&',
+    'OPENCODE_PASSWORD="$t" opencode --server "$1" --session "$3")'
+  ].join(" ");
+}
+async function startHost(address, directory, command = ["opencode"]) {
+  if (!networks().some((item) => item.address === address))
+    throw new Error("Network unavailable");
+  const password = import_node_crypto.randomBytes(32).toString("hex");
+  const [cli, ...args] = command;
+  const child = import_node_child_process.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
+    cwd: directory,
+    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:" },
+    stdio: ["pipe", "pipe", "ignore"]
+  });
+  const exited = new Promise((resolve) => child.once("close", () => resolve()));
+  const stop = () => {
+    child.stdin.end();
+    return exited;
+  };
+  const timeout = setTimeout(() => child.kill(), 30000);
+  try {
+    const ready = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => reject(new Error("Room server exited")));
+      import_node_readline.createInterface({ input: child.stdout }).once("line", resolve);
+    });
+    const { url } = JSON.parse(ready);
+    if (typeof url !== "string" || !url.startsWith(`http://${address}:`) || new URL(url).origin !== url)
+      throw new Error("Unexpected server address");
+    const post = async (path) => {
+      const response = await fetch(`${url}/api/${path}`, {
+        method: "POST",
+        headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
+        body: "{}",
+        redirect: "error"
+      });
+      if (!response.ok)
+        throw new Error("Could not host a room");
+      return response.json();
+    };
+    const { data } = await post("session");
+    const { code } = await post("pair");
+    return { line: handoff(url, code, data.id), stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// src/desktop/host.js
+function hostIpc() {
+  const { Ipc } = require("@opencode/plugin/gui");
+  const { Schema } = require("effect");
+  return Ipc.define({ id: "together.host", methods: { open: { input: Schema.String } } });
+}
+function withHost(plugin) {
+  return {
+    setup(ctx) {
+      const { Command } = require("@opencode/plugin/gui");
+      ctx.add(Command, {
+        id: "host",
+        title: "Host a room",
+        section: "session",
+        get enabled() {
+          return !!ctx.sessions.current()?.server.local;
+        },
+        run: () => ctx.main(hostIpc()).open(ctx.sessions.current().directory)
+      });
+      return plugin.setup(ctx);
+    },
+    main(ctx) {
+      const { clipboard, dialog } = require("electron");
+      let room;
+      let busy = false;
+      ctx.provide(hostIpc(), {
+        async open(directory, caller) {
+          if (busy)
+            return;
+          busy = true;
+          const show = async (message, buttons, detail) => {
+            const { response } = await dialog.showMessageBox(ctx.windows.get(caller.window), {
+              message,
+              detail,
+              buttons,
+              cancelId: buttons.length - 1
+            });
+            return response;
+          };
+          try {
+            if (room) {
+              const message = "Disconnect everyone and discard this temporary session?";
+              if (await show(message, ["Stop sharing", "Cancel"]) === 0) {
+                await room.stop();
+                room = undefined;
+              }
+              return;
+            }
+            const choices = networks();
+            const labels = choices.map(({ kind, address }) => `${kind} · ${address}`);
+            const response = await show("Host a room", [...labels, "Cancel"], "Guests get full server access and can run commands.");
+            const network = choices[response];
+            if (!network)
+              return;
+            if (network.kind === "LAN" && await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning) !== 0)
+              return;
+            const hosted = await startHost(network.address, directory, ctx.cli.command);
+            if (caller.signal.aborted)
+              return hosted.stop();
+            room = hosted;
+            clipboard.writeText(room.line);
+            await show("Room hosted. Invite copied.", ["OK"], `Send this line privately. Your guest has 5 minutes to paste it in bash or sh with curl, jq and OpenCode. It works once.
+
+${room.line}
+
+Choose Host a room again to stop sharing and discard the temporary session.`);
+          } catch {
+            await show("Could not host a room.", ["OK"]);
+          } finally {
+            busy = false;
+          }
+        }
+      });
+      return () => room?.stop();
+    }
+  };
+}
+
 // src/desktop/tabs.js
 function tabStrip(pages, onSelect) {
   const tabs = el("div", "views");
@@ -572,7 +728,7 @@ var css = `
 function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine);
 }
-var plugin_default = {
+var plugin_default = withHost({
   setup(ctx) {
     const { Command, Panel, Style, createKeyed, usePanel } = require("@opencode/plugin/gui");
     const { createEffect, createSignal, onCleanup } = require("solid-js");
@@ -701,4 +857,4 @@ var plugin_default = {
       });
     }
   }
-};
+});
