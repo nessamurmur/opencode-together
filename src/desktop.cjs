@@ -36,6 +36,332 @@ var __export = (target, all) => {
       set: __exportSetter.bind(all, name)
     });
 };
+var __esm = (fn, res, err) => () => {
+  if (fn)
+    try {
+      res = fn(fn = 0);
+    } catch (e) {
+      err = [e];
+    }
+  if (err)
+    throw err[0];
+  return res;
+};
+
+// src/desktop/dom.js
+function el(tag, cls = "", ...children) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.append(...children);
+  return node;
+}
+var init_dom = () => {};
+
+// src/desktop/room.js
+async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= attempts || typeOf(error) !== "rpc.unavailable")
+        throw error;
+      await sleep(delayMs);
+    }
+  }
+}
+function mergeMessages(current, incoming) {
+  const seen = new Set(current.map((message) => message.id));
+  const added = incoming.filter((message) => !seen.has(message.id) && seen.add(message.id));
+  if (added.length === 0)
+    return current;
+  return [...current, ...added].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-MAX_MESSAGES);
+}
+function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUnavailable }) {
+  let state = { status: "connecting", unavailable: false, members: [], messages: [] };
+  let seat;
+  let stopped = false;
+  let busy = false;
+  let timer;
+  const listeners = new Set;
+  const unsubscribe = [];
+  const set = (next) => {
+    state = { ...state, ...next };
+    for (const listener of listeners)
+      listener(state);
+  };
+  const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
+  const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
+  async function join() {
+    try {
+      const joined = await retry(() => rpc.join(name === undefined ? { room } : { room, name }, location));
+      if (stopped)
+        return void rpc.leave({ room, memberID: joined.memberID, secret: joined.secret }, location).catch(() => {});
+      seat = { memberID: joined.memberID, secret: joined.secret };
+      take(joined);
+      set({ status: "joined", unavailable: false });
+    } catch (error) {
+      if (!stopped)
+        set({ status: seat ? "offline" : "connecting", unavailable: typeOf(error) === "rpc.unavailable" });
+    }
+  }
+  async function refresh() {
+    if (stopped || !seat)
+      return;
+    try {
+      take(await rpc.snapshot({ room }, location));
+      set({ status: "joined" });
+    } catch {
+      set({ status: "offline" });
+    }
+  }
+  async function tick() {
+    if (busy || stopped)
+      return;
+    busy = true;
+    try {
+      if (!seat)
+        return await join();
+      try {
+        await rpc.beat(credentials(), location);
+        if (state.status !== "joined")
+          await refresh();
+      } catch (error) {
+        if (typeOf(error) === "not_member") {
+          seat = undefined;
+          await join();
+        } else
+          set({ status: "offline" });
+      }
+    } finally {
+      busy = false;
+    }
+  }
+  return {
+    get me() {
+      return seat?.memberID;
+    },
+    get state() {
+      return state;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start() {
+      const forThisRoom = (handler) => (event) => {
+        if (event.data?.room === room)
+          handler(event.data);
+      };
+      unsubscribe.push(rpc.events.on("presence", forThisRoom((data) => set({ members: data.members }))), rpc.events.on("chat", forThisRoom((data) => set({ messages: mergeMessages(state.messages, [data.message]) }))));
+      busy = true;
+      join().finally(() => {
+        busy = false;
+        if (!stopped)
+          timer = setInterval(tick, beatMs);
+      });
+    },
+    refresh,
+    async say(text) {
+      if (!seat)
+        throw new Error("Not in the room yet");
+      const { message } = await rpc.say({ ...credentials(), text }, location);
+      set({ messages: mergeMessages(state.messages, [message]) });
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const off of unsubscribe.splice(0))
+        off();
+      if (seat)
+        await rpc.leave(credentials(), location).catch(() => {});
+      seat = undefined;
+      listeners.clear();
+    }
+  };
+}
+var MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
+var init_room = __esm(() => {
+  any = { type: "object" };
+  Together = {
+    id: "together",
+    methods: {
+      join: { input: any, output: any },
+      leave: { input: any, output: any },
+      beat: { input: any, output: any },
+      say: { input: any, output: any },
+      snapshot: { input: any, output: any }
+    },
+    events: { presence: { schema: any }, chat: { schema: any } }
+  };
+});
+
+// src/bots/rpc.ts
+var object, text, botMethods;
+var init_rpc = __esm(() => {
+  object = { type: "object" };
+  text = { type: "string", minLength: 1 };
+  botMethods = {
+    listBots: { input: object, output: object },
+    createBot: {
+      input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
+      output: object
+    },
+    deleteBot: { input: { ...object, properties: { id: text }, required: ["id"] }, output: object }
+  };
+});
+
+// src/desktop/bots.js
+var exports_bots = {};
+__export(exports_bots, {
+  registerBots: () => registerBots
+});
+function botSection(ctx, rpc, location) {
+  const add = el("button", "new", "New");
+  const list = el("ul");
+  const message = el("p");
+  message.role = "status";
+  const hint = el("footer");
+  const section = el("section", "together-bots", el("header", "", el("strong", "", "Bots"), add), el("p", "", "Everyone on this server can see and delete these bots."), message, list, hint);
+  section.ariaLabel = "Bots";
+  const { dialogs } = ctx;
+  let bots = [];
+  let busy = false;
+  async function create() {
+    const name = (await dialogs.prompt({ title: "Bot name" }))?.trim();
+    if (!name)
+      return;
+    const job = (await dialogs.prompt({ title: `One job for ${name}` }))?.trim();
+    if (job)
+      return rpc.createBot({ name, job }, { location });
+  }
+  function remove(bot) {
+    return refresh(async () => {
+      const title = `Delete ${bot.name}?`;
+      if (await dialogs.confirm({ title, description: bot.job, confirm: "Delete", danger: true })) {
+        await rpc.deleteBot({ id: bot.id }, { location });
+      }
+    });
+  }
+  function row(bot) {
+    const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
+    view.onclick = () => dialogs.alert({ title: bot.name, description: bot.job });
+    const del = el("button", "", "Delete");
+    del.ariaLabel = `Delete ${bot.name}`;
+    del.onclick = () => remove(bot);
+    return el("li", "", view, del);
+  }
+  const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
+  const focus = (index) => (list.children[index]?.children[0] ?? add).focus();
+  async function refresh(change) {
+    if (busy)
+      return;
+    busy = true;
+    message.textContent = "";
+    try {
+      const created = await change?.();
+      const next = await retryUnavailable(() => rpc.listBots({}, { location }));
+      const index = selected();
+      const id = created?.id ?? bots[index]?.id;
+      bots = next.bots;
+      list.replaceChildren(...bots.map(row));
+      if (!bots.length)
+        message.textContent = "No bots yet. Press n to create one.";
+      const match = bots.findIndex((bot) => bot.id === id);
+      if (match >= 0)
+        focus(match);
+      else if (index >= 0)
+        focus(Math.min(index, bots.length - 1));
+    } catch (error) {
+      message.textContent = error?.message ?? String(error);
+    } finally {
+      busy = false;
+      hint.textContent = bots.length ? "↑↓ select    n new    d delete    esc back" : "n new    esc back";
+    }
+  }
+  add.onclick = () => refresh(create);
+  section.onkeydown = (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing)
+      return;
+    const index = selected();
+    if (event.key === "n")
+      refresh(create);
+    else if (event.key === "d" && index >= 0)
+      remove(bots[index]);
+    else if (event.key === "ArrowDown")
+      focus(Math.min(index + 1, bots.length - 1));
+    else if (event.key === "ArrowUp")
+      focus(Math.max(0, index - 1));
+    else if (event.key === "Escape") {
+      event.target.blur();
+      ctx.screen.current()?.composer.focus();
+    } else
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return { section, refresh: () => refresh() };
+}
+function sessionList(node) {
+  const selector = '[data-slot="vertical-tabs"], [data-slot="sidebar-recent"]';
+  return node.matches?.(selector) ? node : node.querySelector?.(selector);
+}
+function botTarget(ctx, list) {
+  const session = ctx.sessions.current();
+  if (list && session)
+    return { list, client: session.server.client, location: session.location };
+}
+function registerBots(ctx) {
+  const { Style, createKeyed } = require("@opencode/plugin/gui");
+  const { createSignal, onCleanup } = require("solid-js");
+  ctx.add(Style, css2);
+  const [sidebar, setSidebar] = createSignal(sessionList(document));
+  const observer = new MutationObserver((changes) => {
+    if (sidebar()?.isConnected)
+      return;
+    setSidebar(null);
+    for (const change of changes) {
+      for (const node of change.addedNodes) {
+        const list = sessionList(node);
+        if (list?.isConnected)
+          return setSidebar(list);
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  onCleanup(() => observer.disconnect());
+  createKeyed(() => botTarget(ctx, sidebar()), ({ list, client, location }) => {
+    const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
+    const { section, refresh } = botSection(ctx, rpc, location);
+    list.before(section);
+    refresh();
+    window.addEventListener("focus", refresh);
+    onCleanup(() => {
+      window.removeEventListener("focus", refresh);
+      section.remove();
+    });
+  });
+}
+var css2 = `
+.together-bots{
+  display:flex;flex-direction:column;gap:6px;max-height:45%;padding:4px 8px 12px;overflow:auto;
+  font-size:12px;line-height:1.4;color:var(--text-strong);overflow-wrap:anywhere;app-region:no-drag;
+  & :is(header,li){display:flex;align-items:center;justify-content:space-between;gap:4px}
+  & :is(header,strong){font-size:13px;font-weight:600}
+  & ul{flex:none}
+  & p:empty,& ul:empty{display:none}
+  & button{border-radius:6px;cursor:pointer;padding:5px}
+  & button:hover,& li:focus-within{background:var(--surface-base-hover)}
+  & button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+  & .bot{flex:1;text-align:left;min-width:0}
+  & .bot span{display:block}
+  & footer{white-space:pre-wrap}
+}
+`;
+var init_bots = __esm(() => {
+  init_rpc();
+  init_dom();
+  init_room();
+});
 
 // src/desktop/plugin.js
 var exports_plugin = {};
@@ -52,14 +378,7 @@ __export(exports_plugin, {
   unread: () => unread
 });
 module.exports = __toCommonJS(exports_plugin);
-
-// src/desktop/dom.js
-function el(tag, cls = "", ...children) {
-  const node = document.createElement(tag);
-  node.className = cls;
-  node.append(...children);
-  return node;
-}
+init_dom();
 
 // src/desktop/draft.js
 function draftText(raw) {
@@ -92,11 +411,89 @@ function problemText(error) {
   return "Could not send that message.";
 }
 
-// src/host.ts
+// src/funnel.ts
 var import_node_child_process = require("node:child_process");
+var import_node_events = require("node:events");
+var import_node_net = require("node:net");
+var import_node_readline = require("node:readline");
+var import_node_util = require("node:util");
+var funnelLabel = "Share beyond my network";
+var publicWarning = "Tailscale Funnel makes this server public on the internet. Anyone with the invite can get full server access and run commands.";
+
+class FunnelError extends Error {
+}
+async function openFunnel(port) {
+  try {
+    const { stdout } = await import_node_util.promisify(import_node_child_process.execFile)("tailscale", ["status", "--json"], { timeout: 5000 });
+    if (JSON.parse(stdout).BackendState !== "Running")
+      throw new FunnelError;
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new FunnelError("Install the Tailscale CLI and sign in to your Tailscale account.");
+    throw new FunnelError("Start Tailscale and sign in to your account before sharing.");
+  }
+  const guests = new Set;
+  const proxy = import_node_net.createServer((guest) => {
+    const room = import_node_net.connect(Number(port), "127.0.0.1");
+    const disconnect = () => {
+      guests.delete(disconnect);
+      guest.destroy();
+      room.destroy();
+    };
+    guests.add(disconnect);
+    guest.on("error", disconnect).on("close", disconnect);
+    room.on("error", disconnect).on("close", disconnect);
+    guest.pipe(room).pipe(guest);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await import_node_events.once(proxy, "listening");
+  const target = proxy.address().port;
+  const child = import_node_child_process.spawn("tailscale", ["funnel", String(target)], { stdio: ["ignore", "pipe", "pipe"] });
+  const interrupt = () => child.kill("SIGINT");
+  process.once("exit", interrupt);
+  const closed = new Promise((resolve) => {
+    child.once("close", () => {
+      proxy.close();
+      for (const disconnect of guests)
+        disconnect();
+      process.off("exit", interrupt);
+      resolve();
+    });
+  });
+  const stop = async () => {
+    interrupt();
+    const force = setTimeout(() => child.kill("SIGKILL"), 2000);
+    await closed;
+    clearTimeout(force);
+  };
+  const unavailable = new FunnelError("Enable Funnel for your tailnet and check that HTTPS port 443 is available.");
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 15000);
+  try {
+    const origin = await new Promise((resolve, reject) => {
+      child.once("error", () => reject(unavailable));
+      child.once("close", () => reject(unavailable));
+      for (const input of [child.stdout, child.stderr]) {
+        import_node_readline.createInterface({ input }).on("line", (line) => {
+          const url = line.trim();
+          if (/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\/?$/i.test(url))
+            resolve(url);
+        });
+      }
+    });
+    return { origin, stop, closed };
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// src/host.ts
+var import_node_child_process2 = require("node:child_process");
 var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
-var import_node_readline = require("node:readline");
+var import_node_readline2 = require("node:readline");
 
 // src/invite-link.ts
 var SITE = "https://nessamurmur.github.io/opencode-together/";
@@ -143,6 +540,7 @@ function parseInvite(link) {
 
 // src/host.ts
 var warning = "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands.";
+var inviteWarning = "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands.";
 function networks(interfaces = import_node_os.networkInterfaces()) {
   const choices = [{ kind: "This machine only", address: "127.0.0.1" }];
   for (const [name, entries] of Object.entries(interfaces)) {
@@ -159,18 +557,25 @@ function networks(interfaces = import_node_os.networkInterfaces()) {
   }
   return choices;
 }
-async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
+function hostChoices() {
+  return [...networks(), { kind: funnelLabel, address: "127.0.0.1" }];
+}
+async function startHost(address, directory, [cli, ...args] = ["opencode"], sharePublicly = false) {
+  if (sharePublicly && address !== "127.0.0.1")
+    throw new Error("Funnel requires a local room");
   if (!networks().some((item) => item.address === address))
     throw new Error("Network unavailable");
   const password = crypto.randomUUID();
   const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
-  const child = import_node_child_process.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
+  const child = import_node_child_process2.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
     env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
     stdio: ["pipe", "pipe", "ignore"]
   });
   const exited = new Promise((resolve) => child.once("close", () => resolve())).then(() => import_node_fs.rmSync(dataHome, { recursive: true, force: true }));
-  const stop = () => {
+  let funnel;
+  const stop = async () => {
+    await funnel?.stop();
     child.stdin.end();
     return exited;
   };
@@ -179,7 +584,7 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
     const ready = await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", () => reject(new Error("Room server exited")));
-      import_node_readline.createInterface({ input: child.stdout }).once("line", resolve);
+      import_node_readline2.createInterface({ input: child.stdout }).once("line", resolve);
     });
     const { url } = JSON.parse(ready);
     if (typeof url !== "string" || !url.startsWith(`http://${address}:`) || new URL(url).origin !== url)
@@ -196,14 +601,37 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
       return response.json();
     };
     const { data } = await post("session");
-    const pair = async () => {
+    if (sharePublicly) {
+      funnel = await openFunnel(new URL(url).port);
+      funnel.closed.then(() => {
+        funnel = undefined;
+      });
+      exited.then(() => funnel?.stop());
+    }
+    const pair = async (origin) => {
       const { code } = await post("pair");
-      const line = inviteLink({ origin: url, code, sessionID: data.id });
+      const line = inviteLink({ origin, code, sessionID: data.id });
       if (!line)
         throw new Error("Invalid invite");
       return line;
     };
-    return { line: await pair(), pair, stop };
+    const inviteGuest = async () => {
+      if (!funnel)
+        throw new FunnelError("Funnel is off.");
+      const line = await pair(funnel.origin);
+      if (!funnel)
+        throw new FunnelError("Funnel closed before the invite was ready.");
+      return line;
+    };
+    return {
+      line: sharePublicly ? await inviteGuest() : await pair(url),
+      inviteGuest,
+      pair: () => pair(url),
+      get funnel() {
+        return funnel;
+      },
+      stop
+    };
   } catch (error) {
     await stop();
     throw error;
@@ -247,40 +675,53 @@ function withHost(plugin) {
             const options = { message, buttons, detail, cancelId: buttons.length - 1 };
             return (await dialog.showMessageBox(window2, options)).response;
           };
+          const showInvite = (title, line) => {
+            clipboard.writeText(line);
+            const again = room.funnel ? "Choose Host a room again to join, get a new guest invite, or stop sharing." : "Choose Host a room again to join the room or stop sharing.";
+            return show(title, ["OK"], `${inviteWarning}
+
+${line}
+
+${again}`);
+          };
           try {
             if (room) {
               const detail = "Stopping disconnects everyone and discards this temporary session.";
-              const choice = await show("Your room", ["Copy my pairing link", "Stop sharing", "Cancel"], detail);
-              if (choice === 0)
+              const buttons = ["Copy my pairing link"];
+              if (room.funnel)
+                buttons.push("New guest invite", "Turn off Funnel");
+              buttons.push("Stop sharing", "Cancel");
+              const action = buttons[await show("Your room", buttons, detail)];
+              if (action === "New guest invite")
+                await showInvite("Guest invite copied.", await room.inviteGuest());
+              if (action === "Turn off Funnel")
+                await room.funnel?.stop();
+              if (action === "Copy my pairing link")
                 clipboard.writeText((await room.pair()).split("#")[1]);
-              if (choice === 1) {
+              if (action === "Stop sharing") {
                 await room.stop();
                 room = undefined;
               }
               return;
             }
-            const choices = networks();
-            const labels = choices.map(({ kind, address }) => `${kind} · ${address}`);
+            const choices = hostChoices();
+            const labels = choices.map(({ kind, address }) => kind === funnelLabel ? kind : `${kind} · ${address}`);
             const access = "Guests get full server access and can run commands.";
             const network = choices[await show("Host a room", [...labels, "Cancel"], access)];
             if (!network)
               return;
             if (network.kind === "LAN" && await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning) !== 0)
               return;
-            const hosted = await startHost(network.address, directory, ctx.cli.command);
+            const share = network.kind === funnelLabel;
+            if (share && await show("Make this server public?", ["Enable Funnel", "Cancel"], publicWarning) !== 0)
+              return;
+            const hosted = await startHost(network.address, directory, ctx.cli.command, share);
             if (caller.signal.aborted)
               return hosted.stop();
             room = hosted;
-            clipboard.writeText(room.line);
-            const again = "Choose Host a room again to join the room or stop sharing.";
-            const detail = `Send this link privately. It works once within 5 minutes.
-
-${room.line}
-
-${again}`;
-            await show("Room hosted. Invite copied.", ["OK"], detail);
-          } catch {
-            await show("Could not host a room.", ["OK"]);
+            await showInvite("Room hosted. Invite copied.", room.line);
+          } catch (error) {
+            await show(error instanceof FunnelError ? error.message : "Could not host a room.", ["OK"]);
           } finally {
             busy = false;
           }
@@ -534,7 +975,11 @@ function withOpenLink(plugin) {
   };
 }
 
+// src/desktop/panel.js
+init_dom();
+
 // src/desktop/tabs.js
+init_dom();
 function tabStrip(pages, onSelect) {
   const tabs = el("div", "views");
   tabs.role = "tablist";
@@ -857,142 +1302,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   };
 }
 
-// src/desktop/room.js
-var MAX_MESSAGES = 500;
-var typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined;
-async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
-  for (let attempt = 1;; attempt++) {
-    try {
-      return await call();
-    } catch (error) {
-      if (attempt >= attempts || typeOf(error) !== "rpc.unavailable")
-        throw error;
-      await sleep(delayMs);
-    }
-  }
-}
-function mergeMessages(current, incoming) {
-  const seen = new Set(current.map((message) => message.id));
-  const added = incoming.filter((message) => !seen.has(message.id) && seen.add(message.id));
-  if (added.length === 0)
-    return current;
-  return [...current, ...added].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-MAX_MESSAGES);
-}
-function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUnavailable }) {
-  let state = { status: "connecting", unavailable: false, members: [], messages: [] };
-  let seat;
-  let stopped = false;
-  let busy = false;
-  let timer;
-  const listeners = new Set;
-  const unsubscribe = [];
-  const set = (next) => {
-    state = { ...state, ...next };
-    for (const listener of listeners)
-      listener(state);
-  };
-  const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
-  const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
-  async function join() {
-    try {
-      const joined = await retry(() => rpc.join(name === undefined ? { room } : { room, name }, location));
-      if (stopped)
-        return void rpc.leave({ room, memberID: joined.memberID, secret: joined.secret }, location).catch(() => {});
-      seat = { memberID: joined.memberID, secret: joined.secret };
-      take(joined);
-      set({ status: "joined", unavailable: false });
-    } catch (error) {
-      if (!stopped)
-        set({ status: seat ? "offline" : "connecting", unavailable: typeOf(error) === "rpc.unavailable" });
-    }
-  }
-  async function refresh() {
-    if (stopped || !seat)
-      return;
-    try {
-      take(await rpc.snapshot({ room }, location));
-      set({ status: "joined" });
-    } catch {
-      set({ status: "offline" });
-    }
-  }
-  async function tick() {
-    if (busy || stopped)
-      return;
-    busy = true;
-    try {
-      if (!seat)
-        return await join();
-      try {
-        await rpc.beat(credentials(), location);
-        if (state.status !== "joined")
-          await refresh();
-      } catch (error) {
-        if (typeOf(error) === "not_member") {
-          seat = undefined;
-          await join();
-        } else
-          set({ status: "offline" });
-      }
-    } finally {
-      busy = false;
-    }
-  }
-  return {
-    get me() {
-      return seat?.memberID;
-    },
-    get state() {
-      return state;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    start() {
-      const forThisRoom = (handler) => (event) => {
-        if (event.data?.room === room)
-          handler(event.data);
-      };
-      unsubscribe.push(rpc.events.on("presence", forThisRoom((data) => set({ members: data.members }))), rpc.events.on("chat", forThisRoom((data) => set({ messages: mergeMessages(state.messages, [data.message]) }))));
-      busy = true;
-      join().finally(() => {
-        busy = false;
-        if (!stopped)
-          timer = setInterval(tick, beatMs);
-      });
-    },
-    refresh,
-    async say(text) {
-      if (!seat)
-        throw new Error("Not in the room yet");
-      const { message } = await rpc.say({ ...credentials(), text }, location);
-      set({ messages: mergeMessages(state.messages, [message]) });
-    },
-    async stop() {
-      stopped = true;
-      clearInterval(timer);
-      for (const off of unsubscribe.splice(0))
-        off();
-      if (seat)
-        await rpc.leave(credentials(), location).catch(() => {});
-      seat = undefined;
-      listeners.clear();
-    }
-  };
-}
-var any = { type: "object" };
-var Together = {
-  id: "together",
-  methods: {
-    join: { input: any, output: any },
-    leave: { input: any, output: any },
-    beat: { input: any, output: any },
-    say: { input: any, output: any },
-    snapshot: { input: any, output: any }
-  },
-  events: { presence: { schema: any }, chat: { schema: any } }
-};
+// src/desktop/plugin.js
+init_room();
 
 // src/desktop/style.js
 var css = `
@@ -1066,6 +1377,7 @@ var plugin = withHost({
     const divider = {};
     const key = "together:room";
     ctx.add(Style, css);
+    (init_bots(), __toCommonJS(exports_bots)).registerBots(ctx);
     const back = () => {
       if (ctx.layout.narrow())
         document.querySelector('[data-slot="session-mobile-view-tabs"] [role="tab"]')?.click();

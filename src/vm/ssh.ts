@@ -4,7 +4,7 @@ import { createInterface } from "node:readline"
 import type { PassThrough } from "node:stream"
 import { type VmBackend, vmBackend } from "./index.ts"
 
-type Host = {
+export type Host = {
   host: string
   user: string
   keyPath: string
@@ -112,7 +112,7 @@ with workdir() as work, socket.socket(socket.AF_UNIX) as server:
     sys.exit(vm.returncode)
 `
 
-function quote(arg: string) {
+export function quote(arg: string) {
   if (arg.includes("\0")) throw new Error("Invalid remote argument")
   return `'${arg.replaceAll("'", "'\\''")}'`
 }
@@ -122,7 +122,15 @@ export function remoteCommand(workDir: string) {
   return `python3 -IBu -c ${quote(supervisor)} ${quote(workDir)}`
 }
 
-function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Host, logs?: PassThrough) {
+function connect(options: Host, logs?: PassThrough) {
+  return connectSSH(options, remoteCommand(options.workDir), logs)
+}
+
+export function connectSSH(
+  { host, user, keyPath, knownHostsPath, port = 22 }: Host,
+  command: string,
+  logs?: PassThrough,
+) {
   const child = spawn("ssh", [
     "-F",
     "none",
@@ -142,7 +150,7 @@ function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Ho
     user,
     "--",
     host,
-    remoteCommand(workDir),
+    command,
   ])
   let mismatch = false
   const diagnostics = createInterface({ input: child.stderr })
@@ -171,11 +179,16 @@ function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Ho
   return { child, result }
 }
 
-export function sshBackend(host: Host): VmBackend {
+export function sshOptions(host: Host) {
   const options = { ...host }
   const { knownHostsPath } = options
   if (!knownHostsPath.startsWith("/") || /["\\%$\r\n]/.test(knownHostsPath)) throw new Error("Invalid SSH path")
 
+  return options
+}
+
+export function sshBackend(host: Host): VmBackend {
+  const options = sshOptions(host)
   const backend = vmBackend(
     "ssh",
     async () => ({ ok: true }),

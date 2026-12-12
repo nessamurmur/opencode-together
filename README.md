@@ -22,7 +22,9 @@ You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the fold
 
 Run `/host` from your local project in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [Desktop guest](#join-from-desktop) you trust with full server access.
 
-Your current session stays open. Run the same command again to join the temporary session in another terminal or copy your own pairing link for Desktop's **Add server** dialog. Choose **Stop sharing** to disconnect everyone and discard the temporary session.
+To invite someone outside your network, install the Tailscale CLI, sign in to your own account, and [enable Funnel](https://tailscale.com/kb/1223/funnel#enable-funnel). The free plan works. Funnel is off by default. It makes the room server public on the internet. Choose **Share beyond my network** and confirm. The link contains the public HTTPS address, session ID, and a single-use code that expires in five minutes. It contains no guest credential. If the code expires, stop sharing and host a new room. This discards the temporary session.
+
+Your current session stays open. Run the same command again to join the temporary session in another terminal or copy your own pairing link for Desktop's **Add server** dialog. Choose **Turn off Funnel** to keep the session on this machine only. **Stop sharing** also closes Funnel, disconnects everyone, and discards the temporary session.
 
 ### On a teammate's machine
 
@@ -80,6 +82,10 @@ Chat stays on the host's machine and never reaches the coding agent. Only `/summ
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
 
+By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a `workDir` that only the SSH account can write to. The `bots` subdirectory must be private to that account. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
+
+In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
@@ -88,7 +94,7 @@ In the terminal, select **Summary** and press Enter to ask the summary model for
 
 ### Send a chat summary to the agent
 
-In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in the **Summary** tab. Edit it there. Shift+Enter starts a new line. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc cancels the draft. An empty draft sends nothing.
+In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
 The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
 

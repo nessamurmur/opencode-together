@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
-import type { Member, RoomKey, Summary, SummaryEvent } from "./rpc.ts"
+import type { DraftRequest, Member, RoomKey, Summary, SummaryEvent } from "./rpc.ts"
 import { SharedText, type TextChange, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
 type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent }
 type Draft = { stored: Stored; doc: SharedText }
-type Request = Credentials & { draftID: string } & TextChange
+type Request = Credentials & DraftRequest & TextChange
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
@@ -116,6 +116,8 @@ export function summaryDrafts(
       }
       if (!draft || draft.stored.draftID !== draftID || draft.stored.sent) return "draft_sent" as const
       const { stored, doc } = draft
+      if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
+        return view(room, draft)
       if (method === "update") {
         const log = doc.append(stored.log, seat, request)
         if (!log) return "invalid_update" as const

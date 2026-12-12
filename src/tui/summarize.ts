@@ -41,7 +41,7 @@ export async function summarize(options: SummaryOptions): Promise<Outcome> {
   const { client, sessionID, from, edit } = options
   let draft: string
   try {
-    draft = await write(options)
+    draft = await writeSummary(options)
   } catch (error) {
     return { kind: "failed", reason: rpcMessage(error) }
   }
@@ -54,7 +54,13 @@ export async function summarize(options: SummaryOptions): Promise<Outcome> {
 
 // The summarizer gets its own session with every tool denied, so the chat lands in that session's context
 // and nowhere else. It is deleted as soon as the text is read, whatever happens.
-async function write({ client, location, lines, option, sessionModel }: SummaryOptions): Promise<string> {
+export async function writeSummary({
+  client,
+  location,
+  lines,
+  option,
+  sessionModel,
+}: Omit<SummaryOptions, "sessionID" | "from" | "edit">): Promise<string> {
   const model = pickModel(option, await smallModel(client, location), sessionModel)
   const scratch = await client.session.create({
     location: { directory: location.directory },

@@ -6,13 +6,23 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - New and existing invite links open **Join a room**. Choose **Copy and open Desktop** and confirm the server address to open the shared session. The page also explains how to install Desktop and paste the invite.
 
+- If a Tailscale Funnel invite expires or a guest uses it, open `/host` or Desktop's **Host a room** and choose **New guest invite** to keep the same session.
+
+- In `/host` or Desktop's **Host a room**, choose **Share beyond my network** to invite a guest over Tailscale Funnel. Funnel stays off until you confirm.
+
+- In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
+
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
+
+- In Desktop's **Side tabs** layout, you can create, view, and delete the same bots you see in `/bots`.
 
 - Run `/host` or choose **Host a room** in Desktop to start a temporary session and get a single-use invite link without changing your server configuration.
 
 - Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
+
+- Set `OPENCODE_TOGETHER_BOT_HOST` on the server to save bot names and jobs on an SSH host with a pinned host key.
 
 - In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
 
