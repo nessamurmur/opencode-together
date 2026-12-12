@@ -3,8 +3,8 @@
 #
 #   tla/check.sh          every check below
 #   tla/check.sh spec     the real model with each config; must pass
-#   tla/check.sh mutant   a broken model; passes only if TLC reports
-#                         NoExpiredMemberShown violated
+#   tla/check.sh mutant   each broken model; passes only if TLC reports
+#                         the rule that mutant breaks violated
 #
 # Needs Java 11 or later on PATH. Downloads a pinned tla2tools.jar once and
 # checks its SHA-256 before every run.
@@ -12,7 +12,13 @@ set -euo pipefail
 
 TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-MUTANT_RULE=NoExpiredMemberShown
+# Each mutant config and the rule TLC must report violated with it.
+MUTANTS=(
+  "RoomMutant.cfg NoExpiredMemberShown"
+  "RoomMutantGiveBack.cfg StoppedClientHoldsNoSeat"
+  "RoomMutantRepeats.cfg ChatShownOnce"
+  "RoomMutantOrder.cfg ChatShownInSendOrder"
+)
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
 
@@ -48,7 +54,7 @@ tlc() {
 
 check_spec() {
   local cfg
-  for cfg in Room.cfg RoomChat.cfg RoomLiveness.cfg; do
+  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg; do
     echo "== Room.tla with $cfg"
     tlc Room.tla "$cfg" || {
       echo "FAIL: TLC found a room rule broken with $cfg. The trace above is the shortest path to it." >&2
@@ -59,17 +65,21 @@ check_spec() {
 }
 
 check_mutant() {
-  echo "== Mutant: RoomMutant.tla, expecting $MUTANT_RULE violated"
-  local out status=0
-  out=$(tlc RoomMutant.tla RoomMutant.cfg 2>&1) || status=$?
-  echo "$out"
-  # TLC exits 12 when an invariant is violated.
-  if [ "$status" -eq 12 ] && grep -q "Invariant $MUTANT_RULE is violated" <<<"$out"; then
-    echo "OK: TLC caught the mutant ($MUTANT_RULE violated)."
-  else
-    echo "FAIL: expected TLC to report $MUTANT_RULE violated (exit 12), got exit $status." >&2
-    exit 1
-  fi
+  local mutant cfg rule out status
+  for mutant in "${MUTANTS[@]}"; do
+    read -r cfg rule <<<"$mutant"
+    echo "== Mutant: RoomMutant.tla with $cfg, expecting $rule violated"
+    status=0
+    out=$(tlc RoomMutant.tla "$cfg" 2>&1) || status=$?
+    echo "$out"
+    # TLC exits 12 when an invariant is violated.
+    if [ "$status" -eq 12 ] && grep -q "Invariant $rule is violated" <<<"$out"; then
+      echo "OK: TLC caught the mutant ($rule violated)."
+    else
+      echo "FAIL: expected TLC to report $rule violated with $cfg (exit 12), got exit $status." >&2
+      exit 1
+    fi
+  done
 }
 
 case "${1:-all}" in
