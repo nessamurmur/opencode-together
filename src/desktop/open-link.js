@@ -22,10 +22,18 @@ function main(ctx) {
     },
   })
 
+  const pattern = /^opencode:\/\/together\/join\/([a-f0-9]{64})$/
+  const key = Symbol.for("opencode-together.invites")
+  const firstLoad = !app[key]
+  if (firstLoad) app[key] = new Map()
+  const seen = app[key]
   let busy = false
   async function open(url) {
-    const digest = /^opencode:\/\/together\/join\/([a-f0-9]{64})$/.exec(url)?.[1]
+    const digest = pattern.exec(url)?.[1]
     if (!digest || busy || pending) return
+    const now = Date.now()
+    for (const [id, expiry] of seen) if (expiry <= now) seen.delete(id)
+    if (seen.has(digest)) return
     busy = true
     try {
       const fragment = await clipboard.readText()
@@ -37,6 +45,7 @@ function main(ctx) {
       if (network === "public" || network === "unknown") return dialog.showErrorBox("Cannot join", REFUSED)
       const window = ctx.windows.focused() ?? ctx.windows.list()[0]
       if (!window) return
+      seen.set(digest, now + 300_000)
       const { response } = await dialog.showMessageBox(window, {
         type: "question",
         message: `Join ${origin}?`,
@@ -71,7 +80,11 @@ function main(ctx) {
   const link = (_, url) => open(url)
   app.on("second-instance", args)
   app.on("open-url", link)
-  process.argv.forEach(open)
+  if (firstLoad) {
+    const { launchLink } = require("./launch-handoff.js")
+    const url = launchLink(app, pattern)
+    if (url) void open(url)
+  }
   return () => {
     app.off("second-instance", args)
     app.off("open-url", link)

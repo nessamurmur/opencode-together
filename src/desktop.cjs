@@ -57,6 +57,56 @@ function el(tag, cls = "", ...children) {
 }
 var init_dom = () => {};
 
+// src/desktop/launch-handoff.js
+function stamp(time) {
+  return new Date(time).toISOString().slice(0, 19).replace(/[-:]/g, "");
+}
+function launchLink(app, pattern) {
+  const now = Date.now();
+  const created = now - Math.ceil(process.uptime() * 1000);
+  if (now - created > 60000)
+    return;
+  const argument = process.argv.find((arg) => pattern.test(arg));
+  if (argument)
+    return argument;
+  const fs = require("node:fs");
+  const { join } = require("node:path");
+  const { Buffer } = require("node:buffer");
+  try {
+    const logs = join(app.getPath("userData"), "logs");
+    const first = stamp(created);
+    const last = stamp(now);
+    const run = fs.readdirSync(logs).sort().findLast((name) => /^\d{8}T\d{6}$/.test(name) && name >= first && name <= last);
+    if (!run)
+      return;
+    const bytes = Buffer.alloc(64 * 1024);
+    const fd = fs.openSync(join(logs, run, "main.log"), "r");
+    let text;
+    try {
+      text = bytes.toString("utf8", 0, fs.readSync(fd, bytes));
+    } finally {
+      fs.closeSync(fd);
+    }
+    const records = text.split(/^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] /m).slice(1).map((line) => line.match(/^\[info\] +\(main\) +([\s\S]*)/)?.[1] ?? "");
+    const start = records.findLastIndex((line) => line.startsWith("app starting {"));
+    const entry = Number(records[start]?.match(/^ {2}marks: \{\s+entry: (\d+),/m)?.[1]);
+    if (!(created <= entry && entry <= now))
+      return;
+    for (const record of records.slice(start + 1)) {
+      const urls = /^deep link received (?:at launch|via second-instance) \{\s+urls: \[([\s\S]*)\]\s+\}\s*$/.exec(record)?.[1] ?? /^deep link received via open-url \{\s+url: ('[^']+')\s+\}\s*$/.exec(record)?.[1];
+      if (!urls)
+        continue;
+      for (const value of urls.split(",")) {
+        const url = /^\s*'([^']+)'\s*$/.exec(value)?.[1];
+        if (url && pattern.test(url))
+          return url;
+      }
+    }
+  } catch {
+    return;
+  }
+}
+
 // src/desktop/room.js
 async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   for (let attempt = 1;; attempt++) {
@@ -864,10 +914,22 @@ function main(ctx) {
       provider.changed(caller.window);
     }
   });
+  const pattern = /^opencode:\/\/together\/join\/([a-f0-9]{64})$/;
+  const key = Symbol.for("opencode-together.invites");
+  const firstLoad = !app[key];
+  if (firstLoad)
+    app[key] = new Map;
+  const seen = app[key];
   let busy = false;
   async function open(url) {
-    const digest = /^opencode:\/\/together\/join\/([a-f0-9]{64})$/.exec(url)?.[1];
+    const digest = pattern.exec(url)?.[1];
     if (!digest || busy || pending)
+      return;
+    const now = Date.now();
+    for (const [id, expiry] of seen)
+      if (expiry <= now)
+        seen.delete(id);
+    if (seen.has(digest))
       return;
     busy = true;
     try {
@@ -882,6 +944,7 @@ function main(ctx) {
       const window2 = ctx.windows.focused() ?? ctx.windows.list()[0];
       if (!window2)
         return;
+      seen.set(digest, now + 300000);
       const { response } = await dialog.showMessageBox(window2, {
         type: "question",
         message: `Join ${origin}?`,
@@ -919,7 +982,12 @@ function main(ctx) {
   const link = (_, url) => open(url);
   app.on("second-instance", args);
   app.on("open-url", link);
-  process.argv.forEach(open);
+  if (firstLoad) {
+    ;
+    const url = launchLink(app, pattern);
+    if (url)
+      open(url);
+  }
   return () => {
     app.off("second-instance", args);
     app.off("open-url", link);

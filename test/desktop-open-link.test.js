@@ -43,7 +43,7 @@ function desktop({
     module,
     URL,
     AbortSignal,
-    process: { argv, getCreationTime: () => start },
+    process: { argv, uptime: () => (Date.now() - start) / 1000 },
     require(name) {
       if (name === "electron") return { app, clipboard, dialog }
       if (name === "@opencode/plugin/gui") return { Ipc }
@@ -129,7 +129,7 @@ test("overlapping app events redeem once and a missing credential never reaches 
   expect(ipc.state(7)).toBeNull()
 })
 
-function earlyLaunch({ age = 2000, previous = false, route = "at launch" } = {}) {
+function earlyLaunch({ age = 2000, previous = false, duplicate = false, route = "at launch" } = {}) {
   const app = new EventEmitter()
   const root = mkdtempSync(join(tmpdir(), "together-launch-"))
   const start = Date.now() - age
@@ -142,8 +142,9 @@ function earlyLaunch({ age = 2000, previous = false, route = "at launch" } = {})
   const starting = (time) =>
     `${header}app starting {\n  version: '2.5.1',\n  marks: {\n    entry: ${time},\n    ready: ${time}\n  }\n}\n`
   app.once("open-url", (_, url) => {
-    const field = route === "via open-url" ? `url: '${url}'` : `urls: [\n    '${url}'\n  ]`
-    const record = `${header}deep link received ${route} {\n  ${field}\n}\n`
+    const urls = duplicate ? `'${url}',\n    '${url}'` : `'${url}'`
+    const field = route === "via open-url" ? `url: '${url}'` : `urls: [\n    ${urls}\n  ]`
+    const record = `${header}   deep link received ${route} {\n  ${field}\n}\n[2026-01-01 12:00:00.001] [warn]  (main) warning\n`
     writeFileSync(file, previous ? starting(start - 1) + record + starting(start) : starting(start) + record)
   })
   app.emit("open-url", {}, launch(fragment()))
@@ -192,6 +193,15 @@ test("expired, prior-process and unrelated records leave the clipboard alone", a
   }
 })
 
+test("the startup deadline also applies to argv, but live invitations still work", async () => {
+  const url = launch(fragment())
+  const { calls, app } = desktop({ start: Date.now() - 61000, argv: [url] })
+  expect(calls.reads).toBe(0)
+  app.emit("open-url", {}, url)
+  await Bun.sleep(0)
+  expect(calls.dialogs).toHaveLength(1)
+})
+
 test("a duplicate after cancellation cannot reopen the confirmation", async () => {
   using event = earlyLaunch({ route: "via open-url" })
   const { app, calls } = desktop({ ...event, response: 0 })
@@ -201,4 +211,12 @@ test("a duplicate after cancellation cannot reopen the confirmation", async () =
   await Bun.sleep(0)
   expect(calls.dialogs).toHaveLength(1)
   expect(calls.requests).toBeEmpty()
+})
+
+test("duplicate URLs in one launch batch show one dialog and redeem once", async () => {
+  using event = earlyLaunch({ duplicate: true })
+  const { calls } = desktop(event)
+  await Bun.sleep(0)
+  expect(calls.dialogs).toHaveLength(1)
+  expect(calls.requests).toHaveLength(1)
 })
