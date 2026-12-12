@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { invite, REFUSED } from "../src/tui/invite.ts"
+import { BAD_PUBLIC_URL, invite, REFUSED } from "../src/tui/invite.ts"
 
 // The line runs in a real POSIX shell with real jq. curl and opencode are stubs that record what they got.
 const dir = mkdtempSync(join(tmpdir(), "together-invite-test-"))
@@ -253,3 +253,112 @@ test("an IPv6 link-local address is refused alone and ranks after a public one w
 test("loopback plus a public plain-HTTP address is refused, since the loopback line works nowhere else", () => {
   expect(tried(["http://127.0.0.1:4096", "http://203.0.113.5:4096"]).kind).toBe("refused")
 })
+
+// OPENCODE_TOGETHER_PUBLIC_URL: the address of an https reverse proxy in front of the server.
+const viaProxy = (publicUrl: string, insecure?: boolean, urls = ["http://203.0.113.5:4096"]) =>
+  invite({ urls, publicUrl, code: "c0de", expiresInSeconds: 300, insecure })
+
+test("an https public URL on a public host makes the line from its origin, with no plain-HTTP warning", () => {
+  for (const publicUrl of ["https://opencode.example.com", "https://opencode.example.com/"]) {
+    const result = viaProxy(publicUrl)
+    if (result.kind !== "line") throw new Error(result.message)
+    const ran = run(result.line)
+    expect(ran.curl?.at(-1)).toBe("https://opencode.example.com/auth/connect/c0de")
+    expect(ran.opencode).toEqual(["--server", "https://opencode.example.com"])
+    expect(result.message).not.toContain(PLAIN_HTTP)
+    expect(result.message).not.toContain("203.0.113.5")
+  }
+})
+
+test("an https public URL keeps its port in the line", () => {
+  const result = viaProxy("https://opencode.example.com:8443")
+  if (result.kind !== "line") throw new Error(result.message)
+  expect(run(result.line).curl?.at(-1)).toBe("https://opencode.example.com:8443/auth/connect/c0de")
+})
+
+test("an http public URL on a public host is refused, and --insecure gives the line with the plain-HTTP warning", () => {
+  expect(viaProxy("http://203.0.113.9:8080", false, ["http://192.168.1.5:4096"])).toEqual({
+    kind: "refused",
+    message: REFUSED,
+  })
+  const forced = viaProxy("http://203.0.113.9:8080", true, ["http://192.168.1.5:4096"])
+  if (forced.kind !== "line") throw new Error(forced.message)
+  expect(run(forced.line).opencode).toEqual(["--server", "http://203.0.113.9:8080"])
+  expect(forced.message).toContain(PLAIN_HTTP)
+  expect(forced.message).not.toContain("192.168.1.5")
+})
+
+test("an http public URL on a private host gets the line with the plain-HTTP warning", () => {
+  const result = viaProxy("http://host.example.ts.net")
+  if (result.kind !== "line") throw new Error(result.message)
+  expect(run(result.line).opencode).toEqual(["--server", "http://host.example.ts.net"])
+  expect(result.message).toContain(PLAIN_HTTP)
+})
+
+test.each([undefined, "", "  "])("a public URL of %p leaves the invite as it was", (publicUrl) => {
+  for (const urls of [["http://192.168.1.5:4096"], ["http://203.0.113.5:4096"], []]) {
+    for (const insecure of [false, true]) {
+      expect(invite({ urls, publicUrl, code: "c0de", expiresInSeconds: 300, insecure })).toEqual(
+        invite({ urls, code: "c0de", expiresInSeconds: 300, insecure }),
+      )
+    }
+  }
+})
+
+test.each([
+  ["no scheme", "opencode.example.com"],
+  ["another scheme", "ftp://opencode.example.com"],
+  ["a websocket scheme", "wss://opencode.example.com"],
+  ["credentials", "https://user:secret@opencode.example.com"],
+  ["a path", "https://opencode.example.com/opencode"],
+  ["a query", "https://opencode.example.com/?room=1"],
+  ["a fragment", "https://opencode.example.com#top"],
+  ["two trailing slashes", "https://opencode.example.com//"],
+  ["no host", "https://"],
+  ["a bad port", "https://opencode.example.com:99999"],
+  ["a space", "https://opencode example.com"],
+  ["a backslash", "https://opencode.example.com\\evil"],
+  ["not a URL", "yes"],
+])("a public URL with %s is refused with a plain error, no line and no fallback", (_, publicUrl) => {
+  for (const insecure of [false, true]) {
+    expect(viaProxy(publicUrl, insecure, ["https://pair.example.com", "http://192.168.1.5:4096"])).toEqual({
+      kind: "refused",
+      message: BAD_PUBLIC_URL,
+    })
+  }
+})
+
+test("the bad public URL error names the setting and what it needs", () => {
+  expect(BAD_PUBLIC_URL).toContain("OPENCODE_TOGETHER_PUBLIC_URL")
+  expect(BAD_PUBLIC_URL).toContain("http:// or https://")
+  expect(BAD_PUBLIC_URL).toContain("no user name, password, path, query or #fragment")
+})
+
+const SERVER_URLS = [
+  "http://127.0.0.1:4096",
+  "http://[::1]:4096",
+  "http://192.168.1.5:4096",
+  "http://100.64.0.2:4096",
+  "http://host.example.ts.net:4096",
+  "http://203.0.113.5:4096",
+  "https://198.51.100.7:4096",
+  "http://[2001:db8::1]:4096",
+]
+const label = gs.text({ minSize: 1, maxSize: 12, alphabet: "abcdefghijklmnopqrstuvwxyz0123456789" })
+
+test("any https public URL is the one address in the line, whatever the server reports", () =>
+  hegel.test((tc) => {
+    const urls = tc.draw(gs.arrays(gs.sampledFrom(SERVER_URLS), { maxSize: 5 }), "server urls")
+    const port = tc.draw(gs.booleans(), "has port")
+      ? `:${tc.draw(gs.integers({ minValue: 1, maxValue: 65535 }), "port")}`
+      : ""
+    const publicUrl = `https://${tc.draw(label, "label")}.example.com${port}${tc.draw(gs.booleans(), "slash") ? "/" : ""}`
+    const result = viaProxy(publicUrl, tc.draw(gs.booleans(), "insecure"), urls)
+    if (result.kind !== "line") throw new Error(result.message)
+    const origin = new URL(publicUrl).origin
+    const ran = run(result.line)
+    expect(ran.curl?.at(-1)).toBe(`${origin}/auth/connect/c0de`)
+    expect(ran.opencode).toEqual(["--server", publicUrl.replace(/\/$/, "")])
+    expect(result.message).not.toContain(PLAIN_HTTP)
+    for (const url of urls) expect(result.message).not.toContain(new URL(url).host)
+  }))
