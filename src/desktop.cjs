@@ -801,8 +801,72 @@ async function openFunnel(port) {
 // src/host.ts
 var import_node_child_process2 = require("node:child_process");
 var import_node_fs = require("node:fs");
-var import_node_os = require("node:os");
+var import_node_os2 = require("node:os");
+var import_node_path2 = require("node:path");
 var import_node_readline2 = require("node:readline");
+
+// src/bots/store.ts
+var import_node_crypto = require("node:crypto");
+var import_promises = require("node:fs/promises");
+var import_node_os = require("node:os");
+var import_node_path = require("node:path");
+var validID = (id) => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+var validText = (value) => typeof value === "string" && value.trim() !== "" && !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(value);
+function parseBot(text) {
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!record || typeof record !== "object" || Object.keys(record).length !== 3)
+    return;
+  const { id, name, job } = record;
+  if (validID(id) && validText(name) && validText(job))
+    return { id, name, job };
+}
+var data = process.env.XDG_DATA_HOME || import_node_path.join(import_node_os.homedir(), ".local", "share");
+function localBotStore(dir = import_node_path.join(data, "opencode", "together", "bots")) {
+  const ensureDir = () => import_promises.mkdir(dir, { recursive: true, mode: 448 });
+  return {
+    async list() {
+      await ensureDir();
+      const bots = [];
+      for (const file of await import_promises.readdir(dir, { withFileTypes: true })) {
+        if (!file.isFile() || !file.name.endsWith(".json"))
+          continue;
+        const text = await import_promises.readFile(import_node_path.join(dir, file.name), "utf8").catch((error) => {
+          if (error.code !== "ENOENT")
+            throw error;
+        });
+        const bot = text && parseBot(text);
+        if (bot && file.name === `${bot.id}.json`)
+          bots.push(bot);
+      }
+      return bots;
+    },
+    async create({ name, job }) {
+      if (!validText(name) || !validText(job))
+        throw new Error("Enter a bot name and one job.");
+      const bot = { id: import_node_crypto.randomUUID(), name, job };
+      await ensureDir();
+      const path = import_node_path.join(dir, `${bot.id}.json`);
+      const temp = `${path}.tmp`;
+      try {
+        await import_promises.writeFile(temp, JSON.stringify(bot), { flag: "wx", mode: 384 });
+        await import_promises.rename(temp, path);
+      } finally {
+        await import_promises.rm(temp, { force: true });
+      }
+      return bot;
+    },
+    async delete(id) {
+      if (!validID(id))
+        throw new Error("Invalid bot ID.");
+      await import_promises.rm(import_node_path.join(dir, `${id}.json`), { force: true });
+    }
+  };
+}
 
 // src/invite-link.ts
 var PAGE = "https://nessamurmur.github.io/opencode-together/#";
@@ -836,7 +900,7 @@ function inviteLink({ origin, code, sessionID }) {
 // src/host.ts
 var warning = "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands.";
 var inviteWarning = "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands.";
-function networks(interfaces = import_node_os.networkInterfaces()) {
+function networks(interfaces = import_node_os2.networkInterfaces()) {
   const choices = [{ kind: "This machine only", address: "127.0.0.1" }];
   for (const [name, entries] of Object.entries(interfaces)) {
     const tailscale = /^tailscale/i.test(name) || entries?.some((ip) => ip.address.startsWith("fd7a:115c:a1e0:"));
@@ -861,7 +925,9 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
   if (!networks().some((item) => item.address === address))
     throw new Error("Network unavailable");
   const password = crypto.randomUUID();
-  const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
+  const config = process.env.XDG_CONFIG_HOME || import_node_path2.join(process.env.HOME || import_node_os2.homedir(), ".config");
+  const agents = import_node_path2.join(config, "opencode", "agents");
+  const dataHome = import_node_fs.mkdtempSync(`${import_node_os2.tmpdir()}/together-room-`);
   const child = import_node_child_process2.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
     env: {
@@ -873,12 +939,36 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
     },
     stdio: ["pipe", "pipe", "ignore"]
   });
-  const exited = new Promise((resolve) => child.once("close", () => resolve())).then(() => import_node_fs.rmSync(dataHome, { recursive: true, force: true }));
+  const exited = new Promise((resolve) => child.once("close", () => resolve()));
+  let cleaned;
+  const cleanup = () => {
+    if (cleaned)
+      return cleaned;
+    cleaned = exited.then(async () => {
+      const bots = import_node_path2.join(dataHome, "opencode", "together", "bots");
+      const ids = new Set((await localBotStore(bots).list()).map((bot) => bot.id));
+      const botID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      for (const entry of import_node_fs.readdirSync(bots, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !botID.test(entry.name))
+          continue;
+        if (import_node_fs.lstatSync(import_node_path2.join(bots, entry.name, "memory"), { throwIfNoEntry: false })?.isDirectory())
+          ids.add(entry.name);
+      }
+      for (const id of ids)
+        import_node_fs.rmSync(import_node_path2.join(agents, `together-${id}.md`), { force: true });
+      import_node_fs.rmSync(dataHome, { recursive: true, force: true });
+    });
+    cleaned.catch(() => {
+      cleaned = undefined;
+    });
+    return cleaned;
+  };
+  cleanup();
   let funnel;
   const stop = async () => {
     await funnel?.stop();
     child.stdin.end();
-    return exited;
+    return cleanup();
   };
   const timeout = setTimeout(() => child.kill(), 30000);
   try {
