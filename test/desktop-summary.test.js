@@ -238,6 +238,68 @@ test("a pending Desktop insertion stays beside unchanged words between two remot
   })
 })
 
+test.each([" Next", " "])("a pending Desktop insertion avoids resend while saving %j", async (first) => {
+  await together(async ({ input, type, editor, rpc, ada }) => {
+    editor.change("send it now.")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      if (first === " ") type("send it now. Next")
+      type("send all of it now. Next")
+      const { draftID, version } = request
+      const next = await update({
+        ...ada,
+        draftID,
+        version,
+        diff: { start: 8, remove: 3, insert: "and resend later" },
+      })
+      await update({ ...ada, draftID, version: next.version, diff: { start: 0, remove: 5, insert: "review " } })
+      return update(request)
+    }
+    type(`send it now.${first}`)
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("review all of it and resend later. Next")
+    expect(input.value).toBe("review all of it and resend later. Next")
+  })
+})
+
+test("a pending replacement ends after a long identifier", async () => {
+  await together(async ({ type, editor, rpc, ada }) => {
+    const name = "internationalizationConfigurationSettings"
+    const before = `Use dog ${name} now.`
+    editor.change(before)
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      type("Use cat now. Next")
+      const { draftID, version } = request
+      await update({
+        ...ada,
+        draftID,
+        version,
+        diff: { start: 0, remove: before.length, insert: `Check dog ${name} tomorrow.` },
+      })
+      return update(request)
+    }
+    type(`${before} Next`)
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Check cat tomorrow. Next")
+  })
+})
+
+test("the Desktop caret stays before it when send becomes part of resend", async () => {
+  await together(async ({ input, editor }) => {
+    editor.change("send it now.")
+    await Bun.sleep(0)
+    input.setSelectionRange(5, 5)
+    editor.change("review it and resend later.")
+    await Bun.sleep(0)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([7, 7])
+  })
+})
+
 test("remote edits on both sides of the Desktop caret keep it collapsed", async () => {
   await together(async ({ input, editor }) => {
     editor.change("cat dog owl")

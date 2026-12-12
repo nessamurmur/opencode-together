@@ -10,6 +10,15 @@ type Version = { version: string; state: Uint8Array; text: string }
 declare module "../vendor/yjs/yjs.cjs" {
   function encodeStateVector(doc: Y.Doc): Uint8Array
   function encodeStateAsUpdate(doc: Y.Doc, vector: Uint8Array): Uint8Array
+  interface RelativePosition {
+    readonly assoc: number
+  }
+  function createRelativePositionFromTypeIndex(
+    text: ReturnType<Y.Doc["getText"]>,
+    index: number,
+    assoc?: number,
+  ): RelativePosition
+  function createAbsolutePositionFromRelativePosition(position: RelativePosition, doc: Y.Doc): { index: number } | null
 }
 
 function snapshot(doc: Y.Doc, version: string): Version {
@@ -89,16 +98,28 @@ export class SharedText {
   }
 
   private edit(base: Version, { start, remove, insert }: TextDiff) {
-    // Replay a stale edit on the version its author saw. Yjs then merges by character ID, not by offset.
-    const target = base === this.current ? this.doc : new Y.Doc()
-    if (target !== this.doc) Y.applyUpdate(target, base.state)
-    const text = target.getText("text")
-    if (remove) text.delete(start, remove)
-    if (insert) text.insert(start, insert)
-    if (target !== this.doc) {
-      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(target))
-      target.destroy()
+    const text = this.doc.getText("text")
+    let at = start
+    if (base === this.current) {
+      if (remove) text.delete(start, remove)
+    } else {
+      const previous = new Y.Doc()
+      Y.applyUpdate(previous, base.state)
+      const seen = previous.getText("text")
+      // A replacement follows inserts inside its range but precedes an append at its end.
+      const anchor = insert && Y.createRelativePositionFromTypeIndex(seen, start + remove, remove ? -1 : 0)
+      if (remove) {
+        seen.delete(start, remove)
+        Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(previous))
+      }
+      if (anchor) {
+        const position = Y.createAbsolutePositionFromRelativePosition(anchor, this.doc)
+        if (!position) throw new Error("Missing draft position")
+        at = position.index
+      }
+      previous.destroy()
     }
+    if (insert) text.insert(at, insert)
   }
 
   private desktop(update: string, id: string) {

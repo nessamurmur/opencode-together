@@ -1849,33 +1849,60 @@ function diff(before, after) {
   const middle = (chars) => chars.slice(left, chars.length - right).join("");
   return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
 }
+var words = new Intl.Segmenter("en", { granularity: "word" });
+function boundaries(text) {
+  return [...Array.from(words.segment(text), ({ index }) => index), text.length];
+}
+function uniqueAnchor(insert, edges, start, anchor) {
+  let match = -1;
+  for (let at = insert.indexOf(anchor);at >= 0; at = insert.indexOf(anchor, at + 1)) {
+    if (!edges.has(start + at) || !edges.has(start + at + anchor.length))
+      continue;
+    if (match >= 0)
+      return -1;
+    match = at;
+  }
+  return match;
+}
 function move(before, { start, remove, insert }, offset) {
   if (offset <= start)
     return offset;
   if (offset >= start + remove)
     return offset + insert.length - remove;
-  for (let size = Math.min(32, remove);size; size--) {
-    for (const from of [offset - size, offset]) {
-      if (from < start || from + size > start + remove)
+  const source = boundaries(before);
+  const target = new Set(boundaries(before.slice(0, start) + insert + before.slice(start + remove)));
+  const right = source.findIndex((edge) => edge >= offset);
+  const left = source[right] === offset ? right : right - 1;
+  for (let size = 32;size >= 0; size--) {
+    for (const [from, to] of [
+      [source[left - size], source[right]],
+      [source[left], source[right + size]]
+    ]) {
+      if (from === undefined || to === undefined || from < start || to > start + remove)
         continue;
-      const anchor = before.slice(from, from + size);
-      const at = insert.indexOf(anchor);
-      if (at >= 0 && at === insert.lastIndexOf(anchor))
+      const anchor = before.slice(from, to);
+      if (!anchor.trim())
+        continue;
+      const at = uniqueAnchor(insert, target, start, anchor);
+      if (at >= 0)
         return start + at + offset - from;
     }
   }
   return start + insert.length;
 }
-function merge(input, before, after) {
+function merge(input, before, after, edits) {
   if (before === after)
     return;
   const local = input.value;
-  if (before !== local) {
-    const { start, remove, insert } = diff(before, local);
+  for (const value of edits.length ? edits : [local]) {
+    if (before === value)
+      continue;
+    const { start, remove, insert } = diff(before, value);
     const remote = diff(before, after);
     const at = move(before, remote, start);
     const end = remove ? Math.max(at, move(before, remote, start + remove)) : at;
     after = after.slice(0, at) + insert + after.slice(end);
+    before = value;
   }
   const change = diff(local, after);
   const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset));
@@ -1924,7 +1951,7 @@ function summaryRoom(session, option) {
   const hint = el("div", "hint");
   const help = el("p", "", "Type together or let a separate model summarize the room chat.");
   const write = el("button", "more", "Summarize chat · Enter");
-  let seat, draft, receipt, sending, opening, refresh;
+  let seat, draft, receipt, sending, opening, refresh, typing;
   let pending = Promise.resolve();
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
   function draw() {
@@ -1942,6 +1969,7 @@ function summaryRoom(session, option) {
     while (seat) {
       const { draftID, version, text } = draft ?? {};
       const target = opening && draft && !draft.sentBy ? text : input.value;
+      const edits = [];
       let next;
       try {
         if (opening) {
@@ -1951,9 +1979,10 @@ function summaryRoom(session, option) {
           break;
         else if (receipt)
           next = receipt;
-        else if (target !== text)
+        else if (target !== text) {
+          typing = edits;
           next = await call("update", { draftID, version, diff: diff(text, target) });
-        else if (refresh) {
+        } else if (refresh) {
           refresh = false;
           next = (await call("snapshot")).summary;
           if (receipt || input.value !== target)
@@ -1969,6 +1998,8 @@ function summaryRoom(session, option) {
         if (error.type !== "draft_sent")
           throw error;
         next = receipt ?? (await call("snapshot")).summary;
+      } finally {
+        typing = undefined;
       }
       if (sending && (next.text !== target || next.sentBy || next.draftID !== draftID)) {
         sending = false;
@@ -1982,7 +2013,7 @@ function summaryRoom(session, option) {
         note.textContent = "Your edit moved to a new draft.";
         refresh = true;
       } else
-        merge(input, target, next.text);
+        merge(input, target, next.text, edits);
       draft = next;
       if (draft.sentBy || draftID !== next.draftID)
         receipt = undefined;
@@ -2025,6 +2056,7 @@ function summaryRoom(session, option) {
     }
   };
   input.oninput = () => {
+    typing?.push(input.value);
     note.textContent = "";
     flush();
   };
