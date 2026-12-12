@@ -32,6 +32,7 @@ export type SeatOptions = {
 }
 
 export type Seat = {
+  closeSummary?: () => Promise<void>
   readonly apply: (next: Step) => void
   readonly resync: () => Promise<void>
   readonly say: (text: string) => Promise<void>
@@ -144,14 +145,14 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
   }
 
   const stop = async () => {
+    if (seat.closeSummary) await seat.closeSummary()
     stopped = true
     generation++
     emit({ type: "idle" })
     await release()
   }
 
-  void rejoin()
-  return {
+  const seat: Seat = {
     apply: emit,
     resync,
     say: async (text) => {
@@ -164,6 +165,8 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
     rename,
     stop,
   }
+  void rejoin()
+  return seat
 }
 
 export const rpcMessage = (error: unknown): string =>

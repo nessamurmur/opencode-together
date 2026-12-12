@@ -91,6 +91,9 @@ function room() {
     errors,
     field: () => field,
     read: () => latest.text,
+    saved(text: string) {
+      latest = { ...latest, text }
+    },
     remote(text: string) {
       latest = { ...latest, text }
       summary.receive({ room: CODING, summary: latest })
@@ -132,5 +135,19 @@ test("/summary shares the generated draft and keeps the cursor inside a word acr
   expect(screen.captureCharFrame()).toContain("Sent by Ada")
   expect(r.field()).toBeUndefined()
   expect(r.fake.toCoding()).toEqual([])
+  expect(r.errors).toEqual([])
+})
+
+test("a model reply cannot overwrite a shared draft saved while it was writing", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  const writing = r.summary.sendSummary()
+  r.saved("Bo's summary.")
+  await writing
+  await Bun.sleep(0)
+  expect(r.fake.created).toHaveLength(1)
+  expect(r.read()).toBe("Bo's summary.")
+  expect(r.summary.draft()?.text).toBe("Bo's summary.")
   expect(r.errors).toEqual([])
 })

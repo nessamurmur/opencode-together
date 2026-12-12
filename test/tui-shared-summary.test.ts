@@ -30,10 +30,14 @@ async function terminal(room: string, name: string, rpc: SeatRpc, errors: unknow
     },
     (error) => errors.push(error),
   )
+  seat.closeSummary = draft.stop
   return { seat, draft, read: () => state }
 }
 
-async function twoTerminals(run: (ada: Terminal, bo: Terminal, prompts: string[]) => Promise<void>) {
+async function twoTerminals(
+  run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>) => Promise<void>,
+) {
+  const sending = Promise.withResolvers<void>()
   const room = freshRoom()
   const prompts: string[] = []
   const errors: unknown[] = []
@@ -41,7 +45,12 @@ async function twoTerminals(run: (ada: Terminal, bo: Terminal, prompts: string[]
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
   const stop = await createPlugin().setup({
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
-    session: { prompt: async ({ text }: { text: string }) => prompts.push(text) },
+    session: {
+      prompt: async ({ text }: { text: string }) => {
+        prompts.push(text)
+        sending.resolve()
+      },
+    },
     rpc: {
       register: async (_: unknown, methods: typeof handlers) => {
         handlers = methods
@@ -74,7 +83,7 @@ async function twoTerminals(run: (ada: Terminal, bo: Terminal, prompts: string[]
   try {
     for (const name of ["Ada", "Bo"]) terminals.push(await terminal(room, name, rpc, errors))
     await Bun.sleep(0)
-    await run(terminals[0], terminals[1], prompts)
+    await run(terminals[0], terminals[1], prompts, sending.promise)
     expect(errors).toEqual([])
   } finally {
     for (const t of terminals) {
@@ -120,10 +129,11 @@ test("a remote edit before the cursor keeps it on the local word even after an e
 })
 
 test("a late update gets a new draft and a visible note without another prompt", async () => {
-  await twoTerminals(async (ada, bo, prompts) => {
+  await twoTerminals(async (ada, bo, prompts, sending) => {
     ada.draft.change("Plan")
     await Bun.sleep(0)
     ada.draft.send()
+    await sending
     bo.draft.change("Plan🦊")
     bo.draft.change("Plan🦊!")
     await Bun.sleep(0)
@@ -147,4 +157,73 @@ test("Send waits for pending edits but excludes typing that follows Enter", asyn
     expect(ada.read().note).toContain("Your edit moved to a new draft")
     expect(ada.read().text).toBe("C")
   })
+})
+
+test("leaving the session drains queued typing before the old seat leaves", async () => {
+  await twoTerminals(async (ada, bo) => {
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    const latest = await bo.seat.snapshot()
+    expect(latest.summary?.text).toBe("AB")
+    expect(latest.members.map((m) => m.name)).toEqual(["Bo"])
+  })
+})
+
+test("a queued insertion stays between two remote changes in one reply", async () => {
+  const initial = { draftID: "one", text: "Plan.", version: "v1", editors: [], update: "" }
+  const changes: unknown[] = []
+  const unexpected = (): never => {
+    throw new Error("Unexpected call")
+  }
+  const editor = createDraft(
+    {
+      open: unexpected,
+      snapshot: unexpected,
+      send: unexpected,
+      update: async (_, change) => {
+        changes.push(change)
+        return { ...initial, text: changes.length === 1 ? "New Plan A!" : "New Plan AB!", version: "v2" }
+      },
+    },
+    initial,
+    () => {},
+    unexpected,
+  )
+  editor.change("Plan A.")
+  editor.change("Plan AB.")
+  await editor.stop()
+  expect(changes[1]).toEqual({ version: "v2", diff: { start: 10, remove: 0, insert: "B" } })
+  expect(moveCursor("Plan A.", "New Plan A!", 6)).toBe(10)
+})
+
+test("Enter checks for a newer draft before sending even when the event has not arrived", async () => {
+  const initial = { draftID: "one", text: "Monday", version: "v1", editors: [], update: "" }
+  const latest = { ...initial, text: "Friday", version: "v2" }
+  let state: DraftState | undefined
+  const prompts: string[] = []
+  const unexpected = (): never => {
+    throw new Error("Unexpected call")
+  }
+  const editor = createDraft(
+    {
+      open: unexpected,
+      update: unexpected,
+      send: async () => {
+        prompts.push(latest.text)
+        return latest
+      },
+      snapshot: async () => ({ room: "room", members: [], messages: [], summary: latest }),
+    },
+    initial,
+    (next) => {
+      state = next
+    },
+    unexpected,
+  )
+  editor.send()
+  await editor.stop()
+  expect(state?.text).toBe("Friday")
+  expect(state?.note).toContain("Review")
+  expect(prompts).toEqual([])
 })

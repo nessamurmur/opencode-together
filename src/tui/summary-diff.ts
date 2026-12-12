@@ -6,13 +6,29 @@ export type DraftState = { summary: Summary; text: string; note?: string }
 export function moveCursor(before: string, after: string, offset: number) {
   const { start, remove, insert } = diff(before, after)
   if (offset <= start) return offset
+  if (offset < start + remove) {
+    // A snapshot can change both sides of the caret. Locate the unchanged text between those edits.
+    for (let size = Math.min(32, remove); size > 0; size--) {
+      for (const from of [offset - size, offset]) {
+        if (from < start || from + size > start + remove) continue
+        const anchor = before.slice(from, from + size)
+        const at = insert.indexOf(anchor)
+        if (at >= 0 && at === insert.lastIndexOf(anchor)) return start + at + offset - from
+      }
+    }
+  }
   return start + insert.length + Math.max(0, offset - start - remove)
 }
 
 function merge(before: string, remote: string, local: string) {
   if (local === before) return remote
   if (remote === before) return local
-  const [a, b] = [diff(before, local), diff(before, remote)].sort((a, b) => a.start - b.start)
+  const edit = diff(before, local)
+  if (!edit.remove) {
+    const at = moveCursor(before, remote, edit.start)
+    return remote.slice(0, at) + edit.insert + remote.slice(at)
+  }
+  const [a, b] = [edit, diff(before, remote)].sort((a, b) => a.start - b.start)
   const end = a.start + a.remove
   return (
     before.slice(0, a.start) +
@@ -40,6 +56,7 @@ export function createDraft(
   let sent: Summary | undefined
   let refresh = false
   let busy = false
+  let saving: Promise<void> | undefined
   let stopped = false
   const show = () => {
     if (!stopped) render({ summary, text, note })
@@ -69,8 +86,16 @@ export function createDraft(
     refresh = true
   }
 
-  async function flush() {
-    if (busy || stopped || summary.sentBy) return
+  function flush() {
+    if (!busy && !stopped && !summary.sentBy) saving = save()
+  }
+
+  function review() {
+    submitted = undefined
+    note = "The draft changed. Review it before sending."
+  }
+
+  async function save() {
     busy = true
     try {
       while (!stopped && !summary.sentBy) {
@@ -81,19 +106,24 @@ export function createDraft(
             await afterSend()
           } else if (target !== summary.text) {
             const result = await seat.update(draftID, { version, diff: diff(summary.text, target) })
-            if (submitted !== undefined) submitted = merge(target, result.text, submitted)
+            if (submitted !== undefined && target !== result.text) review()
             text = merge(target, result.text, text)
             summary = result
-          } else if (submitted !== undefined) {
-            sent = await seat.send(draftID)
-            continue
           } else if (refresh) {
             // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
-            if (!latest || submitted !== undefined || text !== summary.text || sent) continue
+            if (!latest || sent || (submitted ?? text) !== summary.text) continue
+            if (latest.sentBy) {
+              sent = latest
+              continue
+            }
+            if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
+            text = merge(summary.text, latest.text, text)
             summary = latest
-            text = latest.text
+          } else if (submitted !== undefined) {
+            sent = await seat.send(draftID)
+            continue
           } else break
         } catch (cause) {
           if (!draftSent(cause)) throw cause
@@ -111,19 +141,19 @@ export function createDraft(
 
   const resync = () => {
     refresh = true
-    void flush()
+    flush()
   }
   return {
     change(next: string) {
       if (stopped || summary.sentBy || text === next) return
       text = next
       show()
-      void flush()
+      flush()
     },
     send() {
       if (submitted !== undefined || stopped || summary.sentBy || sent) return
       submitted = text
-      void flush()
+      resync()
     },
     receive(next: Summary) {
       if (next.draftID !== summary.draftID) return
@@ -131,7 +161,8 @@ export function createDraft(
       resync()
     },
     resync,
-    stop() {
+    async stop() {
+      await saving
       stopped = true
     },
   }

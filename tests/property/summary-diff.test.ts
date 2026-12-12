@@ -84,3 +84,14 @@ test("a remote prefix survives any amount of local typing while the first edit i
     expect(doc.view.text).toBe(prefix + local)
     draft.stop()
   }))
+
+test("separate remote edits keep the cursor inside the unchanged word", () =>
+  hegel.test((tc) => {
+    const prefix = tc.draw(unicode, "prefix")
+    const suffix = tc.draw(unicode, "suffix")
+    const word = "calendar"
+    const offset = tc.draw(gs.integers({ minValue: 1, maxValue: word.length - 1 }), "offset")
+    const before = `(${word})`
+    const after = `${prefix}[${word}]${suffix}`
+    expect(moveCursor(before, after, offset + 1)).toBe(prefix.length + offset + 1)
+  }))

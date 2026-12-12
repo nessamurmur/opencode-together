@@ -13,6 +13,7 @@ import type { View } from "./view.ts"
 
 export type Draft = {
   text: string
+  readonly draftID?: string
   readonly editors?: string
   readonly note?: string
   readonly sentBy?: string
@@ -44,9 +45,10 @@ export function createSummary({
   const open = async (owner: Seat, room: RoomKey) => {
     const initial = await owner.open()
     if (owner !== seat()) return
-    active?.stop()
+    void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
+    owner.closeSummary = editor.stop
     active = editor
     editor.resync()
     setDraft({
@@ -55,6 +57,9 @@ export function createSummary({
       },
       set text(text) {
         editor.change(text)
+      },
+      get draftID() {
+        return state().summary.draftID
       },
       get editors() {
         return state()
@@ -71,7 +76,6 @@ export function createSummary({
         if (value !== undefined) return editor.send()
         const route = ctx.ui.router.current()
         if (route.type === "session" && route.sessionID === room) return
-        editor.stop()
         active = undefined
         setDraft(undefined)
       },
@@ -103,6 +107,7 @@ export function createSummary({
     const target = draft()
     if (mode === "visit" || owner !== seat() || !target || target.text || writing()) return
     if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
+    const draftID = target.draftID
     setWriting(true)
     try {
       const where = await location(current.room)
@@ -117,7 +122,10 @@ export function createSummary({
           ctx.data.session.get(current.room)?.model ??
           (picked && { providerID: picked.providerID, id: picked.modelID }),
       })
-      if (target === draft() && !target.sentBy && !target.text) target.text = text
+      if (target !== draft() || target.sentBy || target.text) return
+      const latest = (await owner.snapshot()).summary
+      if (!latest || latest.draftID !== draftID || latest.sentBy || latest.text) return active?.resync()
+      if (target === draft() && target.draftID === draftID && !target.sentBy && !target.text) target.text = text
     } catch (error) {
       report(new Error(`Couldn't write a summary, so nothing was sent. ${rpcMessage(error)}`))
     } finally {
