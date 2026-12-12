@@ -80,18 +80,40 @@ test("failed first use leaves the bot free to retry", async () => {
 const probe = await localBackend().probe(opts)
 if (!probe.ok && process.env.REQUIRE_KVM === "1") throw new Error(probe.reason)
 if (probe.ok) {
-  test("Firecracker keeps separate homes across guest and server restarts", async () => {
-    async function boot(data: string, id: string, script: string, stdin = "") {
-      const proc = Bun.spawn([process.execPath, "test/vm/home.ts", id, script], {
-        env: { ...process.env, XDG_DATA_HOME: data },
-        stdin: Buffer.from(stdin),
-        stdout: "pipe",
-        stderr: "inherit",
-      })
-      const output = await new Response(proc.stdout).text()
-      expect(await proc.exited).toBe(0)
-      return output
+  function start(data: string, id: string, script: string, stdin = "") {
+    return Bun.spawn([process.execPath, "test/vm/home.ts", id, script], {
+      env: { ...process.env, XDG_DATA_HOME: data, TMPDIR: data },
+      stdin: Buffer.from(stdin),
+      stdout: "pipe",
+      stderr: "inherit",
+    })
+  }
+  async function boot(data: string, id: string, script: string, stdin = "") {
+    const proc = start(data, id, script, stdin)
+    const output = await new Response(proc.stdout).text()
+    expect(await proc.exited).toBe(0)
+    return output
+  }
+
+  test("a host crash during a quiet command releases the bot disk", async () => {
+    const data = await mkdtemp(join(tmpdir(), "crash-"))
+    try {
+      const host = start(data, "a", 'echo saved > "$HOME/note" && echo ready && /busybox sleep 30')
+      try {
+        const { value } = await host.stdout.getReader().read()
+        expect(new TextDecoder().decode(value)).toBe("ready\n")
+      } finally {
+        host.kill("SIGKILL")
+        await host.exited
+      }
+      expect(host.signalCode).toBe("SIGKILL")
+      expect(await boot(data, "a", '/busybox cat "$HOME/note"')).toBe("saved\n")
+    } finally {
+      await rm(data, { recursive: true, force: true })
     }
+  }, 80_000)
+
+  test("Firecracker keeps separate homes across guest and server restarts", async () => {
     await hegel.testAsync(
       async (tc) => {
         const note = `saved\n${tc.draw(gs.text({ codec: "utf-8", maxSize: 256 }), "note")}`
