@@ -69,6 +69,28 @@ test("deleteBot keeps bots with hidden schedules when automations are off", asyn
   expect(ctx.rows).toHaveLength(1)
 })
 
+test("deleteBot can retry a failed store write with automations off", async () => {
+  const ctx = { ...host(), tool: { transform: async () => {} } }
+  ctx.experimental.automation.list = async () => {
+    throw Object.assign(new Error("disabled"), { _tag: "Automation.DisabledError" })
+  }
+  const store = localBotStore(await directory())
+  const failing = {
+    ...store,
+    async delete() {
+      throw new Error("read-only store")
+    },
+  }
+  const rpc = await withRoutines(ctx as unknown as Plugin.Context, botHandlers(failing))
+  const bot = await rpc.createBot({ name: "Scout", job: "Check trains" })
+  await expect(rpc.deleteBot(bot)).rejects.toThrow("read-only store")
+  expect(await store.list()).toEqual([bot])
+
+  const restarted = await withRoutines(ctx as unknown as Plugin.Context, botHandlers(store))
+  await restarted.deleteBot(bot)
+  expect(await store.list()).toEqual([])
+})
+
 test("two sessions can save bots with the same name and delete only the selected bot", async () => {
   const dir = await directory()
   const first = localBotStore(dir)
