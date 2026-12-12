@@ -1,6 +1,7 @@
 // /summary without the UI: a throwaway session writes the summary, a person edits it, and only `forAgent`'s
 // message reaches the coding session. No Solid, so a fake client can drive the whole flow in a test.
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { LocationRef, OpenCodeClient } from "@opencode/client"
@@ -62,7 +63,7 @@ async function writerExited(id: string) {
 
 async function removeSummary(session: SummaryClient["session"], sessionID: string, marker: string) {
   await session.remove({ sessionID })
-  await rm(marker, { force: true })
+  rmSync(marker, { force: true })
 }
 
 async function cleanUpSummaries(session: SummaryClient["session"], directory: string) {
@@ -109,8 +110,8 @@ export async function writeSummary({
   await cleanUpSummaries(client.session, location.directory).catch(() => undefined)
   const id = `ses_${crypto.randomUUID()}`
   const marker = join(writerDirectory(), id)
-  await mkdir(writerDirectory(), { recursive: true, mode: 0o700 })
-  await writeFile(marker, String(process.pid), { flag: "wx", mode: 0o600 })
+  mkdirSync(writerDirectory(), { recursive: true, mode: 0o700 })
+  writeFileSync(marker, String(process.pid), { flag: "wx", mode: 0o600 })
   const scratch = await client.session
     .create({
       id,
@@ -120,8 +121,8 @@ export async function writeSummary({
       permissions: [{ action: "*", resource: "*", effect: "deny" }],
       ...(model ? { model } : {}),
     })
-    .catch(async (error) => {
-      await rm(marker, { force: true })
+    .catch((error) => {
+      rmSync(marker, { force: true })
       throw error
     })
   try {
