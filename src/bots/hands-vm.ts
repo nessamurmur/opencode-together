@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer"
 import { constants, open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { botSpec, type Vm, type VmBackend } from "../vm/index.ts"
@@ -10,6 +11,7 @@ export type HandCall =
 
 const opts = { timeoutMs: 30_000 }
 const maxBytes = 8 << 20
+const unsupportedPath = /[\\:]/
 
 // Bun.Archive writes every buffer as 0644. Keep each file with its own header, including any long-path record.
 async function tarEntry(name: string, content: Buffer, mode: number) {
@@ -29,6 +31,7 @@ async function snapshot(directory: string) {
   const files: Buffer[] = []
   let bytes = 1024
   let entries = 0
+  let skipped = false
   async function visit(dir: string, prefix: string) {
     // Anchor each lookup to the open directory even if the checkout changes during the copy.
     await using parent = await open(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW)
@@ -37,6 +40,10 @@ async function snapshot(directory: string) {
       const { name } = item
       if (name === ".git" || name === "node_modules" || name.startsWith(".env")) continue
       if (!item.isDirectory() && !item.isFile()) continue
+      if (unsupportedPath.test(name)) {
+        skipped = true
+        continue
+      }
       if (++entries > 1024) throw new Error("Project exceeds 1024 entries")
       const path = join(base, name)
       if (item.isDirectory()) {
@@ -54,12 +61,12 @@ async function snapshot(directory: string) {
     }
   }
   await visit(directory, "")
-  return Buffer.concat([...files, Buffer.alloc(1024)])
+  return { archive: Buffer.concat([...files, Buffer.alloc(1024)]), skipped }
 }
 
 function components(path: string) {
   const parts = path.split("/").filter((p) => p && p !== ".")
-  if (!path || path.startsWith("/") || /[\\:]/.test(path) || path.includes("\0") || parts.includes(".."))
+  if (!path || path.startsWith("/") || unsupportedPath.test(path) || path.includes("\0") || parts.includes(".."))
     throw new Error("Expected a relative project path")
   return parts
 }
@@ -77,16 +84,16 @@ if [ -f "$path" ]; then [ "$(stat -c %h "$path")" = 1 ] || exit 1; fi
 `
 
 async function run(backend: VmBackend, vm: Vm, call: HandCall, parts: string[]) {
-  async function shell(command: string, stdin?: string) {
+  async function shell(command: string, stdin?: string, limit = maxBytes) {
     let output = ""
     for await (const event of backend.exec(vm, ["sh", "-c", command, "sh", ...parts], { ...opts, stdin })) {
       if ("code" in event) {
-        if (output.length > maxBytes) throw new Error("Guest output exceeds the limit")
+        if (output.length > limit) throw new Error("Guest output exceeds the limit")
         if (call.name === "vm_bash") return `Exit code ${event.code}\n${output}`
         if (event.code !== 0) throw new Error(output || "Guest file operation failed")
         return output
       }
-      if (output.length <= maxBytes) output += "stdout" in event ? event.stdout : event.stderr
+      if (output.length <= limit) output += "stdout" in event ? event.stdout : event.stderr
     }
     throw new Error("Missing guest exit code")
   }
@@ -102,7 +109,13 @@ async function run(backend: VmBackend, vm: Vm, call: HandCall, parts: string[]) 
     content = call.content
   } else {
     const { oldText, newText } = call
-    const original = await shell(`${guard}[ -f "$path" ] && exec cat "$path"`)
+    // Carry the original bytes through the guest's text-only JSON stream.
+    const maxEncoded = 4 * Math.ceil(maxBytes / 3)
+    const encoded = await shell(`${guard}[ -f "$path" ] && exec base64 -w 0 "$path"`, undefined, maxEncoded)
+    const bytes = Buffer.from(encoded, "base64")
+    if (bytes.length > maxBytes) throw new Error("Guest output exceeds the limit")
+    if (!isUtf8(bytes)) throw new Error("Cannot patch a non-UTF-8 file")
+    const original = bytes.toString("utf8")
     const offset = original.indexOf(oldText)
     if (!oldText || offset < 0 || offset !== original.lastIndexOf(oldText))
       throw new Error("Expected exactly one match for oldText")
@@ -118,7 +131,7 @@ async function run(backend: VmBackend, vm: Vm, call: HandCall, parts: string[]) 
   return `Wrote ${call.path}`
 }
 
-type BotState = { tail: Promise<void>; checkout?: { vmId: string; directory: string } }
+type BotState = { tail: Promise<void>; checkout?: { vmId: string; directory: string; skipped: boolean } }
 
 export function botHands(backend: VmBackend) {
   const bots = new Map<string, BotState>()
@@ -129,14 +142,18 @@ export function botHands(backend: VmBackend) {
     const result = state.tail.then(async () => {
       const vm = await backend.create(botSpec(botId), opts)
       if (state.checkout?.vmId !== vm.id) {
-        await backend.put(vm, await snapshot(directory), opts)
+        const { archive, skipped } = await snapshot(directory)
+        await backend.put(vm, archive, opts)
         const install = "[ -x /bin/sh ] || { /busybox mkdir -p /bin && /busybox --install -s /bin; }"
         for await (const event of backend.exec(vm, ["sh", "-c", install], opts))
           if ("code" in event && event.code !== 0) throw new Error("Could not install guest commands")
-        state.checkout = { vmId: vm.id, directory }
+        state.checkout = { vmId: vm.id, directory, skipped }
       }
       if (directory !== state.checkout.directory) throw new Error("This bot is working in another project")
-      return run(backend, vm, call, parts)
+      const output = await run(backend, vm, call, parts)
+      if (!state.checkout.skipped) return output
+      state.checkout.skipped = false
+      return `Skipped files or directories with a colon or backslash in the name when copying the project.\n${output}`
     })
     state.tail = result.then(
       () => {},

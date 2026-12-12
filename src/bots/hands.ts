@@ -64,7 +64,7 @@ export async function registerHands(
     })
     tools.add({
       name: "vm_patch",
-      description: "Replace one unique occurrence of oldText with newText in a project-relative file in your VM.",
+      description: "Replace one unique occurrence of oldText with newText in a project-relative UTF-8 file in your VM.",
       input: Schema.Struct({ path, oldText: Schema.String, newText: Schema.String }),
       options: { permission: "vm_patch", codemode: { pinned: true } },
       execute: ({ path, oldText, newText }, context) => execute(context, { name: "vm_patch", path, oldText, newText }),
