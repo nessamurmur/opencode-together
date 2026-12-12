@@ -4,8 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- In Desktop, edits to a shared summary stay beside the unchanged word when a teammate rewrites the surrounding text. Text added at the end stays there.
-
+- When you connect with `--server`, `/host` now asks you to open a local session before you can share a directory.
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
@@ -15,6 +14,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
 
+- In Desktop, edits to a shared summary stay beside the unchanged word when a teammate rewrites the surrounding text. Text added at the end stays there.
 - In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Press Enter on an empty draft to summarize the chat. Both apps show who sent it.
 
 - If a Tailscale Funnel invite expires or a guest uses it, open `/host` or Desktop's **Host a room** and choose **New guest invite** to keep the same session.
