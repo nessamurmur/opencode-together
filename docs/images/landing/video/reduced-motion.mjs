@@ -13,8 +13,13 @@ try {
   await page.waitForFunction(() => {
     const video = document.querySelector(".walkthrough video")
     const track = video.textTracks[0]
-    return !video.paused && track.kind === "captions" && track.language === "en" &&
-      track.mode === "showing" && track.activeCues.length > 0
+    return (
+      !video.paused &&
+      track.kind === "captions" &&
+      track.language === "en" &&
+      track.mode === "showing" &&
+      track.activeCues.length > 0
+    )
   })
   console.log("PASS reduced-motion: paused poster, then English captions on Play")
 } finally {
