@@ -386,6 +386,7 @@ export function localBackend(): VmBackend {
         await rm(dir, { recursive: true, force: true })
       }
       async function boot() {
+        await (await import("./egress.ts")).listenForEgress(spec, vsock, exited)
         server.listen(`${vsock}_${home ? 53 : 52}`)
         await once(server, "listening")
         const guest = once(server, "connection")
