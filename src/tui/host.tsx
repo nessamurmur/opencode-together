@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { onCleanup } from "solid-js"
-import { networks, startHost, warning } from "../host.ts"
+import { FunnelError, funnelLabel, publicWarning } from "../funnel.ts"
+import { hostChoices, startHost, warning } from "../host.ts"
 import { parseInvite } from "../invite-link.ts"
 import { classify } from "./address.ts"
 import { invite } from "./invite.ts"
@@ -29,10 +30,14 @@ export function registerHost(ctx: Plugin.Context) {
           title: "Your temporary room",
           options: [
             { title: "Join in another terminal", value: "join" },
+            ...(room.funnel ? [{ title: "Turn off Funnel", description: "Keep the room local", value: "off" }] : []),
             { title: "Stop sharing", description: "Disconnect and discard session", value: "stop" },
           ],
         })
-        if (action === "stop") {
+        if (action === "off") {
+          await room.funnel?.stop()
+          toast.show({ message: "Funnel is off. The room is local.", variant: "success" })
+        } else if (action === "stop") {
           await room.stop()
           room = undefined
           toast.show({ message: "Stopped sharing the room.", variant: "success" })
@@ -51,18 +56,26 @@ export function registerHost(ctx: Plugin.Context) {
         return toast.show({ message: "Open a local session to host a room.", variant: "error" })
       const network = await dialog.select({
         title: "Host a room",
-        options: networks().map((value) => ({ title: value.kind, description: value.address, value })),
+        options: hostChoices().map((value) => ({
+          title: value.kind,
+          description: value.kind === funnelLabel ? "Public via Tailscale" : value.address,
+          value,
+        })),
       })
       if (!network || closed) return
       if (network.kind === "LAN" && !(await dialog.confirm({ title: "Trust this LAN?", message: warning }))) return
-      room = await startHost(network.address, process.cwd())
+      const share = network.kind === funnelLabel
+      if (share && !(await dialog.confirm({ title: "Make this server public?", message: publicWarning }))) return
+      room = await startHost(network.address, process.cwd(), undefined, share)
       if (closed) return room.stop()
       const copied = ctx.renderer.copyToClipboardOSC52(room.line) ? "Copied if your terminal allows it. " : ""
       const access =
         "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands."
       await show("Room hosted", `${access}\n\n${room.line}\n\n${copied}Run /host again to join or stop sharing.`)
-    } catch {
-      toast.show({ message: "Could not start the room server or create an invite.", variant: "error" })
+    } catch (error) {
+      const message =
+        error instanceof FunnelError ? error.message : "Could not start the room server or create an invite."
+      toast.show({ message, variant: "error" })
     } finally {
       busy = false
     }

@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In `/host` or Desktop's **Host a room**, choose **Share beyond my network** to invite a guest over Tailscale Funnel. Funnel stays off until you confirm.
+
 - Run `/host` or choose **Host a room** in Desktop to start a temporary session and get a single-use invite link without changing your server configuration.
 
 - Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.

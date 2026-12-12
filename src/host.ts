@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { networkInterfaces, tmpdir } from "node:os"
 import { createInterface } from "node:readline"
+import { FunnelError, funnelLabel, openFunnel } from "./funnel.ts"
 import { inviteLink } from "./invite-link.ts"
 
 export const warning =
@@ -24,7 +25,17 @@ export function networks(interfaces: Record<string, Interface[] | undefined> = n
   return choices
 }
 
-export async function startHost(address: string, directory: string, [cli, ...args]: readonly string[] = ["opencode"]) {
+export function hostChoices() {
+  return [...networks(), { kind: funnelLabel, address: "127.0.0.1" }]
+}
+
+export async function startHost(
+  address: string,
+  directory: string,
+  [cli, ...args]: readonly string[] = ["opencode"],
+  sharePublicly = false,
+) {
+  if (sharePublicly && address !== "127.0.0.1") throw new Error("Funnel requires a local room")
   if (!networks().some((item) => item.address === address)) throw new Error("Network unavailable")
   const password = crypto.randomUUID()
   const dataHome = mkdtempSync(`${tmpdir()}/together-room-`)
@@ -37,7 +48,9 @@ export async function startHost(address: string, directory: string, [cli, ...arg
   const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(() =>
     rmSync(dataHome, { recursive: true, force: true }),
   )
-  const stop = () => {
+  let funnel: Awaited<ReturnType<typeof openFunnel>> | undefined
+  const stop = async () => {
+    await funnel?.stop()
     child.stdin.end()
     return exited
   }
@@ -62,13 +75,29 @@ export async function startHost(address: string, directory: string, [cli, ...arg
       return response.json()
     }
     const { data } = (await post("session")) as { data: { id: string } }
-    const pair = async () => {
+    if (sharePublicly) {
+      funnel = await openFunnel(new URL(url).port)
+      funnel.closed.then(() => {
+        funnel = undefined
+      })
+      exited.then(() => funnel?.stop())
+    }
+    const pair = async (origin: string) => {
       const { code } = (await post("pair")) as { code: string }
-      const line = inviteLink({ origin: url, code, sessionID: data.id })
+      const line = inviteLink({ origin, code, sessionID: data.id })
       if (!line) throw new Error("Invalid invite")
       return line
     }
-    return { line: await pair(), pair, stop }
+    const line = await pair(funnel?.origin ?? url)
+    if (sharePublicly && !funnel) throw new FunnelError("Funnel closed before the room was ready. Try again.")
+    return {
+      line,
+      pair: () => pair(url),
+      get funnel() {
+        return funnel
+      },
+      stop,
+    }
   } catch (error) {
     await stop()
     throw error

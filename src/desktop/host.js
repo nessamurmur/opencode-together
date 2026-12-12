@@ -1,4 +1,5 @@
-import { networks, startHost, warning } from "../host.ts"
+import { FunnelError, funnelLabel, publicWarning } from "../funnel.ts"
+import { hostChoices, startHost, warning } from "../host.ts"
 
 function hostIpc() {
   const { Ipc } = require("@opencode/plugin/gui")
@@ -37,7 +38,10 @@ export function withHost(plugin) {
           try {
             if (room) {
               const detail = "Stopping disconnects everyone and discards this temporary session."
-              const choice = await show("Your room", ["Copy my pairing link", "Stop sharing", "Cancel"], detail)
+              const buttons = ["Copy my pairing link", "Stop sharing"]
+              if (room.funnel) buttons.push("Turn off Funnel")
+              const choice = await show("Your room", [...buttons, "Cancel"], detail)
+              if (buttons[choice] === "Turn off Funnel") await room.funnel?.stop()
               if (choice === 0) clipboard.writeText((await room.pair()).split("#")[1])
               if (choice === 1) {
                 await room.stop()
@@ -45,22 +49,25 @@ export function withHost(plugin) {
               }
               return
             }
-            const choices = networks()
-            const labels = choices.map(({ kind, address }) => `${kind} · ${address}`)
+            const choices = hostChoices()
+            const labels = choices.map(({ kind, address }) => (kind === funnelLabel ? kind : `${kind} · ${address}`))
             const access = "Guests get full server access and can run commands."
             const network = choices[await show("Host a room", [...labels, "Cancel"], access)]
             if (!network) return
             if (network.kind === "LAN" && (await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning)) !== 0)
               return
-            const hosted = await startHost(network.address, directory, ctx.cli.command)
+            const share = network.kind === funnelLabel
+            if (share && (await show("Make this server public?", ["Enable Funnel", "Cancel"], publicWarning)) !== 0)
+              return
+            const hosted = await startHost(network.address, directory, ctx.cli.command, share)
             if (caller.signal.aborted) return hosted.stop()
             room = hosted
             clipboard.writeText(room.line)
             const again = "Choose Host a room again to join the room or stop sharing."
             const detail = `Send this link privately. It works once within 5 minutes.\n\n${room.line}\n\n${again}`
             await show("Room hosted. Invite copied.", ["OK"], detail)
-          } catch {
-            await show("Could not host a room.", ["OK"])
+          } catch (error) {
+            await show(error instanceof FunnelError ? error.message : "Could not host a room.", ["OK"])
           } finally {
             busy = false
           }

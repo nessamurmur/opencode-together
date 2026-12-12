@@ -92,11 +92,68 @@ function problemText(error) {
   return "Could not send that message.";
 }
 
-// src/host.ts
+// src/funnel.ts
 var import_node_child_process = require("node:child_process");
+var import_node_readline = require("node:readline");
+var import_node_util = require("node:util");
+var funnelLabel = "Share beyond my network";
+var publicWarning = "Tailscale Funnel makes this server public on the internet. Anyone with the invite can get full server access and run commands.";
+
+class FunnelError extends Error {
+}
+async function openFunnel(port) {
+  try {
+    const { stdout } = await import_node_util.promisify(import_node_child_process.execFile)("tailscale", ["status", "--json"], { timeout: 5000 });
+    if (JSON.parse(stdout).BackendState !== "Running")
+      throw new FunnelError;
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new FunnelError("Install the Tailscale CLI and sign in to your Tailscale account.");
+    throw new FunnelError("Start Tailscale and sign in to your account before sharing.");
+  }
+  const child = import_node_child_process.spawn("tailscale", ["funnel", port], { stdio: ["ignore", "pipe", "pipe"] });
+  const interrupt = () => child.kill("SIGINT");
+  process.once("exit", interrupt);
+  const closed = new Promise((resolve) => {
+    child.once("close", () => {
+      process.off("exit", interrupt);
+      resolve();
+    });
+  });
+  const stop = async () => {
+    interrupt();
+    const force = setTimeout(() => child.kill("SIGKILL"), 2000);
+    await closed;
+    clearTimeout(force);
+  };
+  const unavailable = new FunnelError("Enable Funnel for your tailnet and check that HTTPS port 443 is available.");
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 15000);
+  try {
+    const origin = await new Promise((resolve, reject) => {
+      child.once("error", () => reject(unavailable));
+      child.once("close", () => reject(unavailable));
+      for (const input of [child.stdout, child.stderr]) {
+        import_node_readline.createInterface({ input }).on("line", (line) => {
+          const url = line.trim();
+          if (/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\/?$/i.test(url))
+            resolve(url);
+        });
+      }
+    });
+    return { origin, stop, closed };
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// src/host.ts
+var import_node_child_process2 = require("node:child_process");
 var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
-var import_node_readline = require("node:readline");
+var import_node_readline2 = require("node:readline");
 
 // src/invite-link.ts
 var PAGE = "https://nessamurmur.github.io/opencode-together/#";
@@ -145,18 +202,25 @@ function networks(interfaces = import_node_os.networkInterfaces()) {
   }
   return choices;
 }
-async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
+function hostChoices() {
+  return [...networks(), { kind: funnelLabel, address: "127.0.0.1" }];
+}
+async function startHost(address, directory, [cli, ...args] = ["opencode"], sharePublicly = false) {
+  if (sharePublicly && address !== "127.0.0.1")
+    throw new Error("Funnel requires a local room");
   if (!networks().some((item) => item.address === address))
     throw new Error("Network unavailable");
   const password = crypto.randomUUID();
   const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
-  const child = import_node_child_process.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
+  const child = import_node_child_process2.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
     env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
     stdio: ["pipe", "pipe", "ignore"]
   });
   const exited = new Promise((resolve) => child.once("close", () => resolve())).then(() => import_node_fs.rmSync(dataHome, { recursive: true, force: true }));
-  const stop = () => {
+  let funnel;
+  const stop = async () => {
+    await funnel?.stop();
     child.stdin.end();
     return exited;
   };
@@ -165,7 +229,7 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
     const ready = await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", () => reject(new Error("Room server exited")));
-      import_node_readline.createInterface({ input: child.stdout }).once("line", resolve);
+      import_node_readline2.createInterface({ input: child.stdout }).once("line", resolve);
     });
     const { url } = JSON.parse(ready);
     if (typeof url !== "string" || !url.startsWith(`http://${address}:`) || new URL(url).origin !== url)
@@ -182,14 +246,31 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
       return response.json();
     };
     const { data } = await post("session");
-    const pair = async () => {
+    if (sharePublicly) {
+      funnel = await openFunnel(new URL(url).port);
+      funnel.closed.then(() => {
+        funnel = undefined;
+      });
+      exited.then(() => funnel?.stop());
+    }
+    const pair = async (origin) => {
       const { code } = await post("pair");
-      const line = inviteLink({ origin: url, code, sessionID: data.id });
+      const line = inviteLink({ origin, code, sessionID: data.id });
       if (!line)
         throw new Error("Invalid invite");
       return line;
     };
-    return { line: await pair(), pair, stop };
+    const line = await pair(funnel?.origin ?? url);
+    if (sharePublicly && !funnel)
+      throw new FunnelError("Funnel closed before the room was ready. Try again.");
+    return {
+      line,
+      pair: () => pair(url),
+      get funnel() {
+        return funnel;
+      },
+      stop
+    };
   } catch (error) {
     await stop();
     throw error;
@@ -236,7 +317,12 @@ function withHost(plugin) {
           try {
             if (room) {
               const detail = "Stopping disconnects everyone and discards this temporary session.";
-              const choice = await show("Your room", ["Copy my pairing link", "Stop sharing", "Cancel"], detail);
+              const buttons = ["Copy my pairing link", "Stop sharing"];
+              if (room.funnel)
+                buttons.push("Turn off Funnel");
+              const choice = await show("Your room", [...buttons, "Cancel"], detail);
+              if (buttons[choice] === "Turn off Funnel")
+                await room.funnel?.stop();
               if (choice === 0)
                 clipboard.writeText((await room.pair()).split("#")[1]);
               if (choice === 1) {
@@ -245,15 +331,18 @@ function withHost(plugin) {
               }
               return;
             }
-            const choices = networks();
-            const labels = choices.map(({ kind, address }) => `${kind} · ${address}`);
+            const choices = hostChoices();
+            const labels = choices.map(({ kind, address }) => kind === funnelLabel ? kind : `${kind} · ${address}`);
             const access = "Guests get full server access and can run commands.";
             const network = choices[await show("Host a room", [...labels, "Cancel"], access)];
             if (!network)
               return;
             if (network.kind === "LAN" && await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning) !== 0)
               return;
-            const hosted = await startHost(network.address, directory, ctx.cli.command);
+            const share = network.kind === funnelLabel;
+            if (share && await show("Make this server public?", ["Enable Funnel", "Cancel"], publicWarning) !== 0)
+              return;
+            const hosted = await startHost(network.address, directory, ctx.cli.command, share);
             if (caller.signal.aborted)
               return hosted.stop();
             room = hosted;
@@ -265,8 +354,8 @@ ${room.line}
 
 ${again}`;
             await show("Room hosted. Invite copied.", ["OK"], detail);
-          } catch {
-            await show("Could not host a room.", ["OK"]);
+          } catch (error) {
+            await show(error instanceof FunnelError ? error.message : "Could not host a room.", ["OK"]);
           } finally {
             busy = false;
           }
