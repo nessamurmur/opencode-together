@@ -6,6 +6,13 @@
 <title>OpenCode Together: pair on one OpenCode session</title>
 <meta name="description" content="See who’s in your OpenCode session and chat with teammates in Desktop or the terminal. You choose what to send to the agent. An open-source MIT plugin.">
 <meta name="color-scheme" content="light dark">
+<script>
+function openInvite() {
+  if (/^#https?:\/\/[^/?#]+\/auth\/connect\//.test(location.hash)) location.replace(`join/${location.hash}`)
+}
+openInvite()
+window.addEventListener("hashchange", openInvite)
+</script>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -112,7 +119,7 @@
   <section id="join" aria-labelledby="h-join">
    <h2 id="h-join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>Got an invite?</h2>
    <p>In the OpenCode terminal, run <code>/join &lt;link&gt;</code> with the full invite link. Check the server address before you confirm. No account needed.</p>
-   <a href="https://github.com/nessamurmur/opencode-together#join-from-desktop">Desktop join instructions <span aria-hidden="true">↗</span></a>
+   <a href="join/">Desktop join instructions <span aria-hidden="true">↗</span></a>
   </section>
  </div>
  <aside class="wrap safety" aria-label="Before you invite anyone">

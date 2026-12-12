@@ -18,6 +18,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Watch the 59-second video on the landing page to see how to host a room, invite a teammate, join, chat, and share an edited summary. It has narration, music, and captions.
 - In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
 
+- New and existing invite links open **Join a room**. The invite works even when Desktop is closed. Choose **Copy and open Desktop** and confirm the server address to open the shared session. The page also explains how to install Desktop and paste the invite.
+
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
 
 - In Desktop's **Side tabs** layout, you can create, view, and delete the same bots you see in `/bots`.
@@ -33,7 +35,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
-- The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
+- The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Coming soon”.
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.
 - OpenCode Desktop shows the room's roster and chat. A "in the room" pill above the composer opens the people in the session you are looking at, with their icon, initial and name, and a box to chat. It works with a room hosted on another server.

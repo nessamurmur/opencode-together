@@ -15,6 +15,15 @@ const room = gs.composite((tc) => {
   }
 })
 
+test("new invites open the join page with the same fragment as already-issued invites", () => {
+  const input = { origin: "https://example.com:443", code: "A".repeat(22), sessionID: "ses_demo" }
+  const fragment = `${input.origin}/auth/connect/${input.code}?session=ses_demo&check=9c7fc6e0`
+  expect(parseInvite(`https://nessamurmur.github.io/opencode-together/#${fragment}`)).toEqual(input)
+  const page = new URL(inviteLink(input) ?? "")
+  expect(page.pathname).toBe("/opencode-together/join/")
+  expect(page.hash).toBe(`#${fragment}`)
+})
+
 test("only the server, room and one-time code round-trip in the fragment, even with credentials on the input", () =>
   hegel.test((tc) => {
     const input = tc.draw(room)
@@ -23,12 +32,13 @@ test("only the server, room and one-time code round-trip in the fragment, even w
     const link = inviteLink(extra)
     if (!link) throw new Error("No link")
     expect(parseInvite(link)).toEqual(input)
+    expect(parseInvite(link.replace("/join/#", "/#"))).toEqual(input)
     expect(inviteLink(input)).toBe(link)
     expect(link).not.toContain(secret)
     const page = new URL(link)
     const pairing = new URL(page.hash.slice(1))
     page.hash = ""
-    expect(page.href).toBe("https://nessamurmur.github.io/opencode-together/")
+    expect(page.href).toBe("https://nessamurmur.github.io/opencode-together/join/")
     expect(pairing.origin).toBe(new URL(input.origin).origin)
     expect(pairing.pathname).toBe(`/auth/connect/${input.code}`)
     expect(pairing.searchParams.get("session")).toBe(input.sessionID)
@@ -39,8 +49,9 @@ test("only the server, room and one-time code round-trip in the fragment, even w
 test("changing a code character, even to another valid character, or cutting the link short breaks the invite", () =>
   hegel.test((tc) => {
     const input = tc.draw(room)
-    const link = inviteLink(input)
-    if (!link) throw new Error("No link")
+    const generated = inviteLink(input)
+    if (!generated) throw new Error("No link")
+    const link = tc.draw(gs.booleans()) ? generated : generated.replace("/join/#", "/#")
     const i = tc.draw(gs.integers({ minValue: 0, maxValue: 21 }), "changed character")
     const code = input.code.slice(0, i) + (input.code[i] === "A" ? "Q" : "A") + input.code.slice(i + 1)
     expect(parseInvite(link.replace(input.code, code))).toBeUndefined()

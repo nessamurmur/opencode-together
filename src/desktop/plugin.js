@@ -2,6 +2,7 @@
 import { el } from "./dom.js"
 import { problemText, submitDraft } from "./draft.js"
 import { withHost } from "./host.js"
+import { withOpenLink } from "./open-link.js"
 import { createView, desktopLayout, roster } from "./panel.js"
 import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable } from "./room.js"
 import { css } from "./style.js"
@@ -11,7 +12,7 @@ function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine)
 }
 
-export default withHost({
+const plugin = withHost({
   setup(ctx) {
     const { Command, Panel, Style, createKeyed, usePanel } = require("@opencode/plugin/gui")
     const { createEffect, createSignal, onCleanup } = require("solid-js")
@@ -143,6 +144,8 @@ export default withHost({
     }
   },
 })
+
+export default withOpenLink(plugin)
 
 export {
   createRoom,

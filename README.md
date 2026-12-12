@@ -55,7 +55,11 @@ If the host sent a shell command, review it first. Paste it into `bash` or `sh` 
 
 ### Join from Desktop
 
-Copy everything after the first `#` in the link. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session. The site does not open Desktop yet.
+Open the invite link and choose **Copy and open Desktop**, even if Desktop is closed. Allow your browser to open OpenCode. Check the server address in Desktop before you select **Join room**. The shared session opens with the **Room** panel.
+
+This connection lasts until you close the Desktop window. To reconnect after that, ask the host for a new invite.
+
+If the room does not open, copy everything after the first `#` in the invite. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session.
 
 ### Choose a network
 

@@ -57,6 +57,56 @@ function el(tag, cls = "", ...children) {
 }
 var init_dom = () => {};
 
+// src/desktop/launch-handoff.js
+function stamp(time) {
+  return new Date(time).toISOString().slice(0, 19).replace(/[-:]/g, "");
+}
+function launchLink(app, pattern) {
+  const now = Date.now();
+  const created = now - Math.ceil(process.uptime() * 1000);
+  if (now - created > 60000)
+    return;
+  const argument = process.argv.find((arg) => pattern.test(arg));
+  if (argument)
+    return argument;
+  const fs = require("node:fs");
+  const { join } = require("node:path");
+  const { Buffer } = require("node:buffer");
+  try {
+    const logs = join(app.getPath("userData"), "logs");
+    const first = stamp(created);
+    const last = stamp(now);
+    const run = fs.readdirSync(logs).sort().findLast((name) => /^\d{8}T\d{6}$/.test(name) && name >= first && name <= last);
+    if (!run)
+      return;
+    const bytes = Buffer.alloc(64 * 1024);
+    const fd = fs.openSync(join(logs, run, "main.log"), "r");
+    let text;
+    try {
+      text = bytes.toString("utf8", 0, fs.readSync(fd, bytes));
+    } finally {
+      fs.closeSync(fd);
+    }
+    const records = text.split(/^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\] /m).slice(1).map((line) => line.match(/^\[info\] +\(main\) +([\s\S]*)/)?.[1] ?? "");
+    const start = records.findLastIndex((line) => line.startsWith("app starting {"));
+    const entry = Number(records[start]?.match(/^ {2}marks: \{\s+entry: (\d+),/m)?.[1]);
+    if (!(created <= entry && entry <= now))
+      return;
+    for (const record of records.slice(start + 1)) {
+      const urls = /^deep link received (?:at launch|via second-instance) \{\s+urls: \[([\s\S]*)\]\s+\}\s*$/.exec(record)?.[1] ?? /^deep link received via open-url \{\s+url: ('[^']+')\s+\}\s*$/.exec(record)?.[1];
+      if (!urls)
+        continue;
+      for (const value of urls.split(",")) {
+        const url = /^\s*'([^']+)'\s*$/.exec(value)?.[1];
+        if (url && pattern.test(url))
+          return url;
+      }
+    }
+  } catch {
+    return;
+  }
+}
+
 // src/desktop/room.js
 async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   for (let attempt = 1;; attempt++) {
@@ -496,7 +546,9 @@ var import_node_os = require("node:os");
 var import_node_readline2 = require("node:readline");
 
 // src/invite-link.ts
-var PAGE = "https://nessamurmur.github.io/opencode-together/#";
+var SITE = "https://nessamurmur.github.io/opencode-together/";
+var LEGACY_PAGE = `${SITE}#`;
+var INVITE_PAGE = `${SITE}join/#`;
 function inviteOrigin(url) {
   const host = /^https?:\/\/(\[[\da-f:.]+\]|[a-z\d.-]+)(?::[1-9]\d{0,4})?\/?$/i.exec(url)?.[1];
   if (!host || !URL.canParse(url))
@@ -521,7 +573,19 @@ function inviteLink({ origin, code, sessionID }) {
   if (!/^[\w-]{21}[AQgw]$/.test(code))
     return;
   const pairing = `${server}/auth/connect/${code}?session=${sessionID}`;
-  return `${PAGE}${pairing}&check=${checksum(pairing)}`;
+  return `${INVITE_PAGE}${pairing}&check=${checksum(pairing)}`;
+}
+function parseInvite(link) {
+  const page = link.startsWith(LEGACY_PAGE) ? LEGACY_PAGE : INVITE_PAGE;
+  if (!link.startsWith(page))
+    return;
+  const fragment = link.slice(page.length);
+  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(fragment);
+  if (!fields)
+    return;
+  const [, origin, code, sessionID] = fields;
+  const invite = { origin, code, sessionID };
+  return inviteLink(invite) === INVITE_PAGE + fragment ? invite : undefined;
 }
 
 // src/host.ts
@@ -828,6 +892,155 @@ ${terminal}
 Desktop link
 ${line}`;
   return { kind: "line", line, terminal, summary, message };
+}
+
+// src/desktop/open-link.js
+function invitations(id) {
+  const { Ipc } = require("@opencode/plugin/gui");
+  const { Schema } = require("effect");
+  const guest = Schema.Struct({ url: Schema.String, password: Schema.String, sessionID: Schema.String });
+  return Ipc.define({ id: `${id}.invite`, state: Schema.NullOr(guest), methods: { received: {} } });
+}
+function main(ctx) {
+  const { app, clipboard, dialog } = require("electron");
+  const { createHash } = require("node:crypto");
+  let pending;
+  const provider = ctx.provide(invitations(ctx.id), {
+    state: (window2) => window2 === pending?.window ? pending.guest : null,
+    received(_, caller) {
+      if (caller.window !== pending?.window)
+        return;
+      pending = undefined;
+      provider.changed(caller.window);
+    }
+  });
+  const pattern = /^opencode:\/\/together\/join\/([a-f0-9]{64})$/;
+  const key = Symbol.for("opencode-together.invites");
+  const firstLoad = !app[key];
+  if (firstLoad)
+    app[key] = new Map;
+  const seen = app[key];
+  let busy = false;
+  async function open(url) {
+    const digest = pattern.exec(url)?.[1];
+    if (!digest || busy || pending)
+      return;
+    const now = Date.now();
+    for (const [id, expiry] of seen)
+      if (expiry <= now)
+        seen.delete(id);
+    if (seen.has(digest))
+      return;
+    busy = true;
+    try {
+      const fragment = await clipboard.readText();
+      const invite = parseInvite(INVITE_PAGE + fragment);
+      if (!invite || createHash("sha256").update(fragment).digest("hex") !== digest)
+        return dialog.showErrorBox("Invite not found", "Return to the invite and choose Copy and open Desktop again.");
+      const { origin, code, sessionID } = invite;
+      const network = classify(origin);
+      if (network === "public" || network === "unknown")
+        return dialog.showErrorBox("Cannot join", REFUSED);
+      const window2 = ctx.windows.focused() ?? ctx.windows.list()[0];
+      if (!window2)
+        return;
+      seen.set(digest, now + 300000);
+      const { response } = await dialog.showMessageBox(window2, {
+        type: "question",
+        message: `Join ${origin}?`,
+        detail: [
+          sessionID,
+          "Only join a host you trust. You get full server access.",
+          network === "private" && LAN_WARNING
+        ].filter(Boolean).join(`
+
+`),
+        buttons: ["Cancel", "Join room"],
+        cancelId: 0,
+        defaultId: 0
+      });
+      if (response !== 1 || ctx.signal.aborted || window2.isDestroyed())
+        return;
+      const reply = await fetch(`${origin}/auth/connect/${code}`, {
+        headers: { Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(1e4)])
+      });
+      const password = reply.ok && (await reply.json()).token;
+      if (typeof password !== "string" || !password || window2.isDestroyed())
+        throw new Error;
+      pending = { window: window2.id, guest: { url: origin, password, sessionID } };
+      provider.changed(window2.id);
+    } catch {
+      if (!ctx.signal.aborted)
+        dialog.showErrorBox("Could not join", "Check your connection and ask for a new invite.");
+    } finally {
+      busy = false;
+    }
+  }
+  const args = (_, argv) => argv.forEach(open);
+  const link = (_, url) => open(url);
+  app.on("second-instance", args);
+  app.on("open-url", link);
+  if (firstLoad) {
+    ;
+    const url = launchLink(app, pattern);
+    if (url)
+      open(url);
+  }
+  return () => {
+    app.off("second-instance", args);
+    app.off("open-url", link);
+  };
+}
+function listen(ctx) {
+  const { Server } = require("@opencode/plugin/gui");
+  const { createSignal, createEffect } = require("solid-js");
+  const inbox = ctx.main(invitations(ctx.id));
+  const [entries, setEntries] = createSignal([]);
+  const [target, setTarget] = createSignal();
+  ctx.add(Server, () => ({ ready: true, entries: entries() }));
+  createEffect(() => {
+    const guest = inbox.state();
+    if (!guest)
+      return;
+    const { url, password, sessionID } = guest;
+    const id = encodeURIComponent(url);
+    const entry = { id, name: url, state: "ready", http: { url, password } };
+    setEntries((list) => [...list.filter((item) => item.id !== id), entry]);
+    setTarget({ server: `${ctx.id}:${id}`, id: sessionID });
+    inbox.received();
+  });
+  createEffect(() => {
+    const session = target();
+    if (session && ctx.servers.get(session.server))
+      ctx.tabs.open(session, { focus: true });
+  });
+  createEffect(() => {
+    const session = target();
+    const current = ctx.sessions.current();
+    if (!session || current?.id !== session.id || current.server.id !== session.server || !current.location)
+      return;
+    setTarget(undefined);
+    ctx.layout.open("together:room", current);
+  });
+}
+function withOpenLink(plugin) {
+  return {
+    main(ctx) {
+      const stopHost = plugin.main(ctx);
+      const stopListening = main(ctx);
+      return () => {
+        stopListening();
+        return stopHost();
+      };
+    },
+    setup(ctx) {
+      plugin.setup(ctx);
+      if (ctx.desktop)
+        listen(ctx);
+    }
+  };
 }
 
 // src/diff-files.ts
@@ -1693,7 +1906,7 @@ function summaryRoom(session, option) {
 function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine);
 }
-var plugin_default = withHost({
+var plugin = withHost({
   setup(ctx) {
     const { Command, Panel, Style, createKeyed, usePanel } = require("@opencode/plugin/gui");
     const { createEffect, createSignal, onCleanup } = require("solid-js");
@@ -1828,3 +2041,4 @@ var plugin_default = withHost({
     }
   }
 });
+var plugin_default = withOpenLink(plugin);
