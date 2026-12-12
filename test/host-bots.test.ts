@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { OpenCode } from "@opencode/client"
 import { withHost } from "../scripts/bots-ssh.ts"
@@ -13,7 +22,7 @@ import { parseInvite } from "../src/invite-link.ts"
 import { Together } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
-async function checkIsolation(botHost?: string) {
+async function checkIsolation(botHost?: string, scenario?: "override" | "race" | "retry") {
   await using server = botChatServer()
   const { client, project, env } = await server.start(botHost)
   const { location } = await client.session.create({ location: { directory: project } })
@@ -22,10 +31,20 @@ async function checkIsolation(botHost?: string) {
   const input = { name: "Reviewer", job: "Review changes" }
   const saved = (await retryUnavailable(() => regular.createBot(input, at))) as Bot
   const chat = await openBotChat(client, saved, location)
-  const file = join(env.HOME, ".config", "opencode", "agents", `${chat.agent}.md`)
+  const config = join(env.HOME, ".config", "opencode")
+  const plugin = join(config, "plugins", "together")
+  const target = readlinkSync(plugin)
+  const agents = join(config, "agents")
+  const file = join(agents, `${chat.agent}.md`)
   const content = readFileSync(file, "utf8")
+  writeFileSync(join(config, "..", "provider-key"), "fixture")
+  writeFileSync(
+    join(config, "opencode.json"),
+    JSON.stringify({ provider: { sample: { options: { apiKey: "{file:../provider-key}" } } } }),
+  )
   const previous = process.env
-  process.env = env
+  process.env =
+    scenario === "override" ? { ...env, XDG_CONFIG_HOME: join(env.HOME, ".config"), OPENCODE_CONFIG_DIR: config } : env
   const room = await startHost(networks({})[0].address, project).finally(() => {
     process.env = previous
   })
@@ -60,18 +79,61 @@ async function checkIsolation(botHost?: string) {
     })
     expect(remaining).toEqual([bot])
     expect(await list()).toEqual([])
-    await regular.deleteBot({ id: saved.id }, at)
-    expect(existsSync(file)).toBe(false)
+    const active = (await rpc.createBot({ name: "Guide", job: "Explain changes" }, guestAt)) as Bot
+    if (scenario === "race") {
+      await openBotChat(guest, active, guestAt.location, {
+        ...rpc,
+        async listBots(...args) {
+          const result = await rpc.listBots(...args)
+          // Replay the chat's final rename after deleteBot has removed the record.
+          const agent = join(agents, `together-${active.id}.md`)
+          renameSync(agent, `${agent}.pending`)
+          await rpc.deleteBot({ id: active.id }, guestAt)
+          renameSync(`${agent}.pending`, agent)
+          return result
+        },
+      })
+      expect(await list()).toEqual([])
+    } else {
+      await openBotChat(guest, active, guestAt.location)
+    }
+    const entries = await guest.config.get(guestAt)
+    expect(
+      entries.some(
+        (entry) => entry.type === "document" && entry.info.providers?.sample?.settings?.apiKey === "fixture",
+      ),
+    ).toBe(true)
+    if (scenario === "retry") {
+      const mode = statSync(agents).mode
+      chmodSync(agents, 0o500)
+      try {
+        await expect(room.stop()).rejects.toMatchObject({ code: "EACCES" })
+      } finally {
+        chmodSync(agents, mode)
+      }
+    }
   } finally {
     await room.stop()
   }
+  expect(readlinkSync(plugin)).toBe(target)
+  expect(readFileSync(file, "utf8")).toBe(content)
+  expect(readdirSync(agents)).toEqual([`${chat.agent}.md`])
+  await regular.deleteBot({ id: saved.id }, at)
+  expect(existsSync(file)).toBe(false)
 }
 
 if (Bun.which("opencode")) {
   test(
-    "a temporary room cannot change the regular server's SSH bots",
+    "stopping after concurrent deletion and chat leaves only host agents",
+    () => checkIsolation(undefined, "race"),
+    30000,
+  )
+  test("stopping retries cleanup after permissions are restored", () => checkIsolation(undefined, "retry"), 30000)
+  test(
+    "stopping a room after guest bot chat preserves only the host's SSH bots and agents",
     () => withHost((host) => checkIsolation(JSON.stringify(host))),
     30000,
   )
-  test("a temporary room leaves local bots and their chat agents intact", () => checkIsolation(), 30000)
+  test("guest bot chat resolves a relative provider key and preserves local bots", () => checkIsolation(), 30000)
+  test("guest bot chat honors OPENCODE_CONFIG_DIR", () => checkIsolation(undefined, "override"), 30000)
 }
