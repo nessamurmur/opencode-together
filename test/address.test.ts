@@ -20,8 +20,9 @@ test.each<[string, Address]>([
   ["http://172.32.0.0:4096", "public"],
   // Link-local
   ["http://169.254.10.20:4096", "private"],
-  ["http://[fe80::1]:4096", "private"],
-  ["http://[febf:ffff::1]:4096", "private"],
+  // IPv6 link-local needs an interface scope that a URL cannot carry
+  ["http://[fe80::1]:4096", "unknown"],
+  ["http://[febf:ffff::1]:4096", "unknown"],
   ["http://[fec0::1]:4096", "public"],
   // CGNAT, where Tailscale puts its addresses
   ["http://100.64.0.0:4096", "private"],

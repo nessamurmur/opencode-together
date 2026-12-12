@@ -30,9 +30,16 @@ const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
 
 export function invite({ urls, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
   const reachable = urls.filter((url) => classify(url) !== "loopback")
-  // Safe addresses first. The rest only with the override.
+  // Safe addresses first. The rest only with the override, public ones before those we cannot vouch for.
   const safe = reachable.filter((url) => SAFE.has(classify(url)))
-  const usable = insecure ? [...safe, ...reachable.filter((url) => !SAFE.has(classify(url)))] : safe
+  const rest = reachable.filter((url) => !SAFE.has(classify(url)))
+  const usable = insecure
+    ? [
+        ...safe,
+        ...rest.filter((url) => classify(url) === "public"),
+        ...rest.filter((url) => classify(url) !== "public"),
+      ]
+    : safe
   const base = (reachable.length === 0 ? urls[0] : usable[0])?.replace(/\/+$/, "")
   if (!base)
     return { kind: "refused", message: urls.length === 0 ? "This server has no address to invite to." : REFUSED }

@@ -4,10 +4,10 @@ import { isIPv6 } from "node:net"
 
 /**
  * - `loopback`: only this machine.
- * - `private`: a private, link-local, CGNAT (Tailscale) or unique-local IP, or a `*.ts.net` name.
+ * - `private`: a private, IPv4 link-local, CGNAT (Tailscale) or unique-local IP, or a `*.ts.net` name.
  * - `https`: encrypted, wherever it goes.
  * - `public`: a public IP over plain HTTP.
- * - `unknown`: any other host name, or a URL that is malformed or written in a way we do not trust.
+ * - `unknown`: any other host name, an IPv6 link-local IP, or a URL that is malformed or written in a way we do not trust.
  */
 export type Address = "loopback" | "private" | "https" | "public" | "unknown"
 
@@ -25,7 +25,8 @@ const V4: readonly Range[] = [
 const V6: readonly Range[] = [
   ["loopback", 1n, 128],
   ["unknown", 0n, 128],
-  ["private", 0xfe80n << 112n, 10],
+  // A bare fe80:: address needs an interface scope, which a URL cannot carry, so a teammate cannot use it.
+  ["unknown", 0xfe80n << 112n, 10],
   ["private", 0xfc00n << 112n, 7],
 ]
 

@@ -235,6 +235,21 @@ test("a safe address wins over one that needs --insecure, which is offered only 
   expect(forced.message).toContain("replace it in both places with one of: http://203.0.113.5:4096.")
 })
 
+test("an IPv6 link-local address is refused alone and ranks after a public one with --insecure", () => {
+  const link = "http://[fe80::1]:4096"
+  const global = "http://[2001:db8::1]:4096"
+  const urls = ["http://[::1]:4096", link, global]
+  expect(tried([link])).toEqual({ kind: "refused", message: REFUSED })
+  expect(tried(urls)).toEqual({ kind: "refused", message: REFUSED })
+  const forced = tried(urls, true)
+  if (forced.kind !== "line") throw new Error(forced.message)
+  expect(run(forced.line).opencode).toEqual(["--server", global])
+  expect(forced.message).toContain(`replace it in both places with one of: ${link}.`)
+  const only = tried([link], true)
+  if (only.kind !== "line") throw new Error(only.message)
+  expect(run(only.line).opencode).toEqual(["--server", link])
+})
+
 test("loopback plus a public plain-HTTP address is refused, since the loopback line works nowhere else", () => {
   expect(tried(["http://127.0.0.1:4096", "http://203.0.113.5:4096"]).kind).toBe("refused")
 })

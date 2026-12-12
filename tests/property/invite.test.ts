@@ -15,9 +15,11 @@ const LOOPBACK = ranges([
   ["127.0.0.0", 8, "ipv4"],
   ["::1", 128, "ipv6"],
 ])
-const UNSPECIFIED = ranges([
+// Unspecified, and IPv6 link-local, which needs an interface scope that a URL cannot carry.
+const UNUSABLE = ranges([
   ["0.0.0.0", 8, "ipv4"],
   ["::", 128, "ipv6"],
+  ["fe80::", 10, "ipv6"],
 ])
 const PRIVATE = ranges([
   ["10.0.0.0", 8, "ipv4"],
@@ -25,13 +27,12 @@ const PRIVATE = ranges([
   ["192.168.0.0", 16, "ipv4"],
   ["169.254.0.0", 16, "ipv4"],
   ["100.64.0.0", 10, "ipv4"],
-  ["fe80::", 10, "ipv6"],
   ["fc00::", 7, "ipv6"],
 ])
 const expected = (ip: string) => {
   const family = ip.includes(":") ? "ipv6" : "ipv4"
   if (LOOPBACK.check(ip, family)) return "loopback"
-  if (UNSPECIFIED.check(ip, family)) return "unknown"
+  if (UNUSABLE.check(ip, family)) return "unknown"
   return PRIVATE.check(ip, family) ? "private" : "public"
 }
 
