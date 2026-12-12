@@ -24,3 +24,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Desktop now docks chat in a pinned Room tab with unread counts, a draft for each session and a separate view on narrow screens.
 - Fixed: OpenCode Desktop now shows chat sent in the same millisecond in the order it was sent, as the terminal UI does.
 - The terminal UI docks room chat beside the session and opens it full screen on narrow terminals. Ctrl+Alt+R toggles chat and Ctrl+Alt+M focuses a draft for the room. If a draft fails to save, you can reopen the pane and keep typing until you close OpenCode.
+- Room now has Chat, Summary, Plan, and Diff tabs in both apps. In the terminal, review and edit a chat summary beside the session.

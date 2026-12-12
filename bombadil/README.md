@@ -6,6 +6,8 @@ The rules are the exported properties in [`specification.ts`](specification.ts):
 
 | Property                                | What it checks                                                                                            |
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `tabsInOrder`                           | The room shows Chat, Summary, Plan, and Diff in order and marks the selected view.                        |
+| `selectedTabShowsItsContent`            | Alt+2 through Alt+4 show the selected view and hide the chat composer.                                    |
 | `localPersonAlwaysInRoster`             | Once the room has joined, the roster lists you with your initial, name and "(you)".                       |
 | `roomShowsConnectingOrPeople`           | While the room loads it says "Connecting to the room…"; after that it lists people, never an error.       |
 | `roomAlwaysOnScreen`                    | Once OpenCode is ready, the room is in the sidebar or chat panel unless a dialog covers it.               |

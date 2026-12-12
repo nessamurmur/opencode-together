@@ -15,11 +15,12 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
 const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
 
-function openChat(draft = { text: "" }, send = async () => true) {
+function openChat(draft = { text: "" }, send = async () => true, summary?: { text: string; finish(): void }) {
   const sessionID = crypto.randomUUID()
   let failOnce = false
   const errors: string[] = []
   const [width, drag] = createSignal(67)
+  const [tab, select] = createSignal<"Chat" | "Summary" | "Plan" | "Diff">("Chat")
   const [fullscreen, takeover] = createSignal(false)
   const [members, setMembers] = createSignal([me, ...peers])
   const messages = [me, ...peers].map((from, i) => ({ from, at: i, id: String(i), text: "Hello" }))
@@ -29,7 +30,11 @@ function openChat(draft = { text: "" }, send = async () => true) {
       renderer,
       themeMode: "dark",
       theme: {
-        text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
+        text: {
+          base: "#ffffff",
+          muted: "#aaaaaa",
+          action: { primary: { base: "#ffffff" } },
+        },
         background: { base: "#000000", raised: { high: "#333333" } },
         border: { base: "#444444" },
       },
@@ -50,7 +55,7 @@ function openChat(draft = { text: "" }, send = async () => true) {
     } as unknown as Plugin.Context
     const split = new BoxRenderable(renderer, { flexDirection: "row", width: 160 - 42, height: "100%" })
     split.add(new BoxRenderable(renderer, { id: "session-pane", flexGrow: 1 }))
-    const panel = new BoxRenderable(renderer, { width: width() })
+    const panel = new BoxRenderable(renderer, { width: width(), focusable: true })
     split.add(panel)
     createEffect(() => {
       panel.width = width()
@@ -58,6 +63,14 @@ function openChat(draft = { text: "" }, send = async () => true) {
     panel.add(
       Chat({
         ctx,
+        tab,
+        select(name) {
+          select(name)
+          panel.focus()
+        },
+        draft: summary,
+        writing: false,
+        summarize() {},
         sessionID,
         view: () => ({
           status: "joined",
@@ -76,7 +89,12 @@ function openChat(draft = { text: "" }, send = async () => true) {
         takeover: () => takeover(true),
         close() {},
         read() {},
-        mount() {},
+        mount(_log, _input, shortcuts) {
+          if (!shortcuts) return
+          renderer.keyInput.on("keypress", (key) => {
+            if (key.meta) shortcuts.find((command) => command.bind === `alt+${key.name}`)?.run()
+          })
+        },
         send,
       }),
     )
@@ -84,6 +102,7 @@ function openChat(draft = { text: "" }, send = async () => true) {
   }
   return {
     render,
+    select,
     drag,
     fullscreen,
     errors,
@@ -95,6 +114,34 @@ function openChat(draft = { text: "" }, send = async () => true) {
 }
 
 const dimensions = { width: 160, height: 32 }
+
+for (const tab of ["Chat", "Summary"] as const) {
+  for (const via of ["keyboard", "mouse"]) {
+    test(`reselecting ${tab} by ${via} keeps typing in the editor`, async () => {
+      const chat = openChat(undefined, undefined, { text: "", finish() {} })
+      await using screen = await testRender(chat.render, dimensions)
+      chat.select("Plan")
+      await screen.flush()
+      const activate = async () => {
+        if (via === "keyboard") screen.mockInput.pressKey(tab === "Chat" ? "1" : "2", { meta: true })
+        else {
+          const rows = screen.captureCharFrame().split("\n")
+          const y = rows.findIndex((row) => row.includes(tab))
+          await screen.mockMouse.click(rows[y].indexOf(tab), y)
+        }
+        await screen.flush()
+      }
+      await activate()
+      await screen.mockInput.typeText("one")
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain("one")
+      await activate()
+      await screen.mockInput.typeText("two")
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain("onetwo")
+    })
+  }
+}
 
 test("a single Sam needs only an initial and a name", () => {
   const label = senderLabels([me, peers[0]], me.memberID)
@@ -222,4 +269,23 @@ test("a send that finishes after another edit keeps the newer draft", async () =
   await using reopened = await testRender(chat.render, dimensions)
   await reopened.flush()
   expect(reopened.captureCharFrame()).toContain("> ab")
+})
+
+test("changing tabs keeps a chat draft out of the summary and visible on return", async () => {
+  const chat = openChat({ text: "Keep this in chat" })
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(/\[Chat\] +Summary +Plan +Diff/)
+  for (const name of ["Plan", "Diff", "Summary"] as const) {
+    chat.select(name)
+    await screen.flush()
+    const frame = screen.captureCharFrame()
+    expect(frame).toContain(`[${name}]`)
+    expect(frame).not.toContain("Keep this in chat")
+    expect(frame).not.toContain("Hello")
+  }
+  expect(screen.captureCharFrame()).toContain("Summarize chat")
+  chat.select("Chat")
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("> Keep this in chat")
 })
