@@ -919,20 +919,36 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
     },
     stdio: ["pipe", "pipe", "ignore"]
   });
-  const exited = new Promise((resolve) => child.once("close", () => resolve())).then(async () => {
-    try {
-      const bots = localBotStore(import_node_path2.join(dataHome, "opencode", "together", "bots"));
-      for (const { id } of await bots.list())
+  const exited = new Promise((resolve) => child.once("close", () => resolve()));
+  let cleaned;
+  const cleanup = () => {
+    if (cleaned)
+      return cleaned;
+    cleaned = exited.then(async () => {
+      const bots = import_node_path2.join(dataHome, "opencode", "together", "bots");
+      const ids = new Set((await localBotStore(bots).list()).map((bot) => bot.id));
+      const botID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      for (const entry of import_node_fs.readdirSync(bots, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !botID.test(entry.name))
+          continue;
+        if (import_node_fs.lstatSync(import_node_path2.join(bots, entry.name, "memory"), { throwIfNoEntry: false })?.isDirectory())
+          ids.add(entry.name);
+      }
+      for (const id of ids)
         import_node_fs.rmSync(import_node_path2.join(agents, `together-${id}.md`), { force: true });
-    } finally {
       import_node_fs.rmSync(dataHome, { recursive: true, force: true });
-    }
-  });
+    });
+    cleaned.catch(() => {
+      cleaned = undefined;
+    });
+    return cleaned;
+  };
+  cleanup();
   let funnel;
   const stop = async () => {
     await funnel?.stop();
     child.stdin.end();
-    return exited;
+    return cleanup();
   };
   const timeout = setTimeout(() => child.kill(), 30000);
   try {

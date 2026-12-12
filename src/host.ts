@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { homedir, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -58,19 +58,33 @@ export async function startHost(
     },
     stdio: ["pipe", "pipe", "ignore"],
   })
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(async () => {
-    try {
-      const bots = localBotStore(join(dataHome, "opencode", "together", "bots"))
-      for (const { id } of await bots.list()) rmSync(join(agents, `together-${id}.md`), { force: true })
-    } finally {
+  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()))
+  let cleaned: Promise<void> | undefined
+  const cleanup = () => {
+    if (cleaned) return cleaned
+    cleaned = exited.then(async () => {
+      const bots = join(dataHome, "opencode", "together", "bots")
+      const ids = new Set((await localBotStore(bots).list()).map((bot) => bot.id))
+      // Opening chat creates a memory directory that survives concurrent deletion of the bot record.
+      const botID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      for (const entry of readdirSync(bots, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !botID.test(entry.name)) continue
+        if (lstatSync(join(bots, entry.name, "memory"), { throwIfNoEntry: false })?.isDirectory()) ids.add(entry.name)
+      }
+      for (const id of ids) rmSync(join(agents, `together-${id}.md`), { force: true })
       rmSync(dataHome, { recursive: true, force: true })
-    }
-  })
+    })
+    cleaned.catch(() => {
+      cleaned = undefined
+    })
+    return cleaned
+  }
+  cleanup()
   let funnel: Awaited<ReturnType<typeof openFunnel>> | undefined
   const stop = async () => {
     await funnel?.stop()
     child.stdin.end()
-    return exited
+    return cleanup()
   }
   const timeout = setTimeout(() => child.kill(), 30_000)
   try {
