@@ -11,6 +11,7 @@ import {
   type Snapshot,
   Together,
 } from "./rpc.ts"
+import { applyTextUpdate } from "./shared-text.ts"
 
 // Each project directory loads its own copy of this module, and a hot reload drops module state.
 // globalThis is the one place every copy in the process shares, so live presence lives there.
@@ -91,6 +92,13 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           await history(credentials.room)
           await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
           return { message }
+        },
+        updateText: async (input, { error }) => {
+          const { update, ...credentials } = input as Credentials & { update: string }
+          if (!authenticate(presence, credentials, now())) return error("not_member", "Not in this room; join again")
+          const state = applyTextUpdate(update)
+          if (state === undefined) return error("invalid_update", "Expected a base64 Yjs update")
+          return { update: state }
         },
         snapshot: async (input) => snapshot((input as { room: RoomKey }).room),
       })

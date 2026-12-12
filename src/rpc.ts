@@ -77,6 +77,11 @@ export const Together = Rpc.define({
     leave: { input: input(seat), output: object },
     beat: { input: input(seat), output: object, errors: notMember },
     say: { input: input({ ...seat, text: string }), output: object, errors: { ...notMember, invalid_text: noData } },
+    updateText: {
+      input: input({ ...seat, update: { type: "string", maxLength: 65_536 } }),
+      output: object,
+      errors: { ...notMember, invalid_update: noData },
+    },
     snapshot: { input: input({ room }), output: object },
   },
   events: {
