@@ -263,6 +263,31 @@ test.each([" Next", " "])("a pending Desktop insertion avoids resend while savin
   })
 })
 
+test("a pending replacement ends after a long identifier", async () => {
+  await together(async ({ type, editor, rpc, ada }) => {
+    const name = "internationalizationConfigurationSettings"
+    const before = `Use dog ${name} now.`
+    editor.change(before)
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      type("Use cat now. Next")
+      const { draftID, version } = request
+      await update({
+        ...ada,
+        draftID,
+        version,
+        diff: { start: 0, remove: before.length, insert: `Check dog ${name} tomorrow.` },
+      })
+      return update(request)
+    }
+    type(`${before} Next`)
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Check cat tomorrow. Next")
+  })
+})
+
 test("the Desktop caret stays before it when send becomes part of resend", async () => {
   await together(async ({ input, editor }) => {
     editor.change("send it now.")
