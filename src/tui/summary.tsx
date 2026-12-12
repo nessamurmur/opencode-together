@@ -236,6 +236,7 @@ function SummaryEditor(props: {
         }}
         textColor={ctx.theme.text.base}
         focusedTextColor={ctx.theme.text.base}
+        cursorColor={ctx.theme.text.base}
         flexGrow={1}
         minHeight={1}
         wrapMode="word"
