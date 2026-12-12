@@ -105,6 +105,7 @@ export default withHost({
         root.addEventListener("together-summary", (event) => active()?.summary.visit(event.target))
         createKeyed(active, (seat) => {
           const view = createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup })
+          if (seat.summary.visible()) root.querySelector('[aria-keyshortcuts="Alt+2"]').click()
           createKeyed(panel.visible, () => {
             seat.view = view
             view.show()

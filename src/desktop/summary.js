@@ -228,11 +228,15 @@ export function summaryRoom(session, option) {
         return client.snapshot(...args)
       },
     },
+    visible: () => input.parentElement?.hidden === false,
     visit(page) {
+      // Desktop can remount the panel when the agent replies. Keep the receipt until a deliberate visit.
+      if (!input.parentElement || input.parentElement === page) {
+        opening = !draft || !!draft.sentBy
+        note.textContent = ""
+      }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere"
       page.replaceChildren(heading, note, help, write, input, hint, send)
-      opening = !draft || !!draft.sentBy
-      note.textContent = ""
       flush()
       if (!document.activeElement?.matches(":focus-visible")) input.focus()
     },

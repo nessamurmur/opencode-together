@@ -6,6 +6,7 @@ import { createDraft } from "../src/tui/summary-diff.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
 
 class Element {
+  hidden = false
   selectionStart = 0
   selectionEnd = 0
   value = ""
@@ -14,6 +15,7 @@ class Element {
     this.children = children
   }
   replaceChildren(...children) {
+    for (const child of children) child.parentElement = this
     this.children = children
   }
   setSelectionRange(start, end) {
@@ -100,7 +102,21 @@ async function together(run) {
     }
     expect(heading.textContent).toBe("Editing · Ada, Bo")
     expect(terminal.summary.editors.map((m) => m.name)).toEqual(["Ada", "Bo"])
-    await run({ heading, note, input, send, type, editor, read: () => terminal, prompts, rpc, ada, session, page })
+    await run({
+      desktop,
+      heading,
+      note,
+      input,
+      send,
+      type,
+      editor,
+      read: () => terminal,
+      prompts,
+      rpc,
+      ada,
+      session,
+      page,
+    })
     expect(errors).toEqual([])
   } finally {
     globalThis.document = prior
@@ -130,6 +146,28 @@ test("Desktop and terminal edits converge and simultaneous sends deliver one pro
     expect(heading.textContent).toBe(`Sent by ${name}`)
     expect(input.readOnly).toBe(true)
     expect(prompts).toEqual([`Room summary from ${name}\nHello room 🌴`])
+  })
+})
+
+test("remounting a visible Summary preserves the sender until the user selects it again", async () => {
+  await together(async ({ desktop, page, type, send, heading, input }) => {
+    page.hidden = true
+    expect(desktop.visible()).toBe(false)
+    page.hidden = false
+    type("Ready")
+    await Bun.sleep(0)
+    send.click()
+    await Bun.sleep(0)
+    expect(desktop.visible()).toBe(true)
+    const replacement = new Element()
+    desktop.visit(replacement)
+    await Bun.sleep(0)
+    expect(heading.textContent).toBe("Sent by Bo")
+    expect(input.value).toBe("Ready")
+    desktop.visit(replacement)
+    await Bun.sleep(0)
+    expect(input.readOnly).toBe(false)
+    expect(input.value).toBe("")
   })
 })
 
