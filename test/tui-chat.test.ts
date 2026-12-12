@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { BoxRenderable } from "@opentui/core"
 import "@opentui/solid/preload"
 import { PALETTE } from "../src/palette.ts"
+import { senderLabels } from "../src/tui/view.ts"
 
 const { testRender, useRenderer } = await import("@opentui/solid")
 const { createSignal, createEffect } = await import("solid-js")
@@ -14,10 +15,13 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
 const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
 
-function openChat(draft = { text: "" }, failOnce = false) {
+function openChat(draft = { text: "" }) {
+  let failOnce = false
   const errors: string[] = []
   const [width, drag] = createSignal(67)
   const [fullscreen, takeover] = createSignal(false)
+  const [members, setMembers] = createSignal([me, ...peers])
+  const messages = [me, ...peers].map((from, i) => ({ from, at: i, id: String(i), text: "Hello" }))
   const render = () => {
     const renderer = useRenderer()
     const ctx = {
@@ -58,8 +62,8 @@ function openChat(draft = { text: "" }, failOnce = false) {
           status: "joined",
           room: "session",
           me: me.memberID,
-          members: [me, ...peers],
-          messages: peers.map((from, i) => ({ from, at: i, id: String(i), text: "Hello" })),
+          members: members(),
+          messages,
         }),
         focused: true,
         get fullscreen() {
@@ -77,16 +81,59 @@ function openChat(draft = { text: "" }, failOnce = false) {
     )
     return split
   }
-  return { render, drag, fullscreen, errors }
+  return {
+    render,
+    drag,
+    fullscreen,
+    errors,
+    setMembers,
+    failNextSave() {
+      failOnce = true
+    },
+  }
 }
 
 const dimensions = { width: 160, height: 32 }
 
-test("same-name peers keep their icons in both the roster and the transcript", async () => {
-  await using screen = await testRender(openChat().render, dimensions)
+test("a single Sam needs only an initial and a name", () => {
+  const label = senderLabels([me, peers[0]], me.memberID)
+  expect(label(peers[0])).toBe("[S] Sam")
+  expect(label(peers[0], "message")).toBe("[S] Sam")
+})
+
+test("your row keeps (you) and only your messages say You when names match", () => {
+  const label = senderLabels(peers, peers[0].memberID)
+  expect(label(peers[0])).toBe("[S] Sam (you)")
+  expect(label(peers[0], "message")).toBe("[S] You")
+  expect(label(peers[1])).toBe("[S] Sam (owl)")
+})
+
+test("a repeated palette entry uses join order and skips numbers already in a name", () => {
+  const first = peers[0]
+  const second = { ...first, memberID: "second" }
+  const label = senderLabels([me, first, second], me.memberID)
+  expect(label(first)).toBe("[S] Sam (turtle)")
+  expect(label(second)).toBe("[S] Sam 2")
+  const other = { ...peers[1], name: "Sam 2" }
+  const crowded = senderLabels([me, first, second, other], me.memberID)
+  expect(crowded(second)).toBe("[S] Sam 3")
+  expect(crowded(other)).toBe("[S] Sam 2")
+})
+
+test("the roster and message headers use palette words only while names match", async () => {
+  const chat = openChat()
+  await using screen = await testRender(chat.render, dimensions)
   await screen.flush()
   const frame = screen.captureCharFrame()
-  for (const peer of peers) expect(frame.split(`${peer.icon} S Sam`).length - 1).toBe(2)
+  expect(frame).toContain("[A] Ada (you)")
+  expect(frame).toContain("[A] You")
+  for (const word of ["turtle", "owl"]) expect(frame.split(`[S] Sam (${word})`).length - 1).toBe(2)
+  for (const member of [me, ...peers]) expect(frame).not.toContain(member.icon)
+  chat.setMembers([me, peers[0]])
+  await screen.flush()
+  const after = screen.captureCharFrame()
+  expect(after).not.toContain("[S] Sam (")
+  expect(after.split("[S] Sam").length - 1).toBe(3)
 })
 
 test("with 42 vertical tab columns, a divider drag leaves 50 session cells or opens fullscreen", async () => {
@@ -103,13 +150,18 @@ test("with 42 vertical tab columns, a divider drag leaves 50 session cells or op
 
 test("a draft write failure is reported and the next edit survives reopening", async () => {
   const draft = { text: "" }
-  const chat = openChat(draft, true)
+  const chat = openChat(draft)
   {
     await using screen = await testRender(chat.render, dimensions)
     await screen.flush()
-    await screen.mockInput.typeText("ok")
+    chat.failNextSave()
+    await screen.mockInput.typeText("o")
     await screen.flush()
-    expect(chat.errors).toEqual(["Couldn't save the room draft."])
+    expect(chat.errors).toEqual(["Couldn't save your draft. Copy anything you want to keep."])
+    expect(screen.captureCharFrame()).toContain("> o")
+    expect(draft.text).toBe("")
+    await screen.mockInput.typeText("k")
+    await screen.flush()
   }
   await using reopened = await testRender(openChat(draft).render, dimensions)
   await reopened.flush()

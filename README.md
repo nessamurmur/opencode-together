@@ -141,7 +141,7 @@ The value is a scheme, a host and an optional port, such as `https://opencode.ex
 
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
 
-- **See who is in the room.** Each person gets a colour and an icon (never colour alone), so you can tell who is who.
+- **See who is in the room.** Desktop shows a colour and an icon. In the terminal, labels like `[S] Sam` gain a word like `(turtle)` while names overlap. If the word also matches, later arrivals get a number in join order.
 - **Chat with each other.** Chat is kept on the host's machine and is never sent to the coding agent.
 - **Send only the context you want.** `/summary` turns the chat into a summary you edit, and only your edited text goes to the agent.
 - **See who is typing** and what they are looking at.

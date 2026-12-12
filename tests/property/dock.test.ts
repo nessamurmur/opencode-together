@@ -2,8 +2,23 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { desktopLayout, roster as desktopRoster, unread as desktopUnread } from "../../src/desktop.cjs"
+import { PALETTE } from "../../src/palette.ts"
 import { join, type Presence } from "../../src/presence.ts"
-import { terminalLayout, roster as tuiRoster, unread as tuiUnread } from "../../src/tui/view.ts"
+import { senderLabels, terminalLayout, roster as tuiRoster, unread as tuiUnread } from "../../src/tui/view.ts"
+
+test("terminal labels are unique even when names and palette entries repeat", () =>
+  hegel.test((tc) => {
+    const name = gs.oneOf(gs.sampledFrom(["Sam", "Sam 2", "Sam (fox)", "Sam (you)"]), gs.text({ maxSize: 24 }))
+    const slot = gs.integers({ minValue: 0, maxValue: PALETTE.length - 1 })
+    const room = tc.draw(gs.arrays(gs.record({ name, slot }), { minSize: 2, maxSize: 32 }), "room")
+    const seats: Presence = new Map()
+    const members = room.map(({ name, slot }) => ({ ...join(seats, "room", name, 0).member, ...PALETTE[slot] }))
+    const index = tc.draw(gs.integers({ minValue: 0, maxValue: members.length - 1 }), "me")
+    const label = senderLabels(members, members[index].memberID)
+    const labels = members.map((member) => label(member))
+    tc.note(labels.join(", "))
+    expect(new Set(labels).size).toBe(members.length)
+  }))
 
 test("Desktop uses the full width on mobile and until both minima fit", () => {
   for (const width of [390, 767, 768, 799])

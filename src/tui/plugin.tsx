@@ -8,7 +8,7 @@ import { Together } from "../rpc.ts"
 import { invite } from "./invite.ts"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
 import { summarize } from "./summarize.ts"
-import { chatLayout, pickName, roster, rosterOrder, terminalLayout, unread, type View } from "./view.ts"
+import { chatLayout, pickName, roster, rosterOrder, senderLabels, terminalLayout, unread, type View } from "./view.ts"
 
 const PANEL = "together.chat"
 const CONNECTING = "Connecting to the room…"
@@ -79,18 +79,18 @@ export default Plugin.define({
         return
       }
       const current = view()
+      const label = current.status === "joined" && senderLabels(current.members, current.me)
       await ctx.ui.dialog.alert({
         title: "Room",
-        message:
-          current.status === "joined"
-            ? rosterOrder(current)
-                .map((member) => `${member.icon} ${member.initial} ${member.name}`)
-                .join("\n")
-            : current.status === "connecting"
-              ? CONNECTING
-              : current.status === "failed"
-                ? current.reason
-                : NO_ROOM,
+        message: label
+          ? rosterOrder(current)
+              .map((member) => label(member))
+              .join("\n")
+          : current.status === "connecting"
+            ? CONNECTING
+            : current.status === "failed"
+              ? current.reason
+              : NO_ROOM,
       })
     }
 
@@ -353,9 +353,9 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
     const current = mine()
     return current ? rosterOrder(current) : []
   })
-  const me = createMemo(() => {
+  const label = createMemo(() => {
     const current = mine()
-    return current?.status === "joined" ? current.me : undefined
+    return current?.status === "joined" ? senderLabels(current.members, current.me) : undefined
   })
   const reason = createMemo(() => {
     const current = mine()
@@ -364,17 +364,7 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
 
   const people = () => (
     <For each={members()}>
-      {(member) => (
-        <text fg={theme.text.base}>
-          <span style={{ fg: theme.text.muted }}>{member.icon} </span>
-          <span style={{ fg: member.colour[props.ctx.themeMode] }}>
-            {member.initial} {member.name}
-          </span>
-          <Show when={member.memberID === me()}>
-            <span style={{ fg: theme.text.muted }}> (you)</span>
-          </Show>
-        </text>
-      )}
+      {(member) => <text fg={plain ? theme.text.base : member.colour[props.ctx.themeMode]}>{label()?.(member)}</text>}
     </For>
   )
 
@@ -438,6 +428,7 @@ export function Chat(props: {
     return v.status === "failed" && v.room === sessionID ? v.reason : CONNECTING
   }
   const members = createMemo(() => roster(room()?.members ?? [], room()?.me ?? "", expanded()))
+  const label = createMemo(() => senderLabels(room()?.members ?? [], room()?.me ?? ""))
   const total = () => room()?.members.length ?? 0
   const rosterRows = () => chatLayout(rows(), members().people.length + Number(!!members().more)).roster - 1
   const rule = () => <text fg={plain ? theme.text.base : theme.border.base}>{"─".padEnd(props.width - 2, "─")}</text>
@@ -454,7 +445,7 @@ export function Chat(props: {
         }),
       )
       .catch(() => {
-        ctx.ui.toast.show({ message: "Couldn't save the room draft.", variant: "error" })
+        ctx.ui.toast.show({ message: "Couldn't save your draft. Copy anything you want to keep.", variant: "error" })
       })
   }
   let sending = false
@@ -516,8 +507,7 @@ export function Chat(props: {
         <For each={members().people}>
           {(member) => (
             <text fg={theme.text.base} wrapMode="none" truncate>
-              {member.icon} {member.initial} {member.name}
-              {member.memberID === room()?.me ? " (you)" : ""}
+              {label()(member)}
             </text>
           )}
         </For>
@@ -570,7 +560,7 @@ export function Chat(props: {
                   <Show when={header()}>
                     <box flexDirection="row" gap={1}>
                       <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
-                        <b>{`${m.from.icon} ${m.from.initial} ${mine() ? "You" : m.from.name}`}</b>
+                        <b>{label()(m.from, "message")}</b>
                       </text>
                       <text fg={muted()} flexShrink={0}>
                         {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}

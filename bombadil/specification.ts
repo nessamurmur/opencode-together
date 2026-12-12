@@ -3,12 +3,10 @@
 // in a fresh session with no model provider.
 import { always, eventually, next } from "@antithesishq/bombadil"
 import { actions, extract, type State, weighted } from "@antithesishq/bombadil/terminal"
-import { PALETTE } from "../src/palette.ts"
 
 export { exitSuccess, noReplacementChars } from "@antithesishq/bombadil/terminal/defaults"
 
-const NAME = "Bombadil"
-const ME = [`[B] ${NAME} (you)`, ...PALETTE.map((entry) => `${entry.icon} ${NAME[0]} ${NAME} (you)`)]
+const ME = "[B] Bombadil (you)"
 const CONNECTING = "Connecting to the room…"
 const CLEAR = "\u0015"
 const ENTER = "\r"
@@ -134,18 +132,18 @@ function hasErrorToast(state: State): boolean {
   return false
 }
 
-const isMember = (line: string) => /^(?:\S+ \S|\[\S\]) \S/u.test(line)
-const meInRoom = () => screen.current.room?.some((line) => ME.includes(line)) ?? false
+const isMember = (line: string) => /^\[\S\] \S/u.test(line)
+const meInRoom = () => screen.current.room?.includes(ME) ?? false
 /** The chat message in the prompt, about to be sent if the next key is Enter. */
 const typedChat = () => CHAT.exec(screen.current.input)?.[1] ?? null
 const pressedEnter = () => screen.current.typed === ENTER
 
 // Properties
 
-/** Whenever the room has joined, the local person is in its roster with their icon, initial, name and "(you)". */
+/** Whenever the room has joined, the local person is in its roster with their initial, name and "(you)". */
 export const localPersonAlwaysInRoster = always(() => {
   const room = screen.current.room
-  return room === null || room[0] === CONNECTING || room.some((line) => ME.includes(line))
+  return room === null || room[0] === CONNECTING || room.includes(ME)
 })
 
 /** While the room loads it says it is connecting; after that it lists people. It never shows an error instead. */
@@ -184,7 +182,7 @@ export const sentChatShowsInChatPanel = always(() => {
 export const openChatPanelKeepsMeAndInputOnScreen = always(() => {
   const { chatOpen, dialog, room, side } = screen.current
   if (!chatOpen || dialog || room?.[0] === CONNECTING) return true
-  return (room?.some((line) => ME.includes(line)) ?? false) && side.includes("Message the room")
+  return (room?.includes(ME) ?? false) && side.includes("Message the room")
 })
 
 /** The run opens the chat panel and sends chat into it, so the chat checks are never met by doing nothing. */
