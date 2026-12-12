@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
-import { botSection } from "../src/desktop/bots.js"
+import { botSection, botTarget, sessionList } from "../src/desktop/bots.js"
 
 class Element {
   children = []
@@ -75,4 +75,22 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     globalThis.document = previous
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("switching sidebar layouts keeps the session server and a draft never falls back to local bots", () => {
+  const client = {}
+  const location = { directory: "work" }
+  let current = { server: { client }, location }
+  const ctx = { sessions: { current: () => current }, servers: { get: () => ({ client: {} }) } }
+  const tabs = { matches: (selector) => selector.includes('[data-slot="vertical-tabs"]') }
+  const recent = { matches: (selector) => selector.includes('[data-slot="sidebar-recent"]') }
+  const target = (node) => botTarget(ctx, sessionList(node))
+
+  expect(target(tabs).client).toBe(client)
+  expect(target(recent).list).toBe(recent)
+  expect(target(recent).client).toBe(client)
+  expect(target(recent).location).toBe(location)
+  current = undefined
+  expect(target(recent)).toBeUndefined()
+  expect(target(tabs)).toBeUndefined()
 })

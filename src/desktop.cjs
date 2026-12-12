@@ -301,19 +301,27 @@ function botSection(ctx, rpc, location) {
   };
   return { section, refresh: () => refresh() };
 }
+function sessionList(node) {
+  const selector = '[data-slot="vertical-tabs"], [data-slot="sidebar-recent"]';
+  return node.matches?.(selector) ? node : node.querySelector?.(selector);
+}
+function botTarget(ctx, list) {
+  const session = ctx.sessions.current();
+  if (list && session)
+    return { list, client: session.server.client, location: session.location };
+}
 function registerBots(ctx) {
   const { Style, createKeyed } = require("@opencode/plugin/gui");
   const { createSignal, onCleanup } = require("solid-js");
   ctx.add(Style, css2);
-  const selector = '[data-slot="vertical-tabs"]';
-  const [sidebar, setSidebar] = createSignal(document.querySelector(selector));
+  const [sidebar, setSidebar] = createSignal(sessionList(document));
   const observer = new MutationObserver((changes) => {
     if (sidebar()?.isConnected)
       return;
     setSidebar(null);
     for (const change of changes) {
       for (const node of change.addedNodes) {
-        const list = node.matches?.(selector) ? node : node.querySelector?.(selector);
+        const list = sessionList(node);
         if (list?.isConnected)
           return setSidebar(list);
       }
@@ -321,14 +329,7 @@ function registerBots(ctx) {
   });
   observer.observe(document.body, { childList: true, subtree: true });
   onCleanup(() => observer.disconnect());
-  createKeyed(() => {
-    const list = sidebar();
-    if (!list)
-      return;
-    const session = ctx.sessions.current();
-    const server = session?.server ?? ctx.servers.get("sidecar");
-    return server && { list, client: server.client, location: session?.location };
-  }, ({ list, client, location }) => {
+  createKeyed(() => botTarget(ctx, sidebar()), ({ list, client, location }) => {
     const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
     const { section, refresh } = botSection(ctx, rpc, location);
     list.before(section);
