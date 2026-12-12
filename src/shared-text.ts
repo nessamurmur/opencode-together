@@ -12,6 +12,7 @@ declare module "../vendor/yjs/yjs.cjs" {
     clientID: number
   }
   function getState(store: Y.Doc["store"], clientID: number): number
+  function decodeUpdate(update: Uint8Array): { structs: { id: { client: number } }[] }
   function encodeStateVector(doc: Y.Doc): Uint8Array
   function encodeStateAsUpdate(doc: Y.Doc, vector: Uint8Array): Uint8Array
 }
