@@ -1,6 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
 import { type NewRoutine, routines, serializeBotWrites } from "./routines.ts"
-import { automations } from "./routines-automation.ts"
 import type { botHandlers } from "./server.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -21,15 +20,6 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       if (!(await handlers.listBots({})).bots.some((bot) => bot.id === id))
         throw new Error("Routines belong to the active bot chat.")
     })
-  }
-
-  async function cancelRoutines(id: string) {
-    const api = automations(ctx, id)
-    const scheduled = await api.list().catch((error) => {
-      if (error?._tag === "Session.NotFoundError") return []
-      throw error
-    })
-    for (const item of scheduled) await api.delete(item.id)
   }
 
   await ctx.tool.transform((tools) => {
@@ -79,8 +69,14 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
   })
   return {
     ...handlers,
+    async createBot(input: unknown) {
+      const bot = await handlers.createBot(input)
+      await routines(ctx, bot.id).initialize()
+      return bot
+    },
     deleteBot(input: unknown) {
       const { id } = input as { id: string }
+      const cancelRoutines = () => routines(ctx, id).cancelAll()
       return serializeBotWrites(id, () => handlers.deleteBot(input, { cancelRoutines }))
     },
   }

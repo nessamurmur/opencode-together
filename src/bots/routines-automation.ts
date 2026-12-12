@@ -30,8 +30,12 @@ export function automations(ctx: AutomationHost, botID: string) {
   }
 
   return {
-    async list() {
-      return (await api.list({ sessionID })).map(owned).filter((item) => item !== undefined)
+    async list({ includeOrphans = false } = {}) {
+      const rows = await api.list({ sessionID }).catch((error) => {
+        if (includeOrphans && error?._tag === "Session.NotFoundError") return api.list()
+        throw error
+      })
+      return rows.map(owned).filter((item) => item !== undefined)
     },
     async create({ name, schedule, prompt }: NewRoutine) {
       const item = owned(

@@ -59,6 +59,16 @@ test("deleteBot keeps the bot available when cancellation fails", async () => {
   expect(ctx.rows).toHaveLength(0)
 })
 
+test("deleteBot keeps bots with hidden schedules when automations are off", async () => {
+  const { ctx, rpc, bot } = await scheduledBot()
+  ctx.experimental.automation.list = async () => {
+    throw Object.assign(new Error("disabled"), { _tag: "Automation.DisabledError" })
+  }
+  await expect(rpc.deleteBot({ id: bot.id })).rejects.toThrow("disabled")
+  expect((await rpc.listBots({})).bots).toEqual([bot])
+  expect(ctx.rows).toHaveLength(1)
+})
+
 test("two sessions can save bots with the same name and delete only the selected bot", async () => {
   const dir = await directory()
   const first = localBotStore(dir)

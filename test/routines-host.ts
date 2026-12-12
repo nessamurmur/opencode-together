@@ -34,8 +34,11 @@ export function host() {
       rows.splice(index, 1)
     },
   }
-  const storage: Pick<Plugin.Context["storage"], "get" | "set"> = {
+  const storage: Pick<Plugin.Context["storage"], "get" | "set" | "remove"> = {
     get: async (key) => saved.get(key),
+    async remove(key) {
+      saved.delete(key)
+    },
     async set(key, value) {
       saved.set(key, structuredClone(value))
     },
