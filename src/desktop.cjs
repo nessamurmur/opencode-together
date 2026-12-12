@@ -97,6 +97,37 @@ var import_node_child_process = require("node:child_process");
 var import_node_crypto = require("node:crypto");
 var import_node_os = require("node:os");
 var import_node_readline = require("node:readline");
+
+// src/invite-link.ts
+var PAGE = "https://nessamurmur.github.io/opencode-together/#";
+function inviteOrigin(url) {
+  const host = /^https?:\/\/(\[[\da-f:.]+\]|[a-z\d.-]+)(?::[1-9]\d{0,4})?\/?$/i.exec(url)?.[1];
+  if (!host || !URL.canParse(url))
+    return;
+  if (!host.startsWith("[") && host.split(".").some((label) => !/^[a-z\d]([a-z\d-]{0,61}[a-z\d])?$/i.test(label)))
+    return;
+  const { hostname, protocol, port } = new URL(url);
+  if (!host.startsWith("[") && hostname !== host.toLowerCase())
+    return;
+  return `${protocol}//${hostname}:${port || (protocol === "https:" ? "443" : "80")}`;
+}
+function checksum(text) {
+  let hash = 2166136261;
+  for (const char of text)
+    hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return (hash >>> 0).toString(16);
+}
+function inviteLink({ origin, code, sessionID }) {
+  const server = inviteOrigin(origin);
+  if (!server || !/^ses_[\w-]+$/.test(sessionID))
+    return;
+  if (!/^[\w-]{21}[AQgw]$/.test(code))
+    return;
+  const pairing = `${server}/auth/connect/${code}?session=${sessionID}`;
+  return `${PAGE}${pairing}&check=${checksum(pairing)}`;
+}
+
+// src/host.ts
 var warning = "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands.";
 function networks(interfaces = import_node_os.networkInterfaces()) {
   const choices = [{ kind: "This machine only", address: "127.0.0.1" }];
@@ -113,15 +144,6 @@ function networks(interfaces = import_node_os.networkInterfaces()) {
     }
   }
   return choices;
-}
-function handoff(url, code, id) {
-  if (!code || !/^[\w-]+$/.test(code) || !/^ses[\w-]+$/.test(id))
-    throw new Error("Invalid invite");
-  return [
-    `(i='#${url},${code},${id}'; IFS=,; set -- \${i#*#};`,
-    'r=$(curl -fsS "$1/auth/connect/$2") && t=$(printf %s "$r" | jq -er .token) &&',
-    'OPENCODE_PASSWORD="$t" opencode --server "$1" --session "$3")'
-  ].join(" ");
 }
 async function startHost(address, directory, command = ["opencode"]) {
   if (!networks().some((item) => item.address === address))
@@ -161,7 +183,10 @@ async function startHost(address, directory, command = ["opencode"]) {
     };
     const { data } = await post("session");
     const { code } = await post("pair");
-    return { line: handoff(url, code, data.id), stop };
+    const line = inviteLink({ origin: url, code, sessionID: data.id });
+    if (!line)
+      throw new Error("Invalid invite");
+    return { line, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -200,14 +225,10 @@ function withHost(plugin) {
           if (busy)
             return;
           busy = true;
+          const window2 = ctx.windows.get(caller.window);
           const show = async (message, buttons, detail) => {
-            const { response } = await dialog.showMessageBox(ctx.windows.get(caller.window), {
-              message,
-              detail,
-              buttons,
-              cancelId: buttons.length - 1
-            });
-            return response;
+            const options = { message, buttons, detail, cancelId: buttons.length - 1 };
+            return (await dialog.showMessageBox(window2, options)).response;
           };
           try {
             if (room) {
@@ -220,7 +241,8 @@ function withHost(plugin) {
             }
             const choices = networks();
             const labels = choices.map(({ kind, address }) => `${kind} · ${address}`);
-            const response = await show("Host a room", [...labels, "Cancel"], "Guests get full server access and can run commands.");
+            const access = "Guests get full server access and can run commands.";
+            const response = await show("Host a room", [...labels, "Cancel"], access);
             const network = choices[response];
             if (!network)
               return;
@@ -231,7 +253,7 @@ function withHost(plugin) {
               return hosted.stop();
             room = hosted;
             clipboard.writeText(room.line);
-            await show("Room hosted. Invite copied.", ["OK"], `Send this line privately. Your guest has 5 minutes to paste it in bash or sh with curl, jq and OpenCode. It works once.
+            await show("Room hosted. Invite copied.", ["OK"], `Send this link privately. It works once within 5 minutes.
 
 ${room.line}
 
@@ -246,6 +268,118 @@ Choose Host a room again to stop sharing and discard the temporary session.`);
       return () => room?.stop();
     }
   };
+}
+
+// src/tui/address.ts
+var CGNAT = 0x64400000n;
+var V4 = [
+  ["loopback", 0x7f000000n, 8],
+  ["unknown", 0n, 8],
+  ["private", 0x0a000000n, 8],
+  ["private", 0xac100000n, 12],
+  ["private", 0xc0a80000n, 16],
+  ["private", 0xa9fe0000n, 16],
+  ["private", CGNAT, 10]
+];
+var V6 = [
+  ["loopback", 1n, 128],
+  ["unknown", 0n, 128],
+  ["unknown", 0xfe80n << 112n, 10],
+  ["private", 0xfc00n << 112n, 7]
+];
+var lookup = (ranges, width, ip) => ranges.find(([, base, bits]) => ip >> width - BigInt(bits) === base >> width - BigInt(bits))?.[0] ?? "public";
+var OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+var DOTTED = new RegExp(`^${OCTET}\\.${OCTET}\\.${OCTET}\\.${OCTET}$`);
+var parseV4 = (text) => {
+  const parts = DOTTED.exec(text)?.slice(1);
+  return parts?.reduce((ip, part) => ip << 8n | BigInt(part), 0n);
+};
+var parseV6 = (text) => {
+  if (!/^[\da-f:.]+$/i.test(text))
+    return;
+  const groups = (side) => side === "" ? [] : side.split(":").flatMap((group) => {
+    if (!group.includes("."))
+      return [BigInt(`0x${group}`)];
+    const v4 = parseV4(group);
+    return v4 === undefined ? [-1n] : [v4 >> 16n, v4 & 0xffffn];
+  });
+  const [head = "", tail] = text.split("::");
+  const left = groups(head);
+  const right = tail === undefined ? [] : groups(tail);
+  const all = [...left, ...Array(8 - left.length - right.length).fill(0n), ...right];
+  return all.includes(-1n) ? undefined : all.reduce((ip, group) => ip << 16n | group, 0n);
+};
+var TAILNET = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+ts\.net$/;
+var host = (name) => {
+  if (name === "localhost")
+    return "loopback";
+  if (name.startsWith("[")) {
+    const ip = parseV6(name.slice(1, -1));
+    if (ip === undefined)
+      return "unknown";
+    return ip >> 32n === 0xffffn ? lookup(V4, 32n, ip & 0xffffffffn) : lookup(V6, 128n, ip);
+  }
+  const ip = parseV4(name);
+  if (ip !== undefined)
+    return lookup(V4, 32n, ip);
+  return TAILNET.test(name) ? "private" : "unknown";
+};
+var AUTHORITY = /^(https?):\/\/(\[[^\]]*\]|[^/?#:@[\]]*)(?::\d*)?(?:[/?#]|$)/i;
+function classify(url) {
+  const match = AUTHORITY.exec(url);
+  if (!match || !URL.canParse(url))
+    return "unknown";
+  const [, scheme = "", name = ""] = match;
+  const address = host(name.toLowerCase());
+  if (address === "loopback")
+    return address;
+  return scheme.toLowerCase() === "https" ? "https" : address;
+}
+function isTailnet(origin) {
+  const name = new URL(origin).hostname;
+  const ip = parseV4(name);
+  if (ip !== undefined)
+    return ip >> 22n === CGNAT >> 22n;
+  return TAILNET.test(name) || name.startsWith("[fd7a:115c:a1e0:");
+}
+
+// src/tui/invite.ts
+var LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN.";
+var REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone.";
+var BAD_PUBLIC_URL = "Use an HTTP or HTTPS server address without credentials, a path, a query or a fragment.";
+function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }) {
+  if (!sessionID)
+    return { kind: "refused", message: "Open a session before you invite someone." };
+  const wanted = publicUrl?.trim();
+  const origins = (wanted ? [wanted] : urls).map(inviteOrigin).filter((url) => url !== undefined);
+  if (wanted && !origins.length)
+    return { kind: "refused", message: BAD_PUBLIC_URL };
+  const local = origins.every((url) => classify(url) === "loopback");
+  const origin = local ? origins[0] : origins.find(isTailnet) ?? origins.find((url) => classify(url) === "https") ?? origins.find((url) => classify(url) === "private");
+  if (!origin)
+    return { kind: "refused", message: REFUSED };
+  if (!insecure && classify(origin) === "private")
+    return { kind: "lan", message: `${LAN_WARNING} To continue, run /invite --insecure.` };
+  const line = inviteLink({ origin, code, sessionID });
+  if (!line)
+    return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." };
+  const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
+  const scope = local ? " This link works only on this machine." : "";
+  const summary = `Share privately. This link works once within ${minutes} minutes. The guest gets full server access, including files and commands.${scope}`;
+  const terminal = [
+    `(link='${line}'; t=$(curl -qgfsS -H 'Accept: application/json' "\${link#*#}") &&`,
+    `t=$(printf '%s' "$t" | jq -er '.token | strings') && [ -n "$t" ] ||`,
+    `{ echo 'Pairing failed. Check curl and jq and ask for a new invite.' >&2; exit 1; };`,
+    `OPENCODE_PASSWORD="$t" opencode --server '${origin}' --session '${sessionID}')`
+  ].join(" ");
+  const message = `${summary}
+
+Terminal (copy as one line)
+${terminal}
+
+Desktop link
+${line}`;
+  return { kind: "line", line, terminal, summary, message };
 }
 
 // src/desktop/tabs.js
@@ -315,11 +449,50 @@ function statusText(state) {
     return;
   return state.unavailable ? waiting.unavailable : waiting[state.status];
 }
+async function desktopInvite(session, confirm) {
+  const { client, url } = session.server;
+  const [{ urls }, { code, expires_in }] = await Promise.all([client.server.info(), client.server.pair()]);
+  const publicUrl = /^https:\/\//i.test(url) ? url : undefined;
+  const input = { urls, publicUrl, code, expiresInSeconds: expires_in, sessionID: session.id };
+  const made = invite(input);
+  if (made.kind !== "lan")
+    return made;
+  return await confirm() ? invite({ ...input, insecure: true }) : undefined;
+}
 function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
   const { room, drafts, key } = seat;
   const mobile = panel.placement() === "mobile";
   const icon = (name) => ctx.ui.Icon({ name });
-  const empty = el("div", "empty", icon("speech-bubble"), el("p", "", "Only you are here.", el("br"), "To bring someone in, run ", el("code", "", "/invite"), "."));
+  const empty = el("div", "empty", icon("speech-bubble"), el("p", "", "Only you are here. Select Invite to share this room."));
+  const share = el("button", "more", "Invite");
+  share.onclick = async () => {
+    const session = ctx.sessions.current();
+    if (session?.key !== key)
+      return;
+    share.disabled = true;
+    try {
+      const made = await desktopInvite(session, () => ctx.dialogs.confirm({ title: "Do you trust this network?", description: LAN_WARNING, confirm: "Copy link" }));
+      if (!made || ctx.sessions.current()?.key !== key)
+        return;
+      if (made.kind !== "line")
+        return ctx.toast.show({ title: made.message, variant: "error" });
+      await ctx.system.copy(made.line);
+      const terminal = await ctx.dialogs.confirm({
+        title: "Invite link copied",
+        description: made.summary,
+        cancel: "Done",
+        confirm: "Copy terminal command"
+      });
+      if (terminal) {
+        await ctx.system.copy(made.terminal);
+        ctx.toast.show({ title: "Terminal command copied", variant: "success" });
+      }
+    } catch {
+      ctx.toast.show({ title: "Could not copy an invite. Check the server and clipboard access.", variant: "error" });
+    } finally {
+      share.disabled = false;
+    }
+  };
   const exit = el("button", "back", icon("arrow-left"), "Back to session");
   exit.ariaLabel = "Back to session";
   const close = el("button", "close", icon("chevron-right"));
@@ -359,7 +532,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     }
   };
   const { tabs, select } = tabStrip(pages, show);
-  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), tabs, ...Object.values(pages));
+  const header = el("header", "", el("b", "", "Room"), count, share, close);
+  root.replaceChildren(exit, note, header, tabs, ...Object.values(pages));
   const shortcut = (event) => {
     if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
       return;

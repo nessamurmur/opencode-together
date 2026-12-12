@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
 import { startHost } from "../src/host.ts"
+import { parseInvite } from "../src/invite-link.ts"
 import { type Snapshot, Together } from "../src/rpc.ts"
 
 const home = mkdtempSync(join(tmpdir(), "together-host-"))
@@ -25,7 +26,10 @@ const cleanup: (() => Promise<void>)[] = []
 async function joinRoom() {
   const { line, stop } = await startHost("127.0.0.1", home)
   cleanup.push(stop)
-  const [origin, code, room] = line.split("'")[1].slice(1).split(",")
+  const invite = parseInvite(line)
+  assert(invite)
+  const { origin, code, sessionID: room } = invite
+  assert((await fetch(`${origin}/api/info`)).status === 401)
   const redeem = () => fetch(`${origin}/auth/connect/${code}`)
   const response = await redeem()
   assert(response.ok)

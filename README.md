@@ -2,39 +2,29 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early.** Slice 1 works: a host runs `opencode serve` with this plugin, runs `/invite` in the terminal UI, and a teammate joins with one pasted line. Both see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. The OpenCode Desktop app shows the roster and chat too. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
+**Status: early.** You can invite a teammate and join a room from the terminal or Desktop. You see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
 
 ## Install
 
 You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the folder is the plugin.
 
+Put the plugin in your OpenCode config's `plugins` folder.
+
+```sh
+git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
+```
+
+If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI loads the plugin from this folder. Listing it again in `opencode.jsonc` causes a duplicate plugin error.
+
 ### On the host
 
-1. Put the plugin in your OpenCode config's `plugins` folder:
+Run `/host` in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [Desktop guest](#join-from-desktop) you trust with full server access.
 
-   ```sh
-   git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
-   ```
-
-   If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI part loads only from this folder, not from a `plugins` entry in `opencode.jsonc`. Do not list it in both places, or OpenCode refuses it as a duplicate.
-
-2. Start a server your teammate can reach, with a password:
-
-   ```sh
-   OPENCODE_PASSWORD='a long password' opencode serve --hostname 100.64.0.1 --port 4096
-   ```
-
-   Use an address your teammate can reach, such as your VPN (for example Tailscale) or local network address. `--hostname 0.0.0.0` listens on every network interface. Nobody else needs this password.
-
-3. Open the terminal UI against your server, from the project you want to share:
-
-   ```sh
-   OPENCODE_PASSWORD='a long password' opencode --server http://100.64.0.1:4096
-   ```
+Hosting starts a separate temporary session. Your current session stays open. Run the same command again and choose **Stop sharing** to disconnect the guest and discard the temporary session.
 
 ### On a teammate's machine
 
-Your teammate needs OpenCode, `curl` and `jq`, and the same plugin folder in their own config, because the terminal UI part runs on their machine:
+Install OpenCode CLI or Desktop and the same plugin in your own config. For the terminal, install `curl` and `jq` too.
 
 ```sh
 git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
@@ -44,27 +34,32 @@ Without it they can still connect, but they see no roster or chat.
 
 ## Invite and join
 
-1. **Host:** open the session you want to share and run `/invite`. It shows one line to send to a teammate, and copies it to your clipboard if your terminal allows that. The line holds a one-time pairing link. It works once, within 5 minutes.
-2. Send the line to one teammate, over a channel only they can read.
-3. **Teammate:** paste the line into `bash` or `sh` and press Enter. It trades the link for a session token with `curl` and `jq`, then opens the terminal UI in the host's session with that token in `OPENCODE_PASSWORD`. Nobody types a password, and the token is not printed or saved. The directory you run it from does not need to exist on the host.
+**Invite only someone you trust.** Guests get full server access. They can read and change files, run commands, and prompt the agent. The link works once within five minutes. Access continues after the link expires.
 
-If the link was already used or has expired, the line stops with "Could not use this invite" and the host runs `/invite` again.
+Open the session you want to share. Run `/invite` in the terminal or select **Room** then **Invite** in Desktop. Send one invite privately.
 
-**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust.
+- For a Desktop guest, send the copied link. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
+- For a terminal guest, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog. Send that command.
 
-On a plain `http://` address, the token an invite hands out crosses the network unencrypted. So `/invite` only makes a line for:
+The command contains the same link. Once a guest joins, neither works again. If the code expires or someone uses it first, ask for a new invite.
 
-- any `https://` address
-- this machine
-- a private network: a local network (10.x, 172.16–31.x, 192.168.x), IPv4 link-local (169.254.x.x), Tailscale (100.64.0.0/10 or a `*.ts.net` name), or IPv6 unique-local (fc00::/7)
+### Join from the terminal
 
-On any other plain `http://` address, it makes no line and says why. That covers public addresses, host names it can't tell are private, and IPv6 link-local addresses (fe80::/10), which need an interface name a URL can't carry. To make the line anyway, run `/invite --insecure`.
+Check that you trust the host and review the command. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
 
-A plain `http://` line that leaves this machine still crosses the network unencrypted, so `/invite` warns you. Send it over a VPN or a network you trust.
+### Join from Desktop
+
+Copy everything after the first `#` in the link. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session. The site does not open Desktop yet.
+
+### Choose a network
+
+Invites prefer Tailscale. To choose a specific network, bind the server to its address when you start it. A loopback link works only on the host machine.
+
+Plain HTTP exposes the pairing code and guest credential to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
 
 ### Names, roster and chat
 
-Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before pasting the line. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
+Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before starting the terminal UI. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
 
 The session sidebar and `/room` list the people in the room. To chat while the agent works, use these terminal commands.
 
@@ -127,13 +122,11 @@ Install the same plugin folder on the Desktop machine. Open a session and choose
 - Enter sends. Shift+Enter adds a line. Esc returns to the session prompt. Each session keeps its own unsent draft on this device.
 - Drag the divider to resize chat between 320 and 420 pixels. If there isn't room for chat and 480 pixels of session, chat opens on its own screen. Below 768 pixels use the mobile **Room** tab. Choose **Back to session** to return.
 
-`/invite` makes a line for the terminal UI only.
-
 ### Behind an https proxy
 
 If your server sits behind an https reverse proxy, such as Caddy, nginx, Cloudflare Tunnel or `tailscale serve`, the server only knows its own plain `http://` address, so `/invite` either refuses it or hands out a plain `http://` address that skips your proxy. Set `OPENCODE_TOGETHER_PUBLIC_URL` to the proxy's address where you start the terminal UI, and `/invite` uses that address instead of the server's own.
 
-The proxy must pass every path through to the server.
+Desktop uses the HTTPS address you connected to. The proxy must pass every path through to the server.
 
 ```sh
 OPENCODE_PASSWORD='a long password' opencode serve --hostname 127.0.0.1 --port 4096
@@ -143,7 +136,7 @@ OPENCODE_TOGETHER_PUBLIC_URL=https://opencode.example.com OPENCODE_PASSWORD='a l
 
 With `tailscale serve 4096` instead of Caddy, set it to your machine's tailnet name, such as `https://host.example.ts.net`.
 
-The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. An `https://` address gets a line with no warning. A plain `http://` address goes through the same checks as the server's own addresses above. If the value is not a valid address, `/invite` says so and makes no line.
+The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. The same network checks apply. An invalid address stops the invite.
 
 ## What it will do
 

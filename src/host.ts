@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { networkInterfaces } from "node:os"
 import { createInterface } from "node:readline"
+import { inviteLink } from "./invite-link.ts"
 
 export const warning =
   "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands."
@@ -21,15 +22,6 @@ export function networks(interfaces: Record<string, Interface[] | undefined> = n
     }
   }
   return choices
-}
-
-function handoff(url: string, code: string, id: string) {
-  if (!code || !/^[\w-]+$/.test(code) || !/^ses[\w-]+$/.test(id)) throw new Error("Invalid invite")
-  return [
-    `(i='#${url},${code},${id}'; IFS=,; set -- \${i#*#};`,
-    'r=$(curl -fsS "$1/auth/connect/$2") && t=$(printf %s "$r" | jq -er .token) &&',
-    'OPENCODE_PASSWORD="$t" opencode --server "$1" --session "$3")',
-  ].join(" ")
 }
 
 export async function startHost(address: string, directory: string, command: readonly string[] = ["opencode"]) {
@@ -69,7 +61,9 @@ export async function startHost(address: string, directory: string, command: rea
     }
     const { data } = (await post("session")) as { data: { id: string } }
     const { code } = (await post("pair")) as { code: string }
-    return { line: handoff(url, code, data.id), stop }
+    const line = inviteLink({ origin: url, code, sessionID: data.id })
+    if (!line) throw new Error("Invalid invite")
+    return { line, stop }
   } catch (error) {
     await stop()
     throw error

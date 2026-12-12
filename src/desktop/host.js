@@ -29,14 +29,10 @@ export function withHost(plugin) {
         async open(directory, caller) {
           if (busy) return
           busy = true
+          const window = ctx.windows.get(caller.window)
           const show = async (message, buttons, detail) => {
-            const { response } = await dialog.showMessageBox(ctx.windows.get(caller.window), {
-              message,
-              detail,
-              buttons,
-              cancelId: buttons.length - 1,
-            })
-            return response
+            const options = { message, buttons, detail, cancelId: buttons.length - 1 }
+            return (await dialog.showMessageBox(window, options)).response
           }
           try {
             if (room) {
@@ -49,11 +45,8 @@ export function withHost(plugin) {
             }
             const choices = networks()
             const labels = choices.map(({ kind, address }) => `${kind} · ${address}`)
-            const response = await show(
-              "Host a room",
-              [...labels, "Cancel"],
-              "Guests get full server access and can run commands.",
-            )
+            const access = "Guests get full server access and can run commands."
+            const response = await show("Host a room", [...labels, "Cancel"], access)
             const network = choices[response]
             if (!network) return
             if (network.kind === "LAN" && (await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning)) !== 0)
@@ -65,7 +58,7 @@ export function withHost(plugin) {
             await show(
               "Room hosted. Invite copied.",
               ["OK"],
-              `Send this line privately. Your guest has 5 minutes to paste it in bash or sh with curl, jq and OpenCode. It works once.\n\n${room.line}\n\nChoose Host a room again to stop sharing and discard the temporary session.`,
+              `Send this link privately. It works once within 5 minutes.\n\n${room.line}\n\nChoose Host a room again to stop sharing and discard the temporary session.`,
             )
           } catch {
             await show("Could not host a room.", ["OK"])

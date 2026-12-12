@@ -17,12 +17,8 @@ export function registerHost(ctx: Plugin.Context) {
     busy = true
     try {
       if (stop) {
-        if (
-          await dialog.confirm({
-            title: "Stop sharing?",
-            message: "Disconnect everyone and discard this temporary session.",
-          })
-        ) {
+        const message = "Disconnect everyone and discard this temporary session."
+        if (await dialog.confirm({ title: "Stop sharing?", message })) {
           await stop()
           stop = undefined
           toast.show({ message: "Stopped sharing the room.", variant: "success" })
@@ -44,7 +40,7 @@ export function registerHost(ctx: Plugin.Context) {
       const invite = dialog.alert({
         title: "Room hosted",
         message:
-          "Send this line privately. Your guest has 5 minutes to paste it in bash or sh with curl, jq and OpenCode. It works once. Guests get full server access and can run commands.\n\n" +
+          "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands.\n\n" +
           room.line +
           (copied ? "\n\nCopied if your terminal allows it." : "") +
           "\n\nRun /host again to stop sharing and discard the temporary session.",
@@ -52,7 +48,7 @@ export function registerHost(ctx: Plugin.Context) {
       dialog.set({ size: "xlarge" })
       await invite
     } catch {
-      toast.show({ message: "Could not host a room. Check that OpenCode is on your PATH.", variant: "error" })
+      toast.show({ message: "Could not start the room server or create an invite.", variant: "error" })
     } finally {
       busy = false
     }
