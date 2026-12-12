@@ -12,6 +12,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - In `/host` or Desktop's **Host a room**, choose **Share beyond my network** to invite a guest over Tailscale Funnel. Funnel stays off until you confirm.
 
+- Watch the 59-second video on the landing page to see how to host a room, invite a teammate, join, chat, and share an edited summary. It has narration, music, and captions.
 - In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
 
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.

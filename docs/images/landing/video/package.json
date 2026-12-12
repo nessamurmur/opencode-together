@@ -1,0 +1,11 @@
+{
+  "name": "together-video",
+  "private": true,
+  "scripts": {
+    "render": "node render.mjs",
+    "mux": "bash mux.sh"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
