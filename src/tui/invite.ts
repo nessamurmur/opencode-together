@@ -24,8 +24,12 @@ export type Invite =
 
 const SAFE: ReadonlySet<Address> = new Set(["private", "https"])
 
-export const REFUSED =
-  "No invite made. This server's address uses plain HTTP and is not a known private address, so the session token could cross the internet unencrypted. Put the server behind https or on a private network such as Tailscale, then run /invite again. To invite over plain HTTP anyway, run /invite --insecure."
+// Three lines: what happened, how to fix it, the override. The dialog keeps single newlines as line breaks.
+export const REFUSED = [
+  "No invite made. This server is on plain HTTP at an address that isn't known to be private, so the token could cross the internet unencrypted.",
+  "To fix it, put the server behind https or on a private network such as Tailscale, then run /invite again.",
+  "To invite over plain HTTP anyway, run /invite --insecure.",
+].join("\n")
 
 export const BAD_PUBLIC_URL =
   "No invite made. OPENCODE_TOGETHER_PUBLIC_URL must be an http:// or https:// address with a host and an optional port, such as https://opencode.example.com, and nothing else: no user name, password, path, query or #fragment. Fix it and restart OpenCode, or unset it to invite to this server's own address."

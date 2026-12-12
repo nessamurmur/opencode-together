@@ -214,6 +214,7 @@ test("the refusal says why, what to do instead and how to override", () => {
   expect(REFUSED).toContain("could cross the internet unencrypted")
   expect(REFUSED).toContain("https or on a private network such as Tailscale")
   expect(REFUSED).toContain("/invite --insecure")
+  expect(REFUSED.split("\n")).toHaveLength(3)
 })
 
 test("--insecure on a public plain-HTTP address gives the line with the plain-HTTP warning", () => {
