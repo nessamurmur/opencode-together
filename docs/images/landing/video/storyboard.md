@@ -1,0 +1,22 @@
+# Picture plan
+
+The threads follow the site's three person colours. The faces, large type and moving dots are illustrations. All app pixels come from the crops in `takes/`. Each beat lifts away over a quarter second unless the faces carry through.
+
+| Beat | Start   | Picture and transition                                                                                                                       |
+| ---- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | 00:00.0 | The fox asks the opening question. An underline sweeps under the last two words as the turtle arrives.                                       |
+| 2    | 00:03.6 | The pair glides together. The owl joins above the title. Take the poster at 6.4 seconds, before the client names appear.                     |
+| 3    | 00:10.2 | Desktop search appears beside the command name. Step through `pal5`, `pal6`, `pal7`, `pal9`, then `host`. Reveal the terminal command below. |
+| 4    | 00:14.4 | Enlarge the redacted confirmation in `hosted`. Slide it out and give the access warning the whole frame.                                     |
+| 5    | 00:22.2 | Type the command between the faces. The link placeholder arrives in mint. Hold on the reminder to check the address.                         |
+| 6    | 00:28.8 | Show the roster in `desktop`. Move the pair above the picture and zoom in on Sam's question.                                                 |
+| 7    | 00:34.2 | Cut to the terminal Chat tab in `reply`. The answer sits directly below Sam's question.                                                      |
+| 8    | 00:39.0 | Shrink the command to the left. Bring up `ask` beside it so viewers can read who sees the chat.                                              |
+| 9    | 00:46.2 | Centre the terminal editor. Step through `edit0` to `edit4` as the teammate adds the condition for clearing a draft.                         |
+| 10   | 00:50.4 | Cut to `sent`. Hold the actual message in the coding session.                                                                                |
+| 11   | 00:55.0 | Return to the three faces and title. Hold the invitation to install until 00:59.                                                             |
+
+## Sources
+
+- Desktop search uses the one-step host recording at 13.4 to 14 seconds. The confirmation comes from its first still, with the invite already hidden. The Room panel comes from the invite recording at 13.3 seconds.
+- The terminal shots use OpenCode 2.5.1 with the plugin from main at `9f034c5`. A second client sent Sam's question. A local test provider supplied the sample draft. The terminal ran the real chat, summary, edit and submit flow. The crops use the captured terminal cells and colours rendered in xterm.js. Desktop and terminal are separate takes of the same example.

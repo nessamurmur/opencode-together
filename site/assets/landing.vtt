@@ -1,0 +1,82 @@
+WEBVTT
+
+00:00.320 --> 00:02.330 line:2%
+How often do you ask a teammate,
+
+00:02.370 --> 00:03.480 line:2%
+"Can you take a look?"
+
+00:03.800 --> 00:06.590 line:2%
+With OpenCode Together,
+you can share one session,
+
+00:06.630 --> 00:09.980 line:2%
+even if you use the terminal
+and they use Desktop.
+
+00:10.350 --> 00:12.380 line:2%
+Choose Host a room on Desktop,
+
+00:12.420 --> 00:14.290 line:2%
+or type slash host in the terminal.
+
+00:14.650 --> 00:16.990 line:2%
+The link works once, within five minutes.
+
+00:17.090 --> 00:19.510 line:2%
+Share it privately
+with someone you trust.
+
+00:19.710 --> 00:21.980 line:2%
+Guests get full server access.
+
+00:22.340 --> 00:23.550 line:2%
+To join in the terminal,
+
+00:23.590 --> 00:26.200 line:2%
+type slash join and paste the link.
+
+00:26.280 --> 00:28.670 line:2%
+Check the server address
+before confirming.
+
+00:29.030 --> 00:30.790 line:2%
+You can see who's here.
+
+00:30.830 --> 00:34.020 line:2%
+Sam asks if we can keep drafts
+when the page reloads.
+
+00:34.470 --> 00:36.110 line:2%
+Talk it through in room chat.
+
+00:36.150 --> 00:38.830 line:2%
+The coding agent never sees
+that conversation.
+
+00:39.130 --> 00:40.520 line:2%
+Agreed on a fix?
+
+00:40.560 --> 00:43.030 line:2%
+Type slash summary in the terminal.
+
+00:43.070 --> 00:45.990 line:2%
+A separate model reads the chat
+and writes a summary.
+
+00:46.350 --> 00:48.220 line:2%
+You add a detail the chat missed:
+
+00:48.260 --> 00:50.260 line:2%
+drafts should clear once they're sent.
+
+00:50.490 --> 00:51.820 line:2%
+Press Enter.
+
+00:51.860 --> 00:54.770 line:2%
+The coding agent gets only
+your edited summary.
+
+00:55.170 --> 00:58.290 line:2%
+Install OpenCode Together
+and invite a teammate.
