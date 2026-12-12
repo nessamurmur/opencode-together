@@ -22,8 +22,12 @@ export type Invite =
 
 const SAFE: ReadonlySet<Address> = new Set(["private", "https"])
 
-export const REFUSED =
-  "No invite made. This server's address uses plain HTTP and is not a known private address, so the session token could cross the internet unencrypted. Put the server behind https or on a private network such as Tailscale, then run /invite again. To invite over plain HTTP anyway, run /invite --insecure."
+// Three lines: what happened, how to fix it, the override. The dialog keeps single newlines as line breaks.
+export const REFUSED = [
+  "No invite made. This server is on plain HTTP at an address that isn't known to be private, so the token could cross the internet unencrypted.",
+  "To fix it, put the server behind https or on a private network such as Tailscale, then run /invite again.",
+  "To invite over plain HTTP anyway, run /invite --insecure.",
+].join("\n")
 
 /** Quotes one word for a POSIX shell. */
 const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
