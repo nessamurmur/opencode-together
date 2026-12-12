@@ -100,9 +100,10 @@ function room() {
 
 test("an editor joining during open appears before either member types", async () => {
   const r = room()
-  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await using screen = await testRender(r.render, { width: 45, height: 8 })
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("Editing · Ada, Bo")
+  expect(screen.captureCharFrame()).toContain("Summarize chat")
   expect(r.fake.created).toHaveLength(0)
   screen.mockInput.pressKey("RETURN")
   await screen.flush()

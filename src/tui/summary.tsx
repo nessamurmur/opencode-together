@@ -1,6 +1,7 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { TextareaRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
 import type { RoomKey, SummaryEvent } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
@@ -196,6 +197,8 @@ function SummaryEditor(props: {
   mount: (editor?: TextareaRenderable) => void
 }) {
   const { ctx, draft } = props
+  const dimensions = useTerminalDimensions()
+  const spacing = () => (dimensions().height >= 18 ? 1 : 0)
   let editor: TextareaRenderable
   onCleanup(() => props.mount())
   createEffect(() => {
@@ -210,7 +213,7 @@ function SummaryEditor(props: {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
   })
   return (
-    <box gap={1} paddingY={1} flexGrow={1} minHeight={0}>
+    <box gap={spacing()} paddingY={spacing()} flexGrow={1} minHeight={0}>
       <text fg={ctx.theme.text.base}>
         <b>Editing</b> · {draft.editors}
       </text>
@@ -218,7 +221,9 @@ function SummaryEditor(props: {
         <text fg={accent(ctx)}>{draft.note}</text>
       </Show>
       <Show when={!draft.text}>
-        <text fg={muted(ctx)}>Type together or let a separate model summarize the room chat.</text>
+        <Show when={spacing() > 0}>
+          <text fg={muted(ctx)}>Type together or let a separate model summarize the room chat.</text>
+        </Show>
         <text fg={accent(ctx)} ref={press(props.summarize)}>
           <b>{props.writing ? "Writing a summary…" : "[Summarize chat · Enter]"}</b>
         </text>
