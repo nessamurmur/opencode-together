@@ -35,8 +35,8 @@ Each run prints `Model checking completed. No error has been found.`, each mutan
 | `Room.cfg`             | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
 | `RoomChat.cfg`         | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
 | `RoomView.cfg`         | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
-| `RoomLiveness.cfg`     | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 17    | ~25 s |
-| `RoomMutant*.cfg` (×4) | each stops at its first violation                                                           | under 1,000     | 5–8   | ~1 s  |
+| `RoomLiveness.cfg`     | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
+| `RoomMutant*.cfg` (×4) | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
 
 The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -108,7 +108,7 @@ The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMe
 
 ## Coverage record
 
-Synced with `src/` at commit `40d0886` (`main`).
+Synced with `src/` at commit `2ec5799` (`main`).
 
 | TLA+                                                       | Code                                                                                                                                                             |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -124,7 +124,7 @@ Synced with `src/` at commit `40d0886` (`main`).
 | `Merge`, `Newest`, `view`                                  | `src/tui/view.ts` `merge` (by id, sorted by time then id, newest 500); `src/desktop.cjs` `mergeMessages`                                                         |
 | `Snapshot(c)`                                              | reconnect: beat, then the `snapshot` handler, merged into the view; on `not_member` the client joins again                                                       |
 | `Disconnect(c)`, `Crash(c)`                                | the client's calls stop reaching the host; the process ends without `leave`                                                                                      |
-| `Prompt(c)`                                                | a person prompting the model; the only step that writes `session`                                                                                                |
+| `Prompt(c)`                                                | a person prompting the model, including the text they edited in `/summary` (`src/summary.ts` `forAgent`); the only step that writes `session`                    |
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
