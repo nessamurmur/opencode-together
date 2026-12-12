@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { onCleanup } from "solid-js"
 import { FunnelError, funnelLabel, publicWarning } from "../funnel.ts"
-import { hostChoices, startHost, warning } from "../host.ts"
+import { hostChoices, inviteWarning, startHost, warning } from "../host.ts"
 import { parseInvite } from "../invite-link.ts"
 import { classify } from "./address.ts"
 import { invite } from "./invite.ts"
@@ -21,6 +21,13 @@ export function registerHost(ctx: Plugin.Context) {
     dialog.set({ size: "xlarge" })
     return notice
   }
+  const showInvite = (title: string, line: string) => {
+    const copied = ctx.renderer.copyToClipboardOSC52(line) ? "Copied if your terminal allows it. " : ""
+    const again = room?.funnel
+      ? "Run /host again to join, get a new guest invite, or stop sharing."
+      : "Run /host again to join or stop sharing."
+    return show(title, `${inviteWarning}\n\n${line}\n\n${copied}${again}`)
+  }
   const run = async () => {
     if (busy) return
     busy = true
@@ -30,11 +37,18 @@ export function registerHost(ctx: Plugin.Context) {
           title: "Your temporary room",
           options: [
             { title: "Join in another terminal", value: "join" },
-            ...(room.funnel ? [{ title: "Turn off Funnel", description: "Keep the room local", value: "off" }] : []),
+            ...(room.funnel
+              ? [
+                  { title: "New guest invite", value: "invite" },
+                  { title: "Turn off Funnel", description: "Keep the room local", value: "off" },
+                ]
+              : []),
             { title: "Stop sharing", description: "Disconnect and discard session", value: "stop" },
           ],
         })
-        if (action === "off") {
+        if (action === "invite") {
+          await showInvite("New guest invite", await room.inviteGuest())
+        } else if (action === "off") {
           await room.funnel?.stop()
           toast.show({ message: "Funnel is off. The room is local.", variant: "success" })
         } else if (action === "stop") {
@@ -68,10 +82,7 @@ export function registerHost(ctx: Plugin.Context) {
       if (share && !(await dialog.confirm({ title: "Make this server public?", message: publicWarning }))) return
       room = await startHost(network.address, process.cwd(), undefined, share)
       if (closed) return room.stop()
-      const copied = ctx.renderer.copyToClipboardOSC52(room.line) ? "Copied if your terminal allows it. " : ""
-      const access =
-        "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands."
-      await show("Room hosted", `${access}\n\n${room.line}\n\n${copied}Run /host again to join or stop sharing.`)
+      await showInvite("Room hosted", room.line)
     } catch (error) {
       const message =
         error instanceof FunnelError ? error.message : "Could not start the room server or create an invite."

@@ -526,6 +526,7 @@ function inviteLink({ origin, code, sessionID }) {
 
 // src/host.ts
 var warning = "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands.";
+var inviteWarning = "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands.";
 function networks(interfaces = import_node_os.networkInterfaces()) {
   const choices = [{ kind: "This machine only", address: "127.0.0.1" }];
   for (const [name, entries] of Object.entries(interfaces)) {
@@ -600,11 +601,17 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
         throw new Error("Invalid invite");
       return line;
     };
-    const line = await pair(funnel?.origin ?? url);
-    if (sharePublicly && !funnel)
-      throw new FunnelError("Funnel closed before the room was ready. Try again.");
+    const inviteGuest = async () => {
+      if (!funnel)
+        throw new FunnelError("Funnel is off.");
+      const line = await pair(funnel.origin);
+      if (!funnel)
+        throw new FunnelError("Funnel closed before the invite was ready.");
+      return line;
+    };
     return {
-      line,
+      line: sharePublicly ? await inviteGuest() : await pair(url),
+      inviteGuest,
       pair: () => pair(url),
       get funnel() {
         return funnel;
@@ -654,18 +661,30 @@ function withHost(plugin) {
             const options = { message, buttons, detail, cancelId: buttons.length - 1 };
             return (await dialog.showMessageBox(window2, options)).response;
           };
+          const showInvite = (title, line) => {
+            clipboard.writeText(line);
+            const again = room.funnel ? "Choose Host a room again to join, get a new guest invite, or stop sharing." : "Choose Host a room again to join the room or stop sharing.";
+            return show(title, ["OK"], `${inviteWarning}
+
+${line}
+
+${again}`);
+          };
           try {
             if (room) {
               const detail = "Stopping disconnects everyone and discards this temporary session.";
-              const buttons = ["Copy my pairing link", "Stop sharing"];
+              const buttons = ["Copy my pairing link"];
               if (room.funnel)
-                buttons.push("Turn off Funnel");
-              const choice = await show("Your room", [...buttons, "Cancel"], detail);
-              if (buttons[choice] === "Turn off Funnel")
+                buttons.push("New guest invite", "Turn off Funnel");
+              buttons.push("Stop sharing", "Cancel");
+              const action = buttons[await show("Your room", buttons, detail)];
+              if (action === "New guest invite")
+                await showInvite("Guest invite copied.", await room.inviteGuest());
+              if (action === "Turn off Funnel")
                 await room.funnel?.stop();
-              if (choice === 0)
+              if (action === "Copy my pairing link")
                 clipboard.writeText((await room.pair()).split("#")[1]);
-              if (choice === 1) {
+              if (action === "Stop sharing") {
                 await room.stop();
                 room = undefined;
               }
@@ -686,14 +705,7 @@ function withHost(plugin) {
             if (caller.signal.aborted)
               return hosted.stop();
             room = hosted;
-            clipboard.writeText(room.line);
-            const again = "Choose Host a room again to join the room or stop sharing.";
-            const detail = `Send this link privately. It works once within 5 minutes.
-
-${room.line}
-
-${again}`;
-            await show("Room hosted. Invite copied.", ["OK"], detail);
+            await showInvite("Room hosted. Invite copied.", room.line);
           } catch (error) {
             await show(error instanceof FunnelError ? error.message : "Could not host a room.", ["OK"]);
           } finally {

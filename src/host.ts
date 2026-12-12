@@ -8,6 +8,9 @@ import { inviteLink } from "./invite-link.ts"
 export const warning =
   "Use only a trusted LAN. Anyone on the network could intercept the unencrypted connection and gain full server access, including the ability to run commands."
 
+export const inviteWarning =
+  "Send this link privately. It works once within 5 minutes. Guests get full server access and can run commands."
+
 type Interface = { family: string; address: string; internal: boolean }
 
 export function networks(interfaces: Record<string, Interface[] | undefined> = networkInterfaces()) {
@@ -88,10 +91,15 @@ export async function startHost(
       if (!line) throw new Error("Invalid invite")
       return line
     }
-    const line = await pair(funnel?.origin ?? url)
-    if (sharePublicly && !funnel) throw new FunnelError("Funnel closed before the room was ready. Try again.")
+    const inviteGuest = async () => {
+      if (!funnel) throw new FunnelError("Funnel is off.")
+      const line = await pair(funnel.origin)
+      if (!funnel) throw new FunnelError("Funnel closed before the invite was ready.")
+      return line
+    }
     return {
-      line,
+      line: sharePublicly ? await inviteGuest() : await pair(url),
+      inviteGuest,
       pair: () => pair(url),
       get funnel() {
         return funnel
