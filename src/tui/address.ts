@@ -1,7 +1,5 @@
 // Where an invite's session token would travel. Pure: no DNS, no network.
 
-import { isIPv6 } from "node:net"
-
 /**
  * - `loopback`: only this machine.
  * - `private`: a private, IPv4 link-local, CGNAT (Tailscale) or unique-local IP, or a `*.ts.net` name.
@@ -13,6 +11,7 @@ export type Address = "loopback" | "private" | "https" | "public" | "unknown"
 
 type Range = readonly [Address, bigint, number]
 
+const CGNAT = 0x64400000n
 const V4: readonly Range[] = [
   ["loopback", 0x7f000000n, 8],
   ["unknown", 0n, 8],
@@ -20,7 +19,7 @@ const V4: readonly Range[] = [
   ["private", 0xac100000n, 12],
   ["private", 0xc0a80000n, 16],
   ["private", 0xa9fe0000n, 16],
-  ["private", 0x64400000n, 10],
+  ["private", CGNAT, 10],
 ]
 const V6: readonly Range[] = [
   ["loopback", 1n, 128],
@@ -43,7 +42,7 @@ const parseV4 = (text: string) => {
 }
 
 const parseV6 = (text: string) => {
-  if (!isIPv6(text)) return undefined
+  if (!/^[\da-f:.]+$/i.test(text)) return undefined
   const groups = (side: string) =>
     side === ""
       ? []
@@ -84,4 +83,12 @@ export function classify(url: string): Address {
   const address = host(name.toLowerCase())
   if (address === "loopback") return address
   return scheme.toLowerCase() === "https" ? "https" : address
+}
+
+/** A validated origin on Tailscale's IPv4 or IPv6 range, or a MagicDNS name. */
+export function isTailnet(origin: string) {
+  const name = new URL(origin).hostname
+  const ip = parseV4(name)
+  if (ip !== undefined) return ip >> 22n === CGNAT >> 22n
+  return TAILNET.test(name) || name.startsWith("[fd7a:115c:a1e0:")
 }

@@ -70,7 +70,7 @@ const host = gs.oneOf(
   gs.text({ maxSize: 20 }),
 )
 
-test("plain HTTP on a public or unknown address never gets a line without --insecure", () =>
+test("plain HTTP on a public or unknown address never gets a link, even with LAN consent", () =>
   hegel.test((tc) => {
     const urls = tc.draw(
       gs.arrays(
@@ -83,9 +83,6 @@ test("plain HTTP on a public or unknown address never gets a line without --inse
     const classes = urls.map(classify)
     tc.note(`classes: ${classes.join(", ")}`)
     if (!classes.every((address) => address === "public" || address === "unknown")) return
-    if (!insecure || !urls.every((url) => URL.canParse(url))) {
-      expect(invite({ urls, code: "c0de", expiresInSeconds: 300, insecure: false }).kind).toBe("refused")
-      return
-    }
-    expect(invite({ urls, code: "c0de", expiresInSeconds: 300, insecure }).kind).toBe("line")
+    const result = invite({ urls, code: "A".repeat(22), sessionID: "ses_room", expiresInSeconds: 300, insecure })
+    expect(result.kind).toBe("refused")
   }))

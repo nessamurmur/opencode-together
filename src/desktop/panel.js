@@ -1,3 +1,4 @@
+import { invite, LAN_WARNING } from "../tui/invite.ts"
 import { el } from "./dom.js"
 import { draftText, problemText, submitDraft } from "./draft.js"
 import { tabStrip } from "./tabs.js"
@@ -32,8 +33,33 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     "div",
     "empty",
     icon("speech-bubble"),
-    el("p", "", "Only you are here.", el("br"), "To bring someone in, run ", el("code", "", "/invite"), "."),
+    el("p", "", "Only you are here. Select Invite to share this room."),
   )
+  const share = el("button", "more", "Invite")
+  share.onclick = async () => {
+    const session = ctx.sessions.current()
+    if (session?.key !== key) return
+    share.disabled = true
+    try {
+      const server = session.server.client.server
+      const [{ urls }, { code, expires_in }] = await Promise.all([server.info(), server.pair()])
+      const input = { urls, code, expiresInSeconds: expires_in, sessionID: session.id }
+      let made = invite(input)
+      if (made.kind === "lan") {
+        const title = "Do you trust this network?"
+        if (!(await ctx.dialogs.confirm({ title, description: LAN_WARNING, confirm: "Copy link" }))) return
+        made = invite({ ...input, insecure: true })
+      }
+      if (ctx.sessions.current()?.key !== key) return
+      if (made.kind !== "line") return ctx.toast.show({ title: made.message, variant: "error" })
+      await ctx.system.copy(made.line)
+      ctx.toast.show({ title: "Invite link copied", description: made.summary, variant: "success" })
+    } catch {
+      ctx.toast.show({ title: "Could not copy an invite. Check the server and clipboard access.", variant: "error" })
+    } finally {
+      share.disabled = false
+    }
+  }
   const exit = el("button", "back", icon("arrow-left"), "Back to session")
   exit.ariaLabel = "Back to session"
   const close = el("button", "close", icon("chevron-right"))
@@ -73,7 +99,13 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     }
   }
   const { tabs, select } = tabStrip(pages, show)
-  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), tabs, ...Object.values(pages))
+  root.replaceChildren(
+    exit,
+    note,
+    el("header", "", el("b", "", "Room"), count, share, close),
+    tabs,
+    ...Object.values(pages),
+  )
   const shortcut = (event) => {
     if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
       return

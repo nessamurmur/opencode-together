@@ -1,7 +1,5 @@
-import { type Address, classify } from "./address.ts"
-
-// The one shell line a host pastes to a teammate. It holds a one-time pairing link, never a token: the
-// teammate's shell trades the link for a session token and hands it to OpenCode in OPENCODE_PASSWORD.
+import { inviteLink, inviteOrigin } from "../invite-link.ts"
+import { classify, isTailnet } from "./address.ts"
 
 export type InviteInput = {
   /** The server's own URLs, from `server.info()`. */
@@ -13,91 +11,38 @@ export type InviteInput = {
   readonly expiresInSeconds: number
   /** The room to open on arrival. */
   readonly sessionID?: string
-  /** The host ran `/invite --insecure`: plain HTTP on a public or unknown address is allowed. */
   readonly insecure?: boolean
 }
 
-/** Only an invite of kind `line` has a line to send. */
 export type Invite =
-  | { readonly kind: "line"; readonly line: string; readonly message: string }
-  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "line"; readonly line: string; readonly summary: string; readonly message: string }
+  | { readonly kind: "refused" | "lan"; readonly message: string }
 
-const SAFE: ReadonlySet<Address> = new Set(["private", "https"])
+export const LAN_WARNING = "This LAN uses plain HTTP. Anyone who reads the code can gain full server access."
+export const REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone."
+export const BAD_PUBLIC_URL =
+  "OPENCODE_TOGETHER_PUBLIC_URL must be an HTTP or HTTPS origin without credentials, a path, a query or a fragment."
 
-// Three lines: what happened, how to fix it, the override. The dialog keeps single newlines as line breaks.
-export const REFUSED = [
-  "No invite made. This server is on plain HTTP at an address that isn't known to be private, so the token could cross the internet unencrypted.",
-  "To fix it, put the server behind https or on a private network such as Tailscale, then run /invite again.",
-  "To invite over plain HTTP anyway, run /invite --insecure.",
-].join("\n")
-
-// Three lines, like REFUSED. It never echoes the setting's value.
-export const BAD_PUBLIC_URL = [
-  "No invite made. OPENCODE_TOGETHER_PUBLIC_URL isn't a usable address.",
-  "It must be only a scheme, a host and an optional port, such as https://opencode.example.com, with no user name, password, path, query or #fragment.",
-  "Fix it and restart OpenCode, or unset it to invite to this server's own address.",
-].join("\n")
-
-// A scheme, then a host and an optional port with nothing after them but one slash. No `@`, so no credentials.
-const ORIGIN_ONLY = /^https?:\/\/[^/?#@\\\s]+\/?$/i
-
-/** Quotes one word for a POSIX shell. */
-const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
-
-export function invite({ publicUrl, ...input }: InviteInput): Invite {
+export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
+  if (!sessionID) return { kind: "refused", message: "Open a session before you invite someone." }
   const wanted = publicUrl?.trim()
-  if (!wanted) return fromUrls(input)
-  // Braces in a host are curl's URL-globbing syntax: curl would stop before redeeming the invite.
-  if (!ORIGIN_ONLY.test(wanted) || !URL.canParse(wanted) || /[{}]/.test(new URL(wanted).hostname))
-    return { kind: "refused", message: BAD_PUBLIC_URL }
-  // The public URL stands in for the server's own, so it goes through the same checks and never mixes with them.
-  return fromUrls({ ...input, urls: [wanted] })
-}
+  const origins = (wanted ? [wanted] : urls).map(inviteOrigin).filter((url) => url !== undefined)
+  if (wanted && !origins.length) return { kind: "refused", message: BAD_PUBLIC_URL }
 
-function fromUrls({ urls, code, expiresInSeconds, sessionID, insecure }: Omit<InviteInput, "publicUrl">): Invite {
-  const reachable = urls.filter((url) => classify(url) !== "loopback")
-  // Safe addresses first. The rest only with the override, public ones before those we cannot vouch for.
-  const safe = reachable.filter((url) => SAFE.has(classify(url)))
-  const rest = reachable.filter((url) => !SAFE.has(classify(url)))
-  const usable = insecure
-    ? [
-        ...safe,
-        ...rest.filter((url) => classify(url) === "public"),
-        ...rest.filter((url) => classify(url) !== "public"),
-      ]
-    : safe
-  const base = (reachable.length === 0 ? urls[0] : usable[0])?.replace(/\/+$/, "")
-  if (!base)
-    return { kind: "refused", message: urls.length === 0 ? "This server has no address to invite to." : REFUSED }
-  const link = `${new URL(base).origin}/auth/connect/${encodeURIComponent(code)}`
+  const local = origins.every((url) => classify(url) === "loopback")
+  const origin = local
+    ? origins[0]
+    : (origins.find(isTailnet) ??
+      origins.find((url) => classify(url) === "https") ??
+      origins.find((url) => classify(url) === "private"))
+  if (!origin) return { kind: "refused", message: REFUSED }
+  if (!insecure && classify(origin) === "private" && !isTailnet(origin))
+    return { kind: "lan", message: `${LAN_WARNING} If you trust this network, run /invite --insecure.` }
+
+  const line = inviteLink({ origin, code, sessionID })
+  if (!line) return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." }
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60))
-  const failed = `Could not use this invite. It works once, within ${minutes} minutes, and needs curl and jq. Ask the host for a new one.`
-  const open = ["opencode", "--server", shellQuote(base), ...(sessionID ? ["--session", shellQuote(sessionID)] : [])]
-  // A subshell keeps the token out of the teammate's own shell; only OpenCode's environment gets it. curl's
-  // status is checked on its own because jq 1.6 accepts empty input.
-  const line =
-    `(t=$(curl -fsS -H 'accept: application/json' ${shellQuote(link)}) && t=$(printf '%s' "$t" | jq -er .token)` +
-    ` || { echo ${shellQuote(failed)} >&2; exit 1; }; OPENCODE_PASSWORD="$t" ${open.join(" ")})`
-  const notes = [
-    reachable.length === 0
-      ? "This server only listens on this machine, so the line works here and nowhere else. To invite someone on another machine, restart it with `opencode serve --hostname <an address they can reach>`."
-      : undefined,
-    usable.length > 1
-      ? `If your teammate cannot reach ${base}, replace it in both places with one of: ${usable
-          .slice(1)
-          .map((url) => url.replace(/\/+$/, ""))
-          .join(", ")}.`
-      : undefined,
-    reachable.length > 0 && new URL(base).protocol === "http:"
-      ? "This address uses plain HTTP, so the token the line fetches crosses the network unencrypted. Use it over a VPN or a network you trust."
-      : undefined,
-  ].filter((note) => note !== undefined)
-  const message = [
-    `Send this line to one teammate. It works once, within the next ${minutes} minutes, and opens ${sessionID ? "this room" : "this server"} with no password.`,
-    line,
-    "Anyone who joins this way has the same full access to this server as you: they can read and change files, run commands and prompt the agent. Only send it to someone you trust.",
-    "Your teammate needs curl, jq, and OpenCode with this plugin in their plugins folder.",
-    ...notes,
-  ].join("\n\n")
-  return { kind: "line", line, message }
+  const scope = local ? " This link works only on this machine." : ""
+  const summary = `Share privately. This link works once within ${minutes} minutes. The guest gets full server access, including files and commands.${scope}`
+  return { kind: "line", line, summary, message: `${summary}\n\n${line}` }
 }
