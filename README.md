@@ -76,7 +76,7 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 
 The host stores room chat. A separate model reads it when you choose **Summarize chat** or run `/summary` with an empty draft. Only the summary you send reaches the coding agent.
 
-In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. In **Chat**, type a message and press **Enter**. Everyone on the server can watch the reply stream in and read the conversation after a restart. The bot can only chat. It uses the provider and project instructions of the first project that opens it. **Tab** cycles through **Chat**, **Routines**, **Computer**, and **Reports**. **Alt+1** to **Alt+4** pick a tab. **Esc** goes back to the list.
+In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. In **Chat**, type a message and press **Enter**. Everyone on the server can watch the reply stream in and read the conversation after a restart. The bot uses the provider and project instructions of the first project that opens it. **Tab** cycles through **Chat**, **Routines**, **Computer**, and **Reports**. **Alt+1** to **Alt+4** pick a tab. **Esc** goes back to the list.
 
 By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a `workDir` that only the SSH account can write to. The `bots` subdirectory must be private to that account. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
 
@@ -84,9 +84,11 @@ Temporary rooms ignore `OPENCODE_TOGETHER_BOT_HOST`. Each room starts with an em
 
 In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot or **Delete** to remove one. Select a bot to open **Chat**. Press **Enter** to send a message. Desktop and the terminal show the same live reply and saved history. The same keys work while **Bots** has focus.
 
-Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request. Regular bot chat still has no tools.
+Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request.
 
 Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts on a temporary server with a scripted model. The test plugin lets a bot create, list, pause, and delete its own routines. It accepts intervals of at least 15 minutes and reserves up to 96 runs per bot per UTC day.
+
+In **Chat**, ask a bot to save a fact, search its notes, or create, list, pause, and delete routines. The terminal and Desktop show each tool call. Bots cannot use native OpenCode tools.
 
 ### Switch room tabs
 
