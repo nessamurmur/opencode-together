@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- The room merges edits to the same summary version in a consistent order, even when teammates type at the same spot.
 - Temporary rooms keep their bots separate from the regular server's bots. Deleting a room bot leaves the regular server's chat agents intact.
 - You can save and list bots over SSH even when the shell prints a startup notice that ends with a NUL byte.
 

@@ -11,9 +11,7 @@ function orders<T>(items: T[]): T[][] {
   return items.flatMap((item, i) => orders(items.toSpliced(i, 1)).map((rest) => [item, ...rest]))
 }
 
-// Read the base once. Skip deleted characters and emit replacements at the end of their ranges.
-// Writers at the same gap may tie in any order, but all replicas must choose the same one.
-function render(base: string, edits: TextDiff[]) {
+function expectedForTieOrder(base: string, edits: TextDiff[]) {
   let result = ""
   for (let i = 0; i <= base.length; i++) {
     for (const edit of edits) if (edit.start + edit.remove === i) result += edit.insert
@@ -22,19 +20,19 @@ function render(base: string, edits: TextDiff[]) {
   return result
 }
 
-function merge(base: string, edits: TextDiff[]) {
+function merge(base: string, edits: (TextDiff & { writer?: number })[]) {
   const room = new Map()
-  const writer = join(room, "room", "Author", 0)
+  const author = join(room, "room", "Author", 0)
   const source = new SharedText()
-  const initial = source.append([], writer, { version: "", diff: { start: 0, remove: 0, insert: base } })
+  const initial = source.append([], author, { version: "", diff: { start: 0, remove: 0, insert: base } })
   if (!initial) throw new Error("Rejected base")
   const { version } = source.view
-  const changes = edits.map((diff, i) => ({ seat: join(room, "room", String(i), 0), diff }))
-  const deliveries = orders(changes)
+  const writers = edits.map((_, i) => join(room, "room", String(i), 0))
+  const changes = edits.map(({ writer, ...diff }, i) => ({ seat: writers[writer ?? i], diff }))
   const replica = new Y.Doc()
   let agreed: string | undefined
   try {
-    for (const order of deliveries) {
+    for (const order of orders(changes)) {
       const server = new SharedText(initial)
       let log = initial
       for (const { seat, diff } of order) {
@@ -71,7 +69,7 @@ test("concurrent edits converge in every delivery order and keep each insertion 
       return { start, remove: end - start, insert: tc.draw(text) }
     })
     const edits = tc.draw(gs.arrays(edit, { maxSize: 4 }), "edits")
-    const expected = orders(edits).map((order) => render(base, order))
+    const expected = orders(edits).map((order) => expectedForTieOrder(base, order))
     expect(expected).toContain(merge(base, edits))
   }))
 
@@ -102,7 +100,7 @@ test("deleting the first occurrence leaves the second one intact", () => {
     expect(
       merge(base, [
         { start: 0, remove: prefix.length, insert: "" },
-        { start: base.length - 1, remove: 0, insert: ", too" },
+        { writer: 0, start: base.length - 1, remove: 0, insert: ", too" },
         { start: 4, remove: word.length, insert: "" },
       ]),
     ).toBe(`new ${word}, too.`)
@@ -124,8 +122,33 @@ test("editing both sides of a long identifier keeps the entire new suffix", () =
   expect(
     merge(`Use ${phrase}${suffix}`, [
       { start: 0, remove: 3, insert: "Check" },
-      { start: 4 + phrase.length, remove: suffix.length, insert: " tomorrow. Meet in the hall." },
+      { writer: 0, start: 4 + phrase.length, remove: suffix.length, insert: " tomorrow. Meet in the hall." },
       { start: 4, remove: phrase.length, insert: "cat" },
     ]),
   ).toBe("Check cat tomorrow. Meet in the hall.")
+})
+
+test("different changes from one seat on the same version converge too", () => {
+  const edits = ["A", "B"].map((insert) => ({ writer: 0, start: 0, remove: 0, insert }))
+  expect(["AB", "BA"]).toContain(merge("", edits))
+})
+
+test("an occupied Yjs ID cannot turn a replacement into a deletion", () => {
+  const writer = join(new Map(), "room", "Ada", 0)
+  const source = new SharedText()
+  const log = source.append([], writer, { version: "", diff: { start: 0, remove: 0, insert: "a" } })
+  if (!log) throw new Error("Rejected base")
+  const change = { version: source.view.version, diff: { start: 0, remove: 1, insert: "b" } }
+  const branch = new SharedText(log)
+  branch.append(log, writer, change)
+  const occupied = new Y.Doc()
+  occupied.clientID = Number.parseInt(branch.view.version.slice(0, 13), 16) + 2 ** 52
+  occupied.getText("text").insert(0, "x")
+  const update = Buffer.from(Y.encodeStateAsUpdate(occupied)).toString("base64")
+  occupied.destroy()
+  const next = source.append(log, writer, { update })
+  if (!next) throw new Error("Rejected Yjs update")
+  const before = source.view
+  expect(source.append(next, writer, change)).toBeUndefined()
+  expect(source.view).toEqual(before)
 })
