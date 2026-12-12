@@ -1,35 +1,59 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { writeSummary } from "../src/tui/summarize.ts"
 import { fakeClient, LOCATION } from "../tests/property/support/summary.ts"
 
-test("The next summarizer start removes a killed run's summary and keeps user and running sessions", async () => {
-  const { client, created } = fakeClient()
-  const writing = Promise.withResolvers<void>()
-  client.experimental.session.wait = () => {
-    writing.resolve()
-    return new Promise(() => {})
+test("a second server preserves a live summary and removes it after the writer dies", async () => {
+  const state = await mkdtemp(join(tmpdir(), "summary-"))
+  const previous = process.env.XDG_STATE_HOME
+  process.env.XDG_STATE_HOME = state
+  const writer = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `
+    import { writeSummary } from "./src/tui/summarize.ts"
+    import { fakeClient, LOCATION } from "./tests/property/support/summary.ts"
+    const { client, created } = fakeClient()
+    client.experimental.session.wait = () => {
+      console.log(JSON.stringify(created[0].input))
+      return Bun.sleep(60000)
+    }
+    await writeSummary({ client, location: LOCATION, lines: [{ name: "Ana", text: "Private chat" }] })
+  `,
+    ],
+    { stdout: "pipe", env: { ...process.env, XDG_STATE_HOME: state } },
+  )
+  try {
+    const { value } = await writer.stdout.getReader().read()
+    const scratch = JSON.parse(new TextDecoder().decode(value))
+    const sessions = new Map([
+      ["ses_user", { id: "ses_user", title: scratch.title }],
+      ["ses_copy", { ...scratch, id: "ses_copy" }],
+      [scratch.id, scratch],
+    ])
+    const start = async () => {
+      const { client } = fakeClient()
+      Object.assign(client.session, {
+        list: async () => ({ data: [...sessions.values()], cursor: {} }),
+        active: async () => ({}),
+        remove: async ({ sessionID }: { sessionID: string }) => sessions.delete(sessionID),
+      })
+      await writeSummary({ client, location: LOCATION, lines: [{ name: "Sam", text: "New chat" }] })
+    }
+    await start()
+    expect(sessions.has(scratch.id)).toBe(true)
+    writer.kill("SIGKILL")
+    await writer.exited
+    await start()
+    expect([...sessions.keys()]).toEqual(["ses_user", "ses_copy"])
+  } finally {
+    if (!writer.killed) writer.kill()
+    await writer.exited
+    if (previous === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = previous
+    await rm(state, { recursive: true, force: true })
   }
-  void writeSummary({ client, location: LOCATION, lines: [{ name: "Ana", text: "Private chat" }] })
-  await writing.promise
-
-  // The TUI died before finally ran. Only the server's session records survive.
-  const scratch = created[0].input
-  const sessions = [
-    { id: "ses_user", title: scratch.title },
-    { ...scratch, id: "ses_copy" },
-    { ...scratch, id: "ses_live", metadata: { "together.summary": "ses_live" } },
-    { ...scratch, id: scratch.id ?? "ses_previous" },
-  ]
-  const session = {
-    list: async () => ({ data: [...sessions], cursor: {} }),
-    active: async () => ({ ses_live: { type: "running" } }),
-    remove: async ({ sessionID }: { sessionID: string }) => {
-      const index = sessions.findIndex((s) => s.id === sessionID)
-      if (index >= 0) sessions.splice(index, 1)
-    },
-  }
-  const next = fakeClient()
-  Object.assign(next.client.session, session)
-  await writeSummary({ client: next.client, location: LOCATION, lines: [{ name: "Sam", text: "New chat" }] })
-  expect(sessions.map((s) => s.id)).toEqual(["ses_user", "ses_copy", "ses_live"])
 })
