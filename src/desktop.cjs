@@ -180,6 +180,10 @@ function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine)
 }
 
+function draftText(raw) {
+  return raw.replace(/(?![\n\t])\p{Cc}/gu, "").trim()
+}
+
 const waiting = {
   connecting: "Connecting to the room…",
   offline: "Can't reach the room. Trying again…",
@@ -197,15 +201,19 @@ function statusText(state) {
  * A failed send puts the text back only if nothing new was typed. Resolves to the error, or undefined on success.
  * The host limits a message to 2,000 characters, counted as Unicode code points, so the field has no length limit.
  */
-async function submitDraft(field, say) {
-  const text = field.value.trim()
+async function submitDraft(field, say, saved) {
+  const raw = field.value
+  const text = draftText(raw)
   if (text === "") return undefined
   field.value = ""
   try {
     await say(text)
+    saved?.drafts.update((values) => {
+      if (values[saved.key] === raw) delete values[saved.key]
+    })
     return undefined
   } catch (error) {
-    if (field.value === "") field.value = text
+    if (field.value === "") field.value = raw
     return error ?? new Error("Could not send")
   }
 }
@@ -241,6 +249,9 @@ exports.default = {
     const { Schema } = require("effect")
     const [count, setCount] = createSignal(0)
     const [size, setSize] = createSignal(0)
+    // A send can finish after the session or its panel unmounts.
+    const drafts = ctx.storage.store("drafts", { schema: Schema.Record(Schema.String, Schema.String), initial: {} })
+    const divider = {}
     const key = "together:room"
     ctx.add(Style, css)
     const back = () => {
@@ -259,12 +270,7 @@ exports.default = {
       (session) => {
         const server = session.server
         const room = createRoom({ rpc: server.client.rpc(Together), room: session.id, location: session.location })
-        const draft = ctx.storage.store("draft", {
-          scope: { session },
-          schema: Schema.Struct({ text: Schema.String }),
-          initial: { text: "" },
-        })
-        const seat = { room, draft }
+        const seat = { room, drafts, key: session.key }
         let history
         setCount(0)
         room.subscribe(({ messages, members, status }) => {
@@ -325,7 +331,7 @@ exports.default = {
         const root = el("aside", "together-room")
         root.ariaLabel = "Room chat"
         createKeyed(active, (seat) => {
-          const view = createView({ ctx, seat, root, panel, back, setCount, createEffect, onCleanup })
+          const view = createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup })
           createKeyed(panel.visible, () => {
             seat.view = view
             view.show()
@@ -429,8 +435,8 @@ function el(tag, cls = "", ...children) {
   return node
 }
 
-function createView({ ctx, seat, root, panel, back, setCount, createEffect, onCleanup }) {
-  const { room, draft } = seat
+function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
+  const { room, drafts, key } = seat
   const mobile = panel.placement() === "mobile"
   const icon = (name) => ctx.ui.Icon({ name })
   const empty = el(
@@ -466,16 +472,17 @@ function createView({ ctx, seat, root, panel, back, setCount, createEffect, onCl
   let expanded = false
   let pinned = true
   function sync() {
-    const n = Array.from(input.value).length
-    send.disabled = !input.value.trim() || n > 2000 || room.state.status !== "joined"
+    const n = Array.from(draftText(input.value)).length
+    send.disabled = !n || n > 2000 || room.state.status !== "joined"
     hint.replaceChildren()
     if (n) hint.append("Enter sends · Shift+Enter new line")
     if (n >= 1800)
       hint.append(el("b", "", n > 2000 ? problemText({ type: "invalid_text" }) : `${2000 - n} characters left`))
   }
   createEffect(() => {
-    const text = draft.value?.text
-    if (text !== undefined && input.value !== text) {
+    if (!drafts.value) return
+    const text = drafts.value[key] ?? ""
+    if (input.value !== text) {
       input.value = text
       sync()
       input.scrollTop = input.scrollHeight
@@ -483,15 +490,19 @@ function createView({ ctx, seat, root, panel, back, setCount, createEffect, onCl
   })
   input.oninput = () => {
     sync()
-    draft.set({ text: input.value })
+    const text = input.value
+    drafts.update((values) => {
+      if (text) values[key] = text
+      else delete values[key]
+    })
   }
   send.onclick = async () => {
-    const pending = submitDraft(input, room.say)
-    input.oninput()
+    const pending = submitDraft(input, room.say, seat)
+    sync()
     input.focus()
     const problem = await pending
     error.textContent = problem ? problemText(problem) : ""
-    if (problem) input.oninput()
+    if (problem) sync()
   }
   root.onkeydown = (event) => {
     if (event.isComposing) return
@@ -569,23 +580,21 @@ function createView({ ctx, seat, root, panel, back, setCount, createEffect, onCl
   }
   createEffect(() => draw(room.state))
   onCleanup(room.subscribe(draw))
-  let preferred, applied
   root.classList.toggle("single", mobile)
   createEffect(() => {
     if (!panel.visible() || mobile) return root.classList.remove("solo")
     const row = root.closest("[data-pane-row]")
     if (!row) return
     const stored = ctx.layout.side.width("room") ?? 360
-    if (stored !== applied) preferred = stored
+    if (stored !== divider.applied) divider.preferred = stored
     const resize = () => {
       const width = row.clientWidth - parseFloat(getComputedStyle(row).columnGap)
-      const { session, chat } = desktopLayout(width, preferred)
+      const { session, chat } = desktopLayout(width, divider.preferred)
       root.classList.toggle("solo", !session)
       root.classList.toggle("single", !session)
-      if (session && stored !== chat) {
-        applied = chat
-        ctx.layout.side.resize("room", chat)
-      }
+      if (!session) return
+      divider.applied = chat
+      if (stored !== chat) ctx.layout.side.resize("room", chat)
     }
     const sizes = new ResizeObserver(resize)
     sizes.observe(row)

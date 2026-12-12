@@ -48,7 +48,11 @@ export function mergeMessages(current: readonly ChatMessage[], incoming: readonl
 
 export const MAX_MESSAGES: number
 
-export function submitDraft(field: { value: string }, say: (text: string) => Promise<void>): Promise<unknown>
+export function submitDraft(
+  field: { value: string },
+  say: (text: string) => Promise<void>,
+  saved?: { key: string; drafts: { update(mutate: (values: Record<string, string>) => void): void } },
+): Promise<unknown>
 
 export function problemText(error: unknown): string
 
