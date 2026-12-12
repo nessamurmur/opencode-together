@@ -1,0 +1,45 @@
+name: Bombadil
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  terminal-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # Bombadil 0.8.1, pinned with its checksum in bombadil/bun.lock.
+      - run: bun install --frozen-lockfile
+        working-directory: bombadil
+      - name: Install OpenCode 2.5.1
+        run: npm install --global @opencode/cli@2.5.1 && opencode --version
+      - name: Type-check the specification and launcher
+        run: node_modules/.bin/tsc -p bombadil
+      - name: Bombadil explores the terminal UI and checks the room rules
+        run: bombadil/check.sh
+        env:
+          TIME_LIMIT: 2m
+      - name: Bombadil explores a short terminal with 8 people in the room
+        run: bombadil/check.sh
+        env:
+          TIME_LIMIT: 1m
+          ROWS: 12
+          OTHERS: 7
+          OUT: bombadil/output-crowded
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bombadil-output
+          path: bombadil/output*

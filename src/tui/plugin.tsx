@@ -1,12 +1,12 @@
 import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
-import type { InputRenderable } from "@opentui/core"
+import type { BoxRenderable, InputRenderable } from "@opentui/core"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { invite } from "./invite.ts"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
-import { pickName, rosterOrder, type View } from "./view.ts"
+import { chatLayout, pickName, rosterOrder, type View } from "./view.ts"
 
 const PANEL = "together.chat"
 const CONNECTING = "Connecting to the room…"
@@ -223,7 +223,13 @@ export default Plugin.define({
   },
 })
 
-function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: string }) {
+function Roster(props: {
+  ctx: Plugin.Context
+  view: Accessor<View>
+  sessionID: string
+  /** Set in the chat panel: the rows the roster may take, heading included. It scrolls past that. */
+  rows?: number
+}) {
   const theme = props.ctx.theme
   const mine = createMemo(() => {
     const current = props.view()
@@ -242,9 +248,25 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
     return current?.status === "failed" ? current.reason : undefined
   })
 
+  const people = () => (
+    <For each={members()}>
+      {(member) => (
+        <text fg={theme.text.base}>
+          <span style={{ fg: theme.text.muted }}>{member.icon} </span>
+          <span style={{ fg: member.colour[props.ctx.themeMode] }}>
+            {member.initial} {member.name}
+          </span>
+          <Show when={member.memberID === me()}>
+            <span style={{ fg: theme.text.muted }}> (you)</span>
+          </Show>
+        </text>
+      )}
+    </For>
+  )
+
   return (
     <Show when={mine()}>
-      {/* In the chat panel, a message list taller than the panel would otherwise squeeze the roster down to its heading. */}
+      {/* Never shrinks, so a long chat history cannot squeeze it down to its heading. In the chat panel, `rows` caps it. */}
       <box flexShrink={0}>
         <text fg={theme.text.base}>
           <b>Room</b>
@@ -255,19 +277,9 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
         <Show when={reason()}>
           <text fg={theme.text.muted}>{reason()}</text>
         </Show>
-        <For each={members()}>
-          {(member) => (
-            <text fg={theme.text.base}>
-              <span style={{ fg: theme.text.muted }}>{member.icon} </span>
-              <span style={{ fg: member.colour[props.ctx.themeMode] }}>
-                {member.initial} {member.name}
-              </span>
-              <Show when={member.memberID === me()}>
-                <span style={{ fg: theme.text.muted }}> (you)</span>
-              </Show>
-            </text>
-          )}
-        </For>
+        <Show when={props.rows !== undefined} fallback={people()}>
+          <scrollbox height={Math.min(members().length, (props.rows ?? 0) - 1)}>{people()}</scrollbox>
+        </Show>
       </box>
     </Show>
   )
@@ -283,16 +295,33 @@ function Chat(props: {
 }) {
   const theme = props.ctx.theme
   let field: InputRenderable
+  const [rows, setRows] = createSignal(0)
   const messages = createMemo(() => {
     const current = props.view()
     return current.status === "joined" && current.room === props.sessionID ? current.messages : []
   })
+  const people = createMemo(() => {
+    const current = props.view()
+    return current.status === "joined" && current.room === props.sessionID ? current.members.length : 0
+  })
+  // Explicit row counts, because the flexible height of the message list came out a row too tall in short panels.
+  const layout = createMemo(() => chatLayout(rows(), people()))
 
   return (
-    <box flexGrow={1} minHeight={0} padding={1} gap={1}>
+    <box
+      ref={(value: BoxRenderable) => {
+        // Until the first layout the panel has no height. It starts one row under the terminal's top row.
+        setRows(value.ctx.height - 1)
+        value.onSizeChange = () => setRows(value.height)
+      }}
+      flexGrow={1}
+      minHeight={0}
+      padding={1}
+      gap={1}
+    >
       {/* The panel takes the sidebar's place, so the roster comes along. */}
-      <Roster ctx={props.ctx} view={props.view} sessionID={props.sessionID} />
-      <scrollbox flexGrow={1} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }}>
+      <Roster ctx={props.ctx} view={props.view} sessionID={props.sessionID} rows={layout().roster} />
+      <scrollbox height={layout().messages} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }}>
         <For each={messages()}>
           {(message) => (
             <text fg={theme.text.base} wrapMode="word">

@@ -1,0 +1,8 @@
+{
+  "name": "opencode-together-bombadil",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.1"
+  }
+}
