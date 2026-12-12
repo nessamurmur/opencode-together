@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
+
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
 
 - In Desktop's **Side tabs** layout, you can create, view, and delete the same bots you see in `/bots`.

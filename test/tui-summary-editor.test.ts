@@ -1,0 +1,167 @@
+import { expect, test } from "bun:test"
+import type { Plugin } from "@opencode/plugin/tui"
+import type { TextareaRenderable } from "@opentui/core"
+import "@opentui/solid/preload"
+import { PALETTE } from "../src/palette.ts"
+import type { Summary as Snapshot } from "../src/rpc.ts"
+import type { Seat } from "../src/tui/seat.ts"
+import { CODING, fakeClient, LOCATION } from "../tests/property/support/summary.ts"
+
+const { testRender } = await import("@opentui/solid")
+const { prepareStackTrace, stackTraceLimit } = Error
+const { createSummary, Summary } = await import("../src/tui/summary.tsx")
+Object.assign(Error, { prepareStackTrace, stackTraceLimit })
+
+const ada = { ...PALETTE[0], memberID: "a", initial: "A", name: "Ada" }
+const bo = { ...PALETTE[1], memberID: "b", initial: "B", name: "Bo" }
+
+function room(competingSummary?: string) {
+  const fake = fakeClient({ reply: "Keep drafts." })
+  const errors: string[] = []
+  const commands: string[] = []
+  const ctx = {
+    client: fake.client,
+    options: {},
+    data: { session: { get() {} } },
+    keymap: { dispatch: (command: string) => commands.push(command) },
+    ui: {
+      panel: { current() {}, open() {} },
+      toast: { show: ({ message }: { message: string }) => errors.push(message) },
+      router: { current: () => ({ type: "session", sessionID: CODING }) },
+      model: { current() {} },
+    },
+    theme: {
+      text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
+      background: { raised: { high: "#333333" } },
+    },
+  } as unknown as Plugin.Context
+  let latest: Snapshot = { draftID: "one", text: "", editors: [ada], version: "", update: "" }
+  const seat: Partial<Seat> = {
+    open: async () => {
+      const initial = latest
+      latest = { ...latest, editors: [ada, bo] }
+      return initial
+    },
+    snapshot: async () => ({ room: CODING, messages: [], members: [ada, bo], summary: latest }),
+    update: async (_, { diff, expectedVersion }) => {
+      if (competingSummary) {
+        latest = { ...latest, text: competingSummary, version: "bo" }
+        competingSummary = undefined
+      }
+      if (expectedVersion !== undefined && expectedVersion !== latest.version) return latest
+      if (!diff) throw new Error("Missing text diff")
+      const { text } = latest
+      const next = text.slice(0, diff.start) + diff.insert + text.slice(diff.start + diff.remove)
+      latest = { ...latest, text: next }
+      return latest
+    },
+    send: async () => {
+      latest = { ...latest, sentBy: ada, editors: [] }
+      return latest
+    },
+  }
+  const summary = createSummary({
+    ctx,
+    seat: () => seat as Seat,
+    name: () => "Ada",
+    location: async () => LOCATION,
+    select() {},
+    view: () => ({
+      status: "joined",
+      room: CODING,
+      me: ada.memberID,
+      members: [ada, bo],
+      messages: [{ from: bo, text: "Keep drafts after reload", id: "m", at: 1 }],
+    }),
+  })
+  let field: TextareaRenderable | undefined
+  const render = () =>
+    Summary({
+      ctx,
+      focused: true,
+      writing: false,
+      summarize: summary.sendSummary,
+      get draft() {
+        return summary.draft()
+      },
+      mount(editor) {
+        field = editor
+      },
+    })
+  return {
+    render,
+    summary,
+    fake,
+    commands,
+    errors,
+    field: () => field,
+    read: () => latest.text,
+    saved(text: string) {
+      latest = { ...latest, text }
+    },
+    remote(text: string) {
+      latest = { ...latest, text }
+      summary.receive({ room: CODING, summary: latest })
+    },
+  }
+}
+
+test("an editor joining during open appears before either member types", async () => {
+  const r = room()
+  await using screen = await testRender(r.render, { width: 45, height: 8 })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Editing · Ada, Bo")
+  expect(screen.captureCharFrame()).toContain("Summarize chat")
+  expect(r.fake.created).toHaveLength(0)
+  screen.mockInput.pressKey("RETURN")
+  await screen.flush()
+  expect(r.read()).toBe("Keep drafts.")
+  expect(r.commands).toEqual([])
+  expect(r.errors).toEqual([])
+})
+
+test("/summary shares the generated draft and keeps the cursor inside a word across a remote prefix", async () => {
+  const r = room()
+  await r.summary.sendSummary()
+  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await screen.flush()
+  expect(r.read()).toBe("Keep drafts.")
+  expect(r.fake.removed).toHaveLength(1)
+  const editor = r.field()
+  if (!editor) throw new Error("Summary did not mount its textarea")
+  editor.cursorOffset = 5
+  r.remote("日🍏\nKeep drafts.")
+  await screen.flush()
+  await screen.mockInput.typeText("our ")
+  await screen.flush()
+  expect(r.read()).toBe("日🍏\nKeep our drafts.")
+  screen.mockInput.pressKey("RETURN")
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Sent by Ada")
+  expect(r.field()).toBeUndefined()
+  expect(r.fake.toCoding()).toEqual([])
+  expect(r.errors).toEqual([])
+})
+
+test("a model reply cannot overwrite a shared draft saved while it was writing", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  const writing = r.summary.sendSummary()
+  r.saved("Bo's summary.")
+  await writing
+  await Bun.sleep(0)
+  expect(r.fake.created).toHaveLength(1)
+  expect(r.read()).toBe("Bo's summary.")
+  expect(r.summary.draft()?.text).toBe("Bo's summary.")
+  expect(r.errors).toEqual([])
+})
+
+test("a competing summary saved after the empty snapshot wins without combining replies", async () => {
+  const r = room("Bo's summary.")
+  await r.summary.sendSummary()
+  await Bun.sleep(0)
+  expect(r.read()).toBe("Bo's summary.")
+  expect(r.summary.draft()?.text).toBe("Bo's summary.")
+  expect(r.errors).toEqual([])
+})
