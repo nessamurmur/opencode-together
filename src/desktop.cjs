@@ -36,6 +36,332 @@ var __export = (target, all) => {
       set: __exportSetter.bind(all, name)
     });
 };
+var __esm = (fn, res, err) => () => {
+  if (fn)
+    try {
+      res = fn(fn = 0);
+    } catch (e) {
+      err = [e];
+    }
+  if (err)
+    throw err[0];
+  return res;
+};
+
+// src/desktop/dom.js
+function el(tag, cls = "", ...children) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.append(...children);
+  return node;
+}
+var init_dom = () => {};
+
+// src/desktop/room.js
+async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= attempts || typeOf(error) !== "rpc.unavailable")
+        throw error;
+      await sleep(delayMs);
+    }
+  }
+}
+function mergeMessages(current, incoming) {
+  const seen = new Set(current.map((message) => message.id));
+  const added = incoming.filter((message) => !seen.has(message.id) && seen.add(message.id));
+  if (added.length === 0)
+    return current;
+  return [...current, ...added].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-MAX_MESSAGES);
+}
+function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUnavailable }) {
+  let state = { status: "connecting", unavailable: false, members: [], messages: [] };
+  let seat;
+  let stopped = false;
+  let busy = false;
+  let timer;
+  const listeners = new Set;
+  const unsubscribe = [];
+  const set = (next) => {
+    state = { ...state, ...next };
+    for (const listener of listeners)
+      listener(state);
+  };
+  const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
+  const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
+  async function join() {
+    try {
+      const joined = await retry(() => rpc.join(name === undefined ? { room } : { room, name }, location));
+      if (stopped)
+        return void rpc.leave({ room, memberID: joined.memberID, secret: joined.secret }, location).catch(() => {});
+      seat = { memberID: joined.memberID, secret: joined.secret };
+      take(joined);
+      set({ status: "joined", unavailable: false });
+    } catch (error) {
+      if (!stopped)
+        set({ status: seat ? "offline" : "connecting", unavailable: typeOf(error) === "rpc.unavailable" });
+    }
+  }
+  async function refresh() {
+    if (stopped || !seat)
+      return;
+    try {
+      take(await rpc.snapshot({ room }, location));
+      set({ status: "joined" });
+    } catch {
+      set({ status: "offline" });
+    }
+  }
+  async function tick() {
+    if (busy || stopped)
+      return;
+    busy = true;
+    try {
+      if (!seat)
+        return await join();
+      try {
+        await rpc.beat(credentials(), location);
+        if (state.status !== "joined")
+          await refresh();
+      } catch (error) {
+        if (typeOf(error) === "not_member") {
+          seat = undefined;
+          await join();
+        } else
+          set({ status: "offline" });
+      }
+    } finally {
+      busy = false;
+    }
+  }
+  return {
+    get me() {
+      return seat?.memberID;
+    },
+    get state() {
+      return state;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start() {
+      const forThisRoom = (handler) => (event) => {
+        if (event.data?.room === room)
+          handler(event.data);
+      };
+      unsubscribe.push(rpc.events.on("presence", forThisRoom((data) => set({ members: data.members }))), rpc.events.on("chat", forThisRoom((data) => set({ messages: mergeMessages(state.messages, [data.message]) }))));
+      busy = true;
+      join().finally(() => {
+        busy = false;
+        if (!stopped)
+          timer = setInterval(tick, beatMs);
+      });
+    },
+    refresh,
+    async say(text) {
+      if (!seat)
+        throw new Error("Not in the room yet");
+      const { message } = await rpc.say({ ...credentials(), text }, location);
+      set({ messages: mergeMessages(state.messages, [message]) });
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      for (const off of unsubscribe.splice(0))
+        off();
+      if (seat)
+        await rpc.leave(credentials(), location).catch(() => {});
+      seat = undefined;
+      listeners.clear();
+    }
+  };
+}
+var MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
+var init_room = __esm(() => {
+  any = { type: "object" };
+  Together = {
+    id: "together",
+    methods: {
+      join: { input: any, output: any },
+      leave: { input: any, output: any },
+      beat: { input: any, output: any },
+      say: { input: any, output: any },
+      snapshot: { input: any, output: any }
+    },
+    events: { presence: { schema: any }, chat: { schema: any } }
+  };
+});
+
+// src/bots/rpc.ts
+var object, text, botMethods;
+var init_rpc = __esm(() => {
+  object = { type: "object" };
+  text = { type: "string", minLength: 1 };
+  botMethods = {
+    listBots: { input: object, output: object },
+    createBot: {
+      input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
+      output: object
+    },
+    deleteBot: { input: { ...object, properties: { id: text }, required: ["id"] }, output: object }
+  };
+});
+
+// src/desktop/bots.js
+var exports_bots = {};
+__export(exports_bots, {
+  registerBots: () => registerBots
+});
+function botSection(ctx, rpc, location) {
+  const add = el("button", "new", "New");
+  const list = el("ul");
+  const message = el("p");
+  message.role = "status";
+  const hint = el("footer");
+  const section = el("section", "together-bots", el("header", "", el("strong", "", "Bots"), add), el("p", "", "Everyone on this server can see and delete these bots."), message, list, hint);
+  section.ariaLabel = "Bots";
+  const { dialogs } = ctx;
+  let bots = [];
+  let busy = false;
+  async function create() {
+    const name = (await dialogs.prompt({ title: "Bot name" }))?.trim();
+    if (!name)
+      return;
+    const job = (await dialogs.prompt({ title: `One job for ${name}` }))?.trim();
+    if (job)
+      return rpc.createBot({ name, job }, { location });
+  }
+  function remove(bot) {
+    return refresh(async () => {
+      const title = `Delete ${bot.name}?`;
+      if (await dialogs.confirm({ title, description: bot.job, confirm: "Delete", danger: true })) {
+        await rpc.deleteBot({ id: bot.id }, { location });
+      }
+    });
+  }
+  function row(bot) {
+    const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
+    view.onclick = () => dialogs.alert({ title: bot.name, description: bot.job });
+    const del = el("button", "", "Delete");
+    del.ariaLabel = `Delete ${bot.name}`;
+    del.onclick = () => remove(bot);
+    return el("li", "", view, del);
+  }
+  const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
+  const focus = (index) => (list.children[index]?.children[0] ?? add).focus();
+  async function refresh(change) {
+    if (busy)
+      return;
+    busy = true;
+    message.textContent = "";
+    try {
+      const created = await change?.();
+      const next = await retryUnavailable(() => rpc.listBots({}, { location }));
+      const index = selected();
+      const id = created?.id ?? bots[index]?.id;
+      bots = next.bots;
+      list.replaceChildren(...bots.map(row));
+      if (!bots.length)
+        message.textContent = "No bots yet. Press n to create one.";
+      const match = bots.findIndex((bot) => bot.id === id);
+      if (match >= 0)
+        focus(match);
+      else if (index >= 0)
+        focus(Math.min(index, bots.length - 1));
+    } catch (error) {
+      message.textContent = error?.message ?? String(error);
+    } finally {
+      busy = false;
+      hint.textContent = bots.length ? "↑↓ select    n new    d delete    esc back" : "n new    esc back";
+    }
+  }
+  add.onclick = () => refresh(create);
+  section.onkeydown = (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing)
+      return;
+    const index = selected();
+    if (event.key === "n")
+      refresh(create);
+    else if (event.key === "d" && index >= 0)
+      remove(bots[index]);
+    else if (event.key === "ArrowDown")
+      focus(Math.min(index + 1, bots.length - 1));
+    else if (event.key === "ArrowUp")
+      focus(Math.max(0, index - 1));
+    else if (event.key === "Escape") {
+      event.target.blur();
+      ctx.screen.current()?.composer.focus();
+    } else
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return { section, refresh: () => refresh() };
+}
+function sessionList(node) {
+  const selector = '[data-slot="vertical-tabs"], [data-slot="sidebar-recent"]';
+  return node.matches?.(selector) ? node : node.querySelector?.(selector);
+}
+function botTarget(ctx, list) {
+  const session = ctx.sessions.current();
+  if (list && session)
+    return { list, client: session.server.client, location: session.location };
+}
+function registerBots(ctx) {
+  const { Style, createKeyed } = require("@opencode/plugin/gui");
+  const { createSignal, onCleanup } = require("solid-js");
+  ctx.add(Style, css2);
+  const [sidebar, setSidebar] = createSignal(sessionList(document));
+  const observer = new MutationObserver((changes) => {
+    if (sidebar()?.isConnected)
+      return;
+    setSidebar(null);
+    for (const change of changes) {
+      for (const node of change.addedNodes) {
+        const list = sessionList(node);
+        if (list?.isConnected)
+          return setSidebar(list);
+      }
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  onCleanup(() => observer.disconnect());
+  createKeyed(() => botTarget(ctx, sidebar()), ({ list, client, location }) => {
+    const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
+    const { section, refresh } = botSection(ctx, rpc, location);
+    list.before(section);
+    refresh();
+    window.addEventListener("focus", refresh);
+    onCleanup(() => {
+      window.removeEventListener("focus", refresh);
+      section.remove();
+    });
+  });
+}
+var css2 = `
+.together-bots{
+  display:flex;flex-direction:column;gap:6px;max-height:45%;padding:4px 8px 12px;overflow:auto;
+  font-size:12px;line-height:1.4;color:var(--text-strong);overflow-wrap:anywhere;app-region:no-drag;
+  & :is(header,li){display:flex;align-items:center;justify-content:space-between;gap:4px}
+  & :is(header,strong){font-size:13px;font-weight:600}
+  & ul{flex:none}
+  & p:empty,& ul:empty{display:none}
+  & button{border-radius:6px;cursor:pointer;padding:5px}
+  & button:hover,& li:focus-within{background:var(--surface-base-hover)}
+  & button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+  & .bot{flex:1;text-align:left;min-width:0}
+  & .bot span{display:block}
+  & footer{white-space:pre-wrap}
+}
+`;
+var init_bots = __esm(() => {
+  init_rpc();
+  init_dom();
+  init_room();
+});
 
 // src/desktop/plugin.js
 var exports_plugin = {};
@@ -52,14 +378,7 @@ __export(exports_plugin, {
   unread: () => unread
 });
 module.exports = __toCommonJS(exports_plugin);
-
-// src/desktop/dom.js
-function el(tag, cls = "", ...children) {
-  const node = document.createElement(tag);
-  node.className = cls;
-  node.append(...children);
-  return node;
-}
+init_dom();
 
 // src/desktop/draft.js
 function draftText(raw) {
@@ -499,7 +818,11 @@ ${line}`;
   return { kind: "line", line, terminal, summary, message };
 }
 
+// src/desktop/panel.js
+init_dom();
+
 // src/desktop/tabs.js
+init_dom();
 function tabStrip(pages, onSelect) {
   const tabs = el("div", "views");
   tabs.role = "tablist";
@@ -822,142 +1145,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   };
 }
 
-// src/desktop/room.js
-var MAX_MESSAGES = 500;
-var typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined;
-async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
-  for (let attempt = 1;; attempt++) {
-    try {
-      return await call();
-    } catch (error) {
-      if (attempt >= attempts || typeOf(error) !== "rpc.unavailable")
-        throw error;
-      await sleep(delayMs);
-    }
-  }
-}
-function mergeMessages(current, incoming) {
-  const seen = new Set(current.map((message) => message.id));
-  const added = incoming.filter((message) => !seen.has(message.id) && seen.add(message.id));
-  if (added.length === 0)
-    return current;
-  return [...current, ...added].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-MAX_MESSAGES);
-}
-function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUnavailable }) {
-  let state = { status: "connecting", unavailable: false, members: [], messages: [] };
-  let seat;
-  let stopped = false;
-  let busy = false;
-  let timer;
-  const listeners = new Set;
-  const unsubscribe = [];
-  const set = (next) => {
-    state = { ...state, ...next };
-    for (const listener of listeners)
-      listener(state);
-  };
-  const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
-  const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
-  async function join() {
-    try {
-      const joined = await retry(() => rpc.join(name === undefined ? { room } : { room, name }, location));
-      if (stopped)
-        return void rpc.leave({ room, memberID: joined.memberID, secret: joined.secret }, location).catch(() => {});
-      seat = { memberID: joined.memberID, secret: joined.secret };
-      take(joined);
-      set({ status: "joined", unavailable: false });
-    } catch (error) {
-      if (!stopped)
-        set({ status: seat ? "offline" : "connecting", unavailable: typeOf(error) === "rpc.unavailable" });
-    }
-  }
-  async function refresh() {
-    if (stopped || !seat)
-      return;
-    try {
-      take(await rpc.snapshot({ room }, location));
-      set({ status: "joined" });
-    } catch {
-      set({ status: "offline" });
-    }
-  }
-  async function tick() {
-    if (busy || stopped)
-      return;
-    busy = true;
-    try {
-      if (!seat)
-        return await join();
-      try {
-        await rpc.beat(credentials(), location);
-        if (state.status !== "joined")
-          await refresh();
-      } catch (error) {
-        if (typeOf(error) === "not_member") {
-          seat = undefined;
-          await join();
-        } else
-          set({ status: "offline" });
-      }
-    } finally {
-      busy = false;
-    }
-  }
-  return {
-    get me() {
-      return seat?.memberID;
-    },
-    get state() {
-      return state;
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    start() {
-      const forThisRoom = (handler) => (event) => {
-        if (event.data?.room === room)
-          handler(event.data);
-      };
-      unsubscribe.push(rpc.events.on("presence", forThisRoom((data) => set({ members: data.members }))), rpc.events.on("chat", forThisRoom((data) => set({ messages: mergeMessages(state.messages, [data.message]) }))));
-      busy = true;
-      join().finally(() => {
-        busy = false;
-        if (!stopped)
-          timer = setInterval(tick, beatMs);
-      });
-    },
-    refresh,
-    async say(text) {
-      if (!seat)
-        throw new Error("Not in the room yet");
-      const { message } = await rpc.say({ ...credentials(), text }, location);
-      set({ messages: mergeMessages(state.messages, [message]) });
-    },
-    async stop() {
-      stopped = true;
-      clearInterval(timer);
-      for (const off of unsubscribe.splice(0))
-        off();
-      if (seat)
-        await rpc.leave(credentials(), location).catch(() => {});
-      seat = undefined;
-      listeners.clear();
-    }
-  };
-}
-var any = { type: "object" };
-var Together = {
-  id: "together",
-  methods: {
-    join: { input: any, output: any },
-    leave: { input: any, output: any },
-    beat: { input: any, output: any },
-    say: { input: any, output: any },
-    snapshot: { input: any, output: any }
-  },
-  events: { presence: { schema: any }, chat: { schema: any } }
-};
+// src/desktop/plugin.js
+init_room();
 
 // src/desktop/style.js
 var css = `
@@ -1031,6 +1220,7 @@ var plugin_default = withHost({
     const divider = {};
     const key = "together:room";
     ctx.add(Style, css);
+    (init_bots(), __toCommonJS(exports_bots)).registerBots(ctx);
     const back = () => {
       if (ctx.layout.narrow())
         document.querySelector('[data-slot="session-mobile-view-tabs"] [role="tab"]')?.click();
