@@ -26,7 +26,7 @@ Your current session stays open. Run the same command again to join the temporar
 
 ### On a teammate's machine
 
-Install OpenCode CLI or Desktop and the same plugin in your own config. For the terminal, install `curl` and `jq` too.
+Install OpenCode CLI or Desktop and the same plugin in your own config. Only the shell command needs `curl` and `jq`.
 
 ```sh
 git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
@@ -40,14 +40,16 @@ Without it they can still connect, but they see no roster or chat.
 
 Open the session you want to share. Run `/invite` in the terminal or select **Room** then **Invite** in Desktop. Send one invite privately.
 
-- For a Desktop guest, send the copied link. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
-- For a terminal guest, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog. Send that command.
+- Send the copied link to a terminal or Desktop guest. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
+- If a guest prefers a shell command, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog.
 
 The command contains the same link. Once a guest joins, neither works again. If the code expires or someone uses it first, ask for a new invite.
 
 ### Join from the terminal
 
-Check that you trust the host and review the command. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
+In OpenCode, run `/join <link>` with the full invite link. OpenCode saves the command in your local prompt history. Check the server address before you confirm. Each room keeps separate prompt history and stashed drafts on your machine. Run `/exit` to return to your original terminal UI.
+
+If the host sent a shell command, review it first. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
 
 ### Join from Desktop
 
@@ -73,6 +75,8 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
+
+In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
 
 ### Switch room tabs
 
