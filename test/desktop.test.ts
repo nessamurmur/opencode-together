@@ -282,3 +282,36 @@ test("says what went wrong in plain words", () => {
   expect(problemText({ type: "invalid_text" })).toContain("2,000")
   expect(problemText(new Error("fetch failed"))).toBe("Could not send that message.")
 })
+
+test("a failed send keeps the draft after switching sessions", async () => {
+  const values: Record<string, string> = { first: "hello", second: "other room" }
+  const saved = { key: "first", drafts: { update: (edit: (state: typeof values) => void) => edit(values) } }
+  const field = { value: values.first }
+  const send = Promise.withResolvers<void>()
+  const pending = submitDraft(field, () => send.promise, saved)
+  expect(field.value).toBe("")
+  expect(values.first).toBe("hello")
+  send.reject(new Error("offline"))
+  expect(await pending).toBeInstanceOf(Error)
+  expect(values).toEqual({ first: "hello", second: "other room" })
+})
+
+test("a successful send clears only its original draft, even after navigating away", async () => {
+  const values: Record<string, string> = { first: "hello", second: "other room" }
+  const saved = { key: "first", drafts: { update: (edit: (state: typeof values) => void) => edit(values) } }
+  const pending = submitDraft({ value: values.first }, async () => {}, saved)
+  values.first = "next"
+  await pending
+  expect(values.first).toBe("next")
+  await submitDraft({ value: values.first }, async () => {}, saved)
+  expect(values).toEqual({ second: "other room" })
+})
+
+test("a paste of 2,000 code points fits after dropping control characters and surrounding whitespace", async () => {
+  const text = "🦊".repeat(2000)
+  const sent: string[] = []
+  await submitDraft({ value: ` \u0007${text}\n` }, async (value) => {
+    sent.push(value)
+  })
+  expect(sent).toEqual([text])
+})
