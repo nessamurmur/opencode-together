@@ -1,0 +1,119 @@
+import { expect, test } from "bun:test"
+import type { Plugin } from "@opencode/plugin/tui"
+import "@opentui/solid/preload"
+
+const { testRender } = await import("@opentui/solid")
+const { prepareStackTrace, stackTraceLimit } = Error
+const { BotView } = await import("../src/tui/bot-view.tsx")
+Object.assign(Error, { prepareStackTrace, stackTraceLimit })
+
+test("Chat streams saved turns and refuses sends after deletion", async () => {
+  let listen!: (event: unknown) => void
+  const messages: unknown[] = [{ type: "user", id: "question", text: "Check this link" }]
+  const synced: string[] = []
+  const prompts: unknown[] = []
+  let offline = true
+  const keys = new Map<string, () => void>()
+  const ctx = {
+    data: {
+      listen(fn: typeof listen) {
+        listen = fn
+        return () => {}
+      },
+    },
+    client: {
+      model: { default: async () => ({ data: { id: "train" } }) },
+      message: {
+        async list({ sessionID }: { sessionID: string }) {
+          synced.push(sessionID)
+          return { data: messages, cursor: {} }
+        },
+      },
+      session: {
+        async prompt(input: unknown) {
+          if (offline) throw new Error("Offline")
+          prompts.push(input)
+        },
+      },
+    },
+    theme: { text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } } },
+    keymap: {
+      layer(factory: () => { commands: { bind: string; run: () => void }[] }) {
+        for (const cmd of factory().commands) keys.set(cmd.bind, cmd.run)
+      },
+    },
+  } as unknown as Plugin.Context
+  let deleted = false
+  const bot = { id: "one", name: "Scout", job: "Check links" }
+  await using screen = await testRender(
+    () =>
+      BotView({
+        ctx,
+        bot,
+        openChat: async () => {
+          if (deleted) throw new Error("Bot deleted.")
+          return { id: "shared", location: { directory: "here" } }
+        },
+        back() {},
+      }),
+    {
+      width: 64,
+      height: 16,
+    },
+  )
+  await screen.flush()
+  expect(synced).toEqual(["shared"])
+  expect(screen.captureCharFrame()).toContain("Check this link")
+  messages.unshift({ type: "user", id: "second", text: "And this one?" })
+  listen({ details: { type: "session.inbox.delivered", data: { sessionID: "shared" } } })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("And this one?")
+  const delta = (sessionID: string, delta: string) =>
+    listen({ details: { type: "session.text.delta", data: { sessionID, assistantMessageID: "reply", delta } } })
+  delta("other", "private")
+  delta("shared", "Looks")
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Looks")
+  expect(screen.captureCharFrame()).not.toContain("private")
+  delta("shared", " good")
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Looks good")
+  messages.unshift({
+    id: "reply",
+    type: "assistant",
+    time: { completed: 1 },
+    content: [
+      { type: "reasoning", text: "private" },
+      { type: "text", text: "Looks good." },
+    ],
+  })
+  listen({ details: { type: "session.idle", data: { sessionID: "shared" } } })
+  await screen.flush()
+  const saved = screen.captureCharFrame()
+  expect(saved.match(/Looks good/g)).toHaveLength(1)
+  expect(saved).toMatch(/Check this link\s+Member {2}And this one\?\s+Scout {2}Looks good\./)
+  expect(saved).not.toContain("private")
+  await screen.mockInput.typeText("Any more?")
+  keys.get("tab")?.()
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("No routines yet.")
+  expect(screen.captureCharFrame()).not.toContain("Looks good")
+  keys.get("alt+1")?.()
+  await screen.flush()
+  screen.mockInput.pressEnter()
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Offline")
+  expect(screen.captureCharFrame()).toContain("Any more?")
+  offline = false
+  screen.mockInput.pressEnter()
+  await screen.flush()
+  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?" }])
+  expect(screen.captureCharFrame()).not.toContain("Any more?")
+  deleted = true
+  await screen.mockInput.typeText("Still there?")
+  screen.mockInput.pressEnter()
+  await screen.flush()
+  expect(prompts).toHaveLength(1)
+  expect(screen.captureCharFrame()).toContain("Bot deleted.")
+  expect(screen.captureCharFrame()).toContain("Still there?")
+})
