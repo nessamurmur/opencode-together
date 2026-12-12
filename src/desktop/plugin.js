@@ -3,8 +3,9 @@ import { el } from "./dom.js"
 import { problemText, submitDraft } from "./draft.js"
 import { withHost } from "./host.js"
 import { createView, desktopLayout, roster } from "./panel.js"
-import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable, Together } from "./room.js"
+import { createRoom, MAX_MESSAGES, mergeMessages, retryUnavailable } from "./room.js"
 import { css } from "./style.js"
+import { summaryRoom } from "./summary.js"
 
 function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine)
@@ -39,8 +40,9 @@ export default withHost({
       current,
       (session) => {
         const server = session.server
-        const room = createRoom({ rpc: server.client.rpc(Together), room: session.id, location: session.location })
-        const seat = { room, drafts, key: session.key }
+        const summary = summaryRoom(session)
+        const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } })
+        const seat = { room, summary, drafts, key: session.key }
         let history
         setCount(0)
         room.subscribe(({ messages, members, status }) => {
@@ -67,7 +69,7 @@ export default withHost({
         onCleanup(() => {
           clearInterval(watch)
           setActive(undefined)
-          void room.stop()
+          void summary.stop().then(room.stop)
         })
       },
       { equals: (a, b) => a.key === b.key },
@@ -100,8 +102,10 @@ export default withHost({
         const panel = usePanel()
         const root = el("aside", "together-room")
         root.ariaLabel = "Room chat"
+        root.addEventListener("together-summary", (event) => active()?.summary.visit(event.target))
         createKeyed(active, (seat) => {
           const view = createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup })
+          if (seat.summary.visible()) root.querySelector('[aria-keyshortcuts="Alt+2"]').click()
           createKeyed(panel.visible, () => {
             seat.view = view
             view.show()
