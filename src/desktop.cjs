@@ -1176,7 +1176,7 @@ async function summarize({ server, id, location }, option, messages) {
   const { client } = server;
   const config = await client.config.get({ location });
   const small = config.map((entry) => entry.info?.agents?.title?.model).filter(Boolean).at(-1);
-  const model = pickModel(option, typeof small === "object" ? { providerID: small.providerID, id: small.model } : parseModel(small), server.data.session.get(id)?.model);
+  const model = pickModel(option, typeof small === "object" ? { providerID: small.providerID, id: small.model, variant: small.variant } : parseModel(small), server.data.session.get(id)?.model);
   const { id: sessionID } = await client.session.create({
     location: { directory: location.directory },
     title: "Room summary (temporary)",
@@ -1327,6 +1327,8 @@ function summaryRoom(session, option) {
       return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.repeat)
+      return;
     if (input.value)
       send.click();
     else

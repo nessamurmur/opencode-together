@@ -54,7 +54,9 @@ async function summarize({ server, id, location }, option, messages) {
     .at(-1)
   const model = pickModel(
     option,
-    typeof small === "object" ? { providerID: small.providerID, id: small.model } : parseModel(small),
+    typeof small === "object"
+      ? { providerID: small.providerID, id: small.model, variant: small.variant }
+      : parseModel(small),
     server.data.session.get(id)?.model,
   )
   const { id: sessionID } = await client.session.create({
@@ -202,6 +204,7 @@ export function summaryRoom(session, option) {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || input.readOnly) return
     event.preventDefault()
     event.stopPropagation()
+    if (event.repeat) return
     if (input.value) send.click()
     else write.click()
   }

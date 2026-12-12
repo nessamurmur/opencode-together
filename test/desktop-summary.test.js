@@ -223,14 +223,16 @@ test("Desktop summarizes only on request and never replaces a teammate's edit", 
     })
     const sent = []
     const removed = []
+    const created = []
+    const model = { providerID: "local", model: "notes", variant: "low" }
     const waiting = Promise.withResolvers()
     const started = Promise.withResolvers()
     session.server.data = { session: { get: () => ({}) } }
     Object.assign(session.server.client, {
-      config: { get: async () => [] },
+      config: { get: async () => [{ info: { agents: { title: { model } } } }] },
       session: {
         async create(options) {
-          expect(options.permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }])
+          created.push(options)
           return { id: "temporary" }
         },
         async prompt(request) {
@@ -258,9 +260,27 @@ test("Desktop summarizes only on request and never replaces a teammate's edit", 
     await Bun.sleep(0)
     waiting.resolve()
     await writing
+    expect(created[0].permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }])
+    expect(created[0].model).toEqual({ providerID: "local", id: "notes", variant: "low" })
     expect(input.value).toBe("Today")
     expect(sent).toEqual([{ sessionID: "temporary", text: expect.stringContaining("Ada: Talk tomorrow?") }])
     expect(removed).toEqual(["temporary"])
     expect(prompts).toEqual([])
+  })
+})
+
+test("holding Enter does not send a draft that appears after the first keypress", async () => {
+  await together(async ({ input, editor, prompts }) => {
+    const enter = { key: "Enter", preventDefault() {}, stopPropagation() {} }
+    input.onkeydown(enter)
+    editor.change("Meet tomorrow.")
+    await Bun.sleep(0)
+    expect(input.value).toBe("Meet tomorrow.")
+    input.onkeydown({ ...enter, repeat: true })
+    await Bun.sleep(0)
+    expect(prompts).toEqual([])
+    input.onkeydown(enter)
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Bo\nMeet tomorrow."])
   })
 })
