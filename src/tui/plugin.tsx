@@ -13,6 +13,7 @@ import { chatLayout, pickName, roster, rosterOrder, senderLabels, terminalLayout
 const selected = { dark: "#79c0ff", light: "#0550ae" }
 const tabs = ["Chat", "Summary", "Plan", "Diff"] as const
 type RoomTab = (typeof tabs)[number]
+type TabShortcut = { bind: string; run: () => void }
 type Draft = { text: string; finish: (value?: string) => void }
 const PANEL = "together.chat"
 const CONNECTING = "Connecting to the room…"
@@ -24,6 +25,7 @@ export default Plugin.define({
     const rpc = ctx.client.rpc(Together)
     const [view, setView] = createSignal<View>({ status: "idle" })
     const [tab, select] = createSignal<RoomTab>("Chat")
+    const [shortcuts, setShortcuts] = createSignal<TabShortcut[]>()
     const [draft, setDraft] = createSignal<Draft>()
     const [writing, setWriting] = createSignal(false)
     const [count, setCount] = createSignal(0)
@@ -232,16 +234,8 @@ export default Plugin.define({
             void seat?.resync()
           }),
         )
-        ctx.keymap.layer(() => ({
-          enabled: ctx.ui.panel.current()?.name === PANEL,
-          commands: tabs.map((name, i) => ({
-            bind: `alt+${i + 1}`,
-            run: () => {
-              select(name)
-              ctx.keymap.dispatch("pane.focus.right")
-            },
-          })),
-        }))
+        // Panel-scoped shortcuts stop working while the session prompt has focus.
+        ctx.keymap.layer(() => ({ commands: shortcuts() }))
         ctx.keymap.layer(() => ({
           mode: "global",
           commands: [
@@ -350,9 +344,10 @@ export default Plugin.define({
             takeover={input.toggleFullscreen}
             first={first()}
             read={() => setCount(0)}
-            mount={(box, input) => {
+            mount={(box, input, commands) => {
               log = box
               field = input
+              setShortcuts(commands)
               if (!box && !count()) setFirst(undefined)
             }}
             send={sendChat}
@@ -440,7 +435,7 @@ export function Chat(props: {
   takeover: () => void
   first?: string
   read: () => void
-  mount: (log?: ScrollBoxRenderable, field?: TextareaRenderable) => void
+  mount: (log?: ScrollBoxRenderable, field?: TextareaRenderable, shortcuts?: TabShortcut[]) => void
   send: (text: string) => Promise<boolean>
 }) {
   const { ctx, sessionID, tab } = props
@@ -469,6 +464,10 @@ export function Chat(props: {
   const rosterRows = () => chatLayout(rows(), members().people.length + Number(!!members().more)).roster - 1
   const rule = () => <text fg={plain ? theme.text.base : theme.border.base}>{"─".padEnd(props.width - 2, "─")}</text>
   let field: TextareaRenderable
+  let summary: TextareaRenderable | undefined
+  const mountSummary = (editor?: TextareaRenderable) => {
+    summary = editor
+  }
   let log: ScrollBoxRenderable
   const read = () => tab() === "Chat" && atBottom(log) && props.read()
   // Disk writes can finish out of order when a whole line arrives in one keystroke burst.
@@ -529,6 +528,17 @@ export function Chat(props: {
       { defer: true },
     ),
   )
+  const activate = (name: RoomTab) => {
+    props.select(name)
+    // Reselecting a tab focuses the pane without changing either focus effect's inputs.
+    ctx.renderer.once("frame", () => {
+      if (!props.focused || tab() !== name) return
+      if (name === "Chat") field.focus()
+      if (name === "Summary") summary?.focus()
+    })
+    ctx.renderer.requestRender()
+  }
+  const shortcuts = tabs.map((name, i) => ({ bind: `alt+${i + 1}`, run: () => activate(name) }))
   ctx.keymap.layer(() => ({
     enabled: props.focused,
     commands: [
@@ -627,7 +637,7 @@ export function Chat(props: {
           ref={(input: TextareaRenderable) => {
             field = input
             if (draft) queueMicrotask(() => !input.isDestroyed && input.gotoBufferEnd())
-            props.mount(log, input)
+            props.mount(log, input, shortcuts)
           }}
           minHeight={1}
           maxHeight={rows() < 28 ? 1 : 6}
@@ -684,7 +694,7 @@ export function Chat(props: {
           {(name) => (
             <text
               fg={tab() === name && !plain ? selected[ctx.themeMode] : theme.text.base}
-              ref={press(() => props.select(name))}
+              ref={press(() => activate(name))}
               wrapMode="none"
             >
               {tab() === name ? <b>[{name}]</b> : props.width >= 33 ? ` ${name} ` : name}
@@ -732,7 +742,7 @@ export function Chat(props: {
               </box>
             }
           >
-            {(draft: Draft) => <SummaryEditor ctx={ctx} draft={draft} focused={props.focused} />}
+            {(draft: Draft) => <SummaryEditor ctx={ctx} draft={draft} focused={props.focused} mount={mountSummary} />}
           </Show>
         </Show>
       </Show>
@@ -740,9 +750,15 @@ export function Chat(props: {
   )
 }
 
-function SummaryEditor(props: { ctx: Plugin.Context; draft: Draft; focused: boolean }) {
+function SummaryEditor(props: {
+  ctx: Plugin.Context
+  draft: Draft
+  focused: boolean
+  mount: (editor?: TextareaRenderable) => void
+}) {
   const { ctx, draft } = props
   let editor: TextareaRenderable
+  onCleanup(() => props.mount())
   createEffect(() => {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
   })
@@ -754,6 +770,7 @@ function SummaryEditor(props: { ctx: Plugin.Context; draft: Draft; focused: bool
       <textarea
         ref={(value: TextareaRenderable) => {
           editor = value
+          props.mount(editor)
         }}
         backgroundColor={ctx.theme.background.raised.high}
         focusedBackgroundColor={ctx.theme.background.raised.high}
