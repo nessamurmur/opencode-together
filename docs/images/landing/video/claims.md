@@ -1,6 +1,8 @@
 # What the video says and shows
 
-Checked against main at `b8933ba`. Line numbers refer to that revision. Sam and Guest 2 are discussing an example change to a feedback form. The question and the edit paraphrase their chat and draft. The video shows the submitted prompt, without claiming that the agent changed the form.
+Checked against main at `b8933ba`. Line numbers refer to that revision. Sam and Guest 2 are discussing an example change to a feedback form. The video shows the submitted prompt, without claiming that the agent changed the form.
+
+In beat 7, the chat says to keep drafts "until we hit send" (`takes/reply.png`). The summary from beat 8 says only to keep drafts on reload (`takes/edit0.png`). In beat 9, the teammate adds an explicit instruction to clear drafts after sending (`takes/edit4.png`).
 
 | Beats    | Claim                                                                                                                                 | CHANGELOG.md and implementation                                                                                                        | Check                                                                                                            |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
