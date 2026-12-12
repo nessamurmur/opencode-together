@@ -41,6 +41,10 @@ export async function contract(backend: VmBackend, required = false) {
         const env = await vm.exec(["env"], opts)
         expect(env.stdout.trim()).toBe("LANG=C")
       }
+      const mixed = "\r\nExport failed\r\nExport failed\n"
+      expect(await runRoutine(vm, mixed)).toBe("2 × Export failed")
+      const controls = "\u001b[31mExport\u001b[0m\u0000 \u202efailed\nExport failed"
+      expect(await runRoutine(vm, controls)).toBe("2 × Export failed")
       const result = await runRoutine(vm, stdin)
       expect(result).toBe("2 × Résumé missing\n1 × Export is blank")
       if (kind === "firecracker") console.log(`Feedback routine\n${result}`)
@@ -65,6 +69,7 @@ export async function contract(backend: VmBackend, required = false) {
     const vm = await backend.create(botSpec())
     try {
       await expect(runRoutine(vm, "é".repeat(32769))).rejects.toThrow("Invalid command")
+      await expect(runRoutine(vm, "\r\n".repeat(32769))).rejects.toThrow("Invalid command")
       const stdin = "x".repeat(65536)
       expect((await vm.exec(["cat"], { stdin, timeoutMs: 5000 })).stdout).toEqual(stdin)
       await expect(runRoutine(vm, stdin)).rejects.toThrow("output limit")

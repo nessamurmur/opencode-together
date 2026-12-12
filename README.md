@@ -148,7 +148,7 @@ printf 'Export failed\nBlank receipt\nExport failed\n' | bun src/vm/index.ts
 
 The setup script checks SHA-256 digests and caches Firecracker, Linux and BusyBox. It builds a small RAM disk with a guest agent. The second command boots one VM, counts matching lines in the guest and shuts it down. Expect `2 × Export failed` followed by `1 × Blank receipt`. If you see `no KVM`, check device access on the host.
 
-Use redacted feedback only. Input and each output stream have a 64 KiB limit. The guest gets no network interface, SSH keys or host environment. Optional disk images attach read-only. Run only trusted guest code. This setup runs Firecracker without a jailer.
+Use redacted feedback only. The command treats LF and CRLF alike and removes terminal controls. Redirect stdout to save the counts. Status messages go to stderr. Input and each output stream have a 64 KiB limit. The guest gets no network interface, SSH keys or host environment. Optional disk images attach read-only. Run only trusted guest code. This setup runs Firecracker without a jailer.
 
 ## What it will do
 

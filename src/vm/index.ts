@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { PassThrough } from "node:stream"
+import { stripVTControlCharacters } from "node:util"
 
 export type VmSpec = {
   image: string
@@ -50,10 +51,13 @@ export function botSpec(): VmSpec {
 
 const count = 'length && !n["s"$0]++ { row[++size]=$0 } END { for (i=1; i<=size; i++) print n["s"row[i]] " × " row[i] }'
 
+const plain = (text: string) => stripVTControlCharacters(text).replace(/(?![\n\t])[\p{Cc}\p{Bidi_Control}]/gu, "")
+
 export async function runRoutine(vm: Vm, input: string) {
-  const result = await vm.exec(["awk", count], { stdin: input, timeoutMs: 5000 })
+  if (Buffer.byteLength(input) > 65536) throw new Error("Invalid command")
+  const result = await vm.exec(["awk", count], { stdin: plain(input), timeoutMs: 5000 })
   if (result.code !== 0) throw new Error("Could not count observations")
-  return result.stdout.replace(/\n$/, "")
+  return plain(result.stdout).replace(/\n$/, "")
 }
 
 async function deadline<T>(p: Promise<T>, ms: number) {
@@ -255,10 +259,10 @@ if (import.meta.main) {
     console.error(probe.reason)
     process.exit(1)
   }
-  const input = await Bun.stdin.text()
+  const input = await Bun.stdin.slice(0, 65537).text()
   const vm = await backend.create(botSpec())
   const trace = (async () => {
-    for await (const line of vm.logs()) console.log(line)
+    for await (const line of vm.logs()) console.error(line)
   })()
   try {
     console.log(await runRoutine(vm, input))

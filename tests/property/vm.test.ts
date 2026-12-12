@@ -38,7 +38,9 @@ for (const backend of [fakeBackend(), localBackend()]) {
         )
         const observations = Array.from(new Set(lines.filter(Boolean)))
         const expected = observations.map((line) => `${lines.filter((x) => x === line).length} × ${line}`).join("\n")
-        expect(await runRoutine(vm, lines.join("\n"))).toBe(expected)
+        const crlf = tc.draw(gs.booleans(), "CRLF")
+        const input = lines.map((line, i) => (i % 2 && crlf ? `${line}\r\n` : `${line}\n`)).join("")
+        expect(await runRoutine(vm, input)).toBe(expected)
       })
     } finally {
       await vm.destroy()
