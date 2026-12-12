@@ -157,10 +157,27 @@ export async function contract(backend: VmBackend, required = false) {
       ])
       const errors = backend.exec(vm, shell('"$0" cat >&2'), { ...opts, stdin })
       expect(await collect(errors)).toEqual({ stderr: stdin, stdout: "", code: 0 })
+      expect((await exec(vm, ["touch", "-d", "@1700000000", "src/message"])).code).toBe(0)
       const files = await new Bun.Archive(await backend.get(vm, opts)).files()
+      expect(files.get("src/message")?.lastModified).toBe(1700000000000)
       expect(await files.get("src/message")?.text()).toBe("before after\n")
       expect(await files.get("data")?.bytes()).toEqual(binary)
       expect(await status(vm)).toBe("ready")
+    } finally {
+      await backend.destroy(vm, opts)
+    }
+  }, 40000)
+
+  test(`${kind} keeps the previous project when a tar ends between files`, async () => {
+    const vm = await create()
+    try {
+      await backend.put(vm, await new Bun.Archive({ kept: "original" }).bytes(), opts)
+      const tar = await new Bun.Archive({ first: new Uint8Array(1024), second: "x" }).bytes()
+      const first = tar.slice(0, 512 + 1024)
+      await expect(backend.put(vm, first, opts)).rejects.toThrow("Invalid project archive")
+      const oneMarker = Buffer.concat([first, Buffer.alloc(512)])
+      await expect(backend.put(vm, oneMarker, opts)).rejects.toThrow("Invalid project archive")
+      expect((await exec(vm, ["cat", "kept"])).stdout).toBe("original")
     } finally {
       await backend.destroy(vm, opts)
     }

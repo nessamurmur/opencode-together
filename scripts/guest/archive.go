@@ -35,8 +35,9 @@ func put(dir string, data []byte) error {
 	seen := make(map[string]bool)
 	var size int64
 	for i := 0; ; i++ {
+		remaining := input.Bytes()
 		h, err := tr.Next()
-		if err == io.EOF {
+		if err == io.EOF && len(remaining) >= 1024 && len(bytes.Trim(remaining, "\x00")) == 0 {
 			break
 		}
 		if err != nil || i >= maxEntries || !validName(h.Name) || h.Size > maxTar-size {
@@ -63,9 +64,6 @@ func put(dir string, data []byte) error {
 		if err != nil || os.WriteFile(name, content, 0600|os.FileMode(h.Mode)&0111) != nil {
 			return invalidTar
 		}
-	}
-	if len(bytes.Trim(input.Bytes(), "\x00")) != 0 {
-		return invalidTar
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
@@ -97,7 +95,7 @@ func get(dir string) ([]byte, error) {
 			!info.IsDir() && (!info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1) {
 			return invalidTar
 		}
-		h := &tar.Header{Name: name, Mode: int64(info.Mode().Perm()), Size: info.Size()}
+		h := &tar.Header{Name: name, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime()}
 		if info.IsDir() {
 			h.Typeflag, h.Size = tar.TypeDir, 0
 		}
