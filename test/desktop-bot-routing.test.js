@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { runInNewContext } from "node:vm"
 import * as solid from "solid-js/dist/solid.js"
 
-test("opening a remote draft never reads or writes local bots", async () => {
+async function mount() {
   const calls = []
   const server = (name) => ({
     client: {
@@ -39,23 +39,25 @@ test("opening a remote draft never reads or writes local bots", async () => {
     packages: "external",
   })
   const mod = {}
+  const window = new EventTarget()
+  const document = {
+    querySelector: () => list,
+    createElement: () => ({
+      append(...children) {
+        this.children = children
+      },
+      replaceChildren() {},
+    }),
+  }
   runInNewContext(await outputs[0].text(), {
     module: mod,
     require: (id) => ({ "solid-js": solid, "@opencode/plugin/gui": gui })[id],
-    window: new EventTarget(),
+    window,
     MutationObserver: class {
       observe() {}
       disconnect() {}
     },
-    document: {
-      querySelector: () => list,
-      createElement: () => ({
-        append(...children) {
-          this.children = children
-        },
-        replaceChildren() {},
-      }),
-    },
+    document,
   })
   const dispose = solid.createRoot((stop) => {
     mod.exports.registerBots({
@@ -66,8 +68,13 @@ test("opening a remote draft never reads or writes local bots", async () => {
     })
     return stop
   })
+  return { window, document, dispose, calls, setCurrent, location, section: () => section }
+}
+
+test("opening a remote draft never reads or writes local bots", async () => {
+  const { dispose, calls, setCurrent, location, section } = await mount()
   try {
-    const create = () => section?.children[0].children[1].onclick()
+    const create = () => section()?.children[0].children[1].onclick()
     await Bun.sleep(0)
     await create()
     expect(calls).toEqual([
@@ -79,7 +86,32 @@ test("opening a remote draft never reads or writes local bots", async () => {
     await Bun.sleep(0)
     await create()
     expect(calls.filter(([name]) => name === "local")).toEqual([])
-    expect(section).toBeUndefined()
+    expect(section()).toBeUndefined()
+  } finally {
+    dispose()
+  }
+})
+
+test("Bot tab shortcuts take priority over Room even when Option changes the key", async () => {
+  const { window, document, dispose } = await mount()
+  const selected = []
+  let open = true
+  document.querySelector = (selector) =>
+    open && selector.includes("Alt+2") ? { click: () => selected.push("Routines") } : null
+  window.addEventListener("keydown", () => selected.push("Summary"), true)
+  const press = () =>
+    window.dispatchEvent(
+      Object.assign(new Event("keydown", { cancelable: true }), {
+        key: "™",
+        code: "Digit2",
+        altKey: true,
+      }),
+    )
+  try {
+    press()
+    open = false
+    press()
+    expect(selected).toEqual(["Routines", "Summary"])
   } finally {
     dispose()
   }
