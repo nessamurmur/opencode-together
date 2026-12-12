@@ -15,7 +15,9 @@ function fixture({ state = "Running", code = "A".repeat(22), unavailable = false
     `
     const server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
-      fetch(req) {
+      websocket: { message(ws, data) { ws.send(data) } },
+      fetch(req, server) {
+        if (server.upgrade(req)) return
         return Response.json(req.url.endsWith("/session") ? { data: { id: "ses_room" } } : { code: "${code}" })
       }
     })
@@ -82,9 +84,23 @@ test.serial("only the guest invite uses Funnel, and turning it off keeps the roo
   const local = parseInvite(await room.pair())
   assert(local)
   expect(local.origin).toStartWith("http://127.0.0.1:")
-  const calls = ["status --json", `funnel ${new URL(local.origin).port}`]
-  expect(fake.calls()).toEqual(calls)
+  const calls = fake.calls()
+  expect(calls).toEqual(["status --json", expect.stringMatching(/^funnel [0-9]+$/)])
+  const port = calls[1].split(" ")[1]
+  const guest = new WebSocket(`ws://127.0.0.1:${port}`)
+  const disconnected = new Promise<void>((resolve) => {
+    guest.onclose = () => resolve()
+  })
+  await new Promise<void>((resolve, reject) => {
+    guest.onerror = () => reject(new Error("Guest connection failed"))
+    guest.onopen = () => guest.send("connected")
+    guest.onmessage = ({ data }) => {
+      if (data === "connected") resolve()
+    }
+  })
   await room.funnel?.stop()
+  await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow()
+  await disconnected
   expect(room.funnel).toBeUndefined()
   expect(fake.calls()).toEqual([...calls, "SIGINT"])
   expect(parseInvite(await room.pair())?.origin).toBe(local.origin)

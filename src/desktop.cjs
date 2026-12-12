@@ -94,6 +94,8 @@ function problemText(error) {
 
 // src/funnel.ts
 var import_node_child_process = require("node:child_process");
+var import_node_events = require("node:events");
+var import_node_net = require("node:net");
 var import_node_readline = require("node:readline");
 var import_node_util = require("node:util");
 var funnelLabel = "Share beyond my network";
@@ -111,11 +113,30 @@ async function openFunnel(port) {
       throw new FunnelError("Install the Tailscale CLI and sign in to your Tailscale account.");
     throw new FunnelError("Start Tailscale and sign in to your account before sharing.");
   }
-  const child = import_node_child_process.spawn("tailscale", ["funnel", port], { stdio: ["ignore", "pipe", "pipe"] });
+  const guests = new Set;
+  const proxy = import_node_net.createServer((guest) => {
+    const room = import_node_net.connect(Number(port), "127.0.0.1");
+    const disconnect = () => {
+      guests.delete(disconnect);
+      guest.destroy();
+      room.destroy();
+    };
+    guests.add(disconnect);
+    guest.on("error", disconnect).on("close", disconnect);
+    room.on("error", disconnect).on("close", disconnect);
+    guest.pipe(room).pipe(guest);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await import_node_events.once(proxy, "listening");
+  const target = proxy.address().port;
+  const child = import_node_child_process.spawn("tailscale", ["funnel", String(target)], { stdio: ["ignore", "pipe", "pipe"] });
   const interrupt = () => child.kill("SIGINT");
   process.once("exit", interrupt);
   const closed = new Promise((resolve) => {
     child.once("close", () => {
+      proxy.close();
+      for (const disconnect of guests)
+        disconnect();
       process.off("exit", interrupt);
       resolve();
     });

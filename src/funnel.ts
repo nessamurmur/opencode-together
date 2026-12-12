@@ -1,4 +1,6 @@
 import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
+import { type AddressInfo, connect, createServer } from "node:net"
 import { createInterface } from "node:readline"
 import { promisify } from "node:util"
 
@@ -18,12 +20,32 @@ export async function openFunnel(port: string) {
     throw new FunnelError("Start Tailscale and sign in to your account before sharing.")
   }
 
+  // Funnel can leave upgraded connections open. Keep them separate from the host's local connections.
+  const guests = new Set<() => void>()
+  const proxy = createServer((guest) => {
+    const room = connect(Number(port), "127.0.0.1")
+    const disconnect = () => {
+      guests.delete(disconnect)
+      guest.destroy()
+      room.destroy()
+    }
+    guests.add(disconnect)
+    guest.on("error", disconnect).on("close", disconnect)
+    room.on("error", disconnect).on("close", disconnect)
+    guest.pipe(room).pipe(guest)
+  })
+  proxy.listen(0, "127.0.0.1")
+  await once(proxy, "listening")
+  const target = (proxy.address() as AddressInfo).port
+
   // The foreground command owns just this forwarding rule. Ctrl+C removes it.
-  const child = spawn("tailscale", ["funnel", port], { stdio: ["ignore", "pipe", "pipe"] })
+  const child = spawn("tailscale", ["funnel", String(target)], { stdio: ["ignore", "pipe", "pipe"] })
   const interrupt = () => child.kill("SIGINT")
   process.once("exit", interrupt)
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => {
+      proxy.close()
+      for (const disconnect of guests) disconnect()
       process.off("exit", interrupt)
       resolve()
     })
