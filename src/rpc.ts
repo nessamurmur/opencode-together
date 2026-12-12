@@ -8,6 +8,23 @@ import { Rpc } from "@opencode/plugin"
 
 export type RoomKey = string
 
+export type TextDiff = { start: number; remove: number; insert: string }
+
+// Compare whole code points, then count UTF-16 units for Y.Text.
+export function diff(before: string, after: string): TextDiff {
+  const a = [...before]
+  const b = [...after]
+  let left = 0
+  while (left < a.length && a[left] === b[left]) left++
+  let right = 0
+  while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right)) right++
+  return {
+    start: a.slice(0, left).join("").length,
+    remove: a.slice(left, a.length - right).join("").length,
+    insert: b.slice(left, b.length - right).join(""),
+  }
+}
+
 /** One palette entry's colour, for dark and for light backgrounds. */
 export type Colour = {
   readonly dark: string
@@ -59,6 +76,8 @@ const room = { type: "string", minLength: 1, maxLength: 128 } as const
 const input = <const P extends Record<string, unknown>>(properties: P) =>
   ({ type: "object", properties, required: Object.keys(properties) }) as const
 const seat = { room, memberID: string, secret: string } as const
+const chunk = { type: "string", maxLength: 65_536 } as const
+const offset = { type: "integer", minimum: 0 } as const
 // A Standard Schema rather than JSON Schema so that `error(name, message)` needs no data argument.
 const noData = {
   "~standard": {
@@ -78,7 +97,16 @@ export const Together = Rpc.define({
     beat: { input: input(seat), output: object, errors: notMember },
     say: { input: input({ ...seat, text: string }), output: object, errors: { ...notMember, invalid_text: noData } },
     updateText: {
-      input: input({ ...seat, update: { type: "string", maxLength: 65_536 } }),
+      input: {
+        type: "object",
+        properties: {
+          ...seat,
+          update: chunk,
+          version: string,
+          diff: input({ start: offset, remove: offset, insert: chunk }),
+        },
+        required: Object.keys(seat),
+      },
       output: object,
       errors: { ...notMember, invalid_update: noData },
     },

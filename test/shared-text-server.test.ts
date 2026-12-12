@@ -1,54 +1,56 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { Plugin } from "@opencode/plugin"
-import type { Credentials } from "../src/presence.ts"
-import type { Joined } from "../src/rpc.ts"
-import { createPlugin } from "../src/server.ts"
+import { expect, test } from "bun:test"
+import { diff } from "../src/rpc.ts"
 import * as Y from "../vendor/yjs/yjs.cjs"
-import { text, update } from "./shared-text-fixture.ts"
+import { text, update, withDraft } from "./shared-text-fixture.ts"
 
-type Handler = (input: object, context: unknown) => Promise<unknown>
-const context = { error: (type: string) => ({ type }) }
-let handlers: Record<string, Handler>
-let seat: Credentials
-let stop: Plugin.Cleanup | undefined
+test("the room returns a base64 Yjs update that recreates the text in a fresh document", () =>
+  withDraft(async (join) => {
+    const desktop = await join()
+    const reply = (await desktop.send({ update })) as { update: string }
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, Buffer.from(reply.update, "base64"))
+    expect(doc.getText("text").toString()).toBe(text)
+    doc.destroy()
+  }))
 
-beforeEach(async () => {
-  const host = {
-    storage: { scan: async () => ({ entries: [] }) },
-    rpc: {
-      register: async (_definition: unknown, methods: Record<string, Handler>) => {
-        handlers = methods
-        return { events: { emit: async () => {} } }
-      },
-    },
-  }
-  stop = (await createPlugin().setup(host as unknown as Plugin.Context)) ?? undefined
-  const room = crypto.randomUUID()
-  const { memberID, secret } = (await handlers.join({ room }, context)) as Joined
-  seat = { room, memberID, secret }
-})
+test("only a live seat in this room can change its draft", () =>
+  withDraft(async (join, clock) => {
+    const ada = await join()
+    const bo = await join(crypto.randomUUID())
+    const change = { version: "", diff: diff("", "x") }
+    expect(await ada.send({ secret: "wrong", update })).toMatchObject({ type: "not_member" })
+    expect(await ada.send({ room: bo.seat.room, ...change })).toMatchObject({ type: "not_member" })
+    expect(await ada.edit("ours")).toBe("ours")
+    expect(await bo.edit("")).toBe("")
+    clock.now += 15_000
+    expect(await ada.send(change)).toMatchObject({ type: "not_member" })
+    const next = await join()
+    expect(await next.edit("")).toBe("")
+  }))
 
-afterEach(async () => {
-  await handlers.leave(seat, context)
-  await stop?.()
-})
+test("the room refuses malformed base64 and truncated Yjs data without changing the draft", () =>
+  withDraft(async (join) => {
+    const client = await join()
+    await client.edit("keep")
+    for (const invalid of [`${update}!`, "AA==", update.slice(0, -4)]) {
+      expect(await client.send({ update: invalid })).toMatchObject({ type: "invalid_update" })
+    }
+    expect(await client.edit("keep")).toBe("keep")
+  }))
 
-test("the room returns a base64 Yjs update that recreates the text in a fresh document", async () => {
-  const reply = (await handlers.updateText({ ...seat, update }, context)) as { update: string }
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, Buffer.from(reply.update, "base64"))
-  expect(doc.getText("text").toString()).toBe(text)
-  doc.destroy()
-})
-
-test("the room refuses an update with a wrong secret", async () => {
-  const reply = await handlers.updateText({ ...seat, secret: "wrong", update }, context)
-  expect(reply).toMatchObject({ type: "not_member" })
-})
-
-test("the room refuses malformed base64 and truncated Yjs data", async () => {
-  for (const invalid of [`${update}!`, "AA=="]) {
-    const reply = await handlers.updateText({ ...seat, update: invalid }, context)
-    expect(reply).toMatchObject({ type: "invalid_update" })
-  }
-})
+test("a diff must match its seat's version and whole characters", () =>
+  withDraft(async (join) => {
+    const client = await join()
+    const first = { version: "", diff: diff("", "🦊") }
+    const { version } = (await client.send(first)) as { version: string }
+    for (const invalid of [
+      first,
+      { version, diff: { start: 1, remove: 0, insert: "x" } },
+      { version, diff: { start: 0, remove: 1, insert: "" } },
+      { version, diff: { start: 0, remove: 3, insert: "" } },
+      { version, diff: diff("🦊", ""), update },
+    ]) {
+      expect(await client.send(invalid)).toMatchObject({ type: "invalid_update" })
+    }
+    expect(await client.send({ version, diff: diff("🦊", "🦁") })).toMatchObject({ text: "🦁" })
+  }))

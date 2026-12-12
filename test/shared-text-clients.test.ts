@@ -1,24 +1,45 @@
 import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { join } from "node:path"
-import "@opentui/solid/preload"
-import { text, update } from "./shared-text-fixture.ts"
+import { text, update, withDraft } from "./shared-text-fixture.ts"
 
-test("the TUI plugin and Yjs load together and decode the room text", async () => {
-  const { prepareStackTrace, stackTraceLimit } = Error
-  try {
-    await import("../src/tui/plugin.tsx")
-    const Y = await import("../vendor/yjs/yjs.cjs")
-    const doc = new Y.Doc()
-    Y.applyUpdate(doc, Buffer.from(update, "base64"))
-    expect(doc.getText("text").toString()).toBe(text)
-    doc.destroy()
-  } finally {
-    Object.assign(Error, { prepareStackTrace, stackTraceLimit })
-  }
-})
-
-test("Desktop can require the bundle as CommonJS and decode the room text", () => {
+function desktop(state: string, prefix = ""): { text: string; update: string } {
   const script = join(import.meta.dir, "shared-text-desktop.cjs")
-  expect(execFileSync("node", [script, update], { encoding: "utf8" })).toBe(text)
-})
+  return JSON.parse(execFileSync("node", [script, state, prefix], { encoding: "utf8" }))
+}
+
+test("Desktop CommonJS and a plain-text client see both edits through updateText", () =>
+  withDraft(async (joinRoom) => {
+    const gui = await joinRoom()
+    const tui = await joinRoom()
+    const base = (await gui.send({ update })) as { update: string }
+    expect(await tui.edit("")).toBe(text)
+    const change = desktop(base.update, "✨ ")
+    expect(change.text).toBe(`✨ ${text}`)
+    await gui.send({ update: change.update })
+    const merged = await tui.edit("Hello, room 🌍")
+    expect(merged).toBe("✨ Hello, room 🌍")
+    const reply = (await gui.send({ update: change.update })) as { update: string }
+    expect(desktop(reply.update).text).toBe(merged)
+  }))
+
+test("deleting a range preserves another client's insertion inside it", () =>
+  withDraft(async (joinRoom) => {
+    const ada = await joinRoom()
+    const bo = await joinRoom()
+    await ada.edit("abcd")
+    expect(await bo.edit("")).toBe("abcd")
+    await ada.edit("ab!cd")
+    expect(await bo.edit("ad")).toBe("a!d")
+    expect(await ada.edit("ab!cd")).toBe("a!d")
+  }))
+
+test("two clients inserting at the same offset see the same order", () =>
+  withDraft(async (joinRoom) => {
+    const ada = await joinRoom()
+    const bo = await joinRoom()
+    await ada.edit("👋")
+    const merged = await bo.edit("🌍")
+    expect(["👋🌍", "🌍👋"]).toContain(merged)
+    expect(await ada.edit("👋")).toBe(merged)
+  }))

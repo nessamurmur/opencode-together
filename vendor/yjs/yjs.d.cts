@@ -1,5 +1,9 @@
 export class Doc {
+  readonly store: { pendingStructs: unknown; pendingDs: unknown }
+  readonly share: Map<string, unknown>
   getText(name?: string): {
+    readonly length: number
+    delete(index: number, length: number): void
     insert(index: number, text: string): void
     toString(): string
   }
