@@ -317,6 +317,8 @@ test.each([
   ["two trailing slashes", "https://opencode.example.com//"],
   ["no host", "https://"],
   ["a bad port", "https://opencode.example.com:99999"],
+  ["a brace in the host", "https://opencode.example.com{"],
+  ["an encoded brace in the host", "https://opencode.example.com%7B"],
   ["a space", "https://opencode example.com"],
   ["a backslash", "https://opencode.example.com\\evil"],
   ["not a URL", "yes"],

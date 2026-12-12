@@ -43,7 +43,9 @@ const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
 export function invite({ publicUrl, ...input }: InviteInput): Invite {
   const wanted = publicUrl?.trim()
   if (!wanted) return fromUrls(input)
-  if (!ORIGIN_ONLY.test(wanted) || !URL.canParse(wanted)) return { kind: "refused", message: BAD_PUBLIC_URL }
+  // Braces in a host are curl's URL-globbing syntax: curl would stop before redeeming the invite.
+  if (!ORIGIN_ONLY.test(wanted) || !URL.canParse(wanted) || /[{}]/.test(new URL(wanted).hostname))
+    return { kind: "refused", message: BAD_PUBLIC_URL }
   // The public URL stands in for the server's own, so it goes through the same checks and never mixes with them.
   return fromUrls({ ...input, urls: [wanted] })
 }
