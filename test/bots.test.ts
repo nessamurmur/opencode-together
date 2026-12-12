@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Plugin } from "@opencode/plugin"
+import { routines } from "../src/bots/routines.ts"
+import { withRoutines } from "../src/bots/routines-tools.ts"
+import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
+import { host } from "./routines-host.ts"
 
 const dirs: string[] = []
 async function directory() {
@@ -13,6 +18,45 @@ async function directory() {
 }
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+async function scheduledBot() {
+  const ctx = { ...host(), tool: { transform: async () => {} } }
+  const store = localBotStore(await directory())
+  const rpc = await withRoutines(ctx as unknown as Plugin.Context, botHandlers(store))
+  const bot = await rpc.createBot({ name: "Scout", job: "Check trains" })
+  const routine = { name: "Trains", schedule: "every 1 hour", prompt: "Check train times." }
+  await routines(ctx, bot.id).create(routine)
+  return { ctx, rpc, bot, routine }
+}
+
+test("deleteBot cancels only the selected bot's routines", async () => {
+  const { ctx, rpc, bot, routine } = await scheduledBot()
+  const other = await rpc.createBot({ name: "Scout", job: "Check buses" })
+  await routines(ctx, bot.id).create({ ...routine, name: "Delays" })
+  const foreign = await routines(ctx, other.id).create(routine)
+  ctx.rows.push({ ...ctx.rows[0], id: "unrelated", name: "Personal reminder" })
+
+  await rpc.deleteBot({ id: bot.id })
+  expect((await rpc.listBots({})).bots).toEqual([other])
+  expect(ctx.rows.map((row) => row.id)).toEqual([foreign.id, "unrelated"])
+})
+
+test("deleteBot keeps the bot available when cancellation fails", async () => {
+  const { ctx, rpc, bot } = await scheduledBot()
+  const api = ctx.experimental.automation
+  const remove = api.delete
+  api.delete = async () => {
+    throw new Error("offline")
+  }
+  await expect(rpc.deleteBot({ id: bot.id })).rejects.toThrow("offline")
+  expect((await rpc.listBots({})).bots).toEqual([bot])
+  expect(ctx.rows).toHaveLength(1)
+
+  api.delete = remove
+  await rpc.deleteBot({ id: bot.id })
+  expect((await rpc.listBots({})).bots).toEqual([])
+  expect(ctx.rows).toHaveLength(0)
 })
 
 test("two sessions can save bots with the same name and delete only the selected bot", async () => {
