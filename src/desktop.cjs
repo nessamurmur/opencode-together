@@ -210,6 +210,202 @@ var init_rpc = __esm(() => {
   };
 });
 
+// src/desktop/bot-chat.js
+function botChat({ client, data, rpc, location, bot }, back) {
+  const tabs = ["Chat", "Routines", "Computer", "Reports"];
+  const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."];
+  async function open() {
+    const { bots, chat } = await retryUnavailable(() => rpc.listBots({ chatFor: bot.id }, { location }));
+    if (!bots.some((entry) => entry.id === bot.id))
+      throw new Error("Bot deleted.");
+    if (!chat)
+      throw new Error("This server does not support bot chat.");
+    const session = await client.session.create({ ...chat, location });
+    const rule = session.permissions?.length === 1 && session.permissions[0];
+    const denied = rule && rule.action === "*" && rule.resource === "*" && rule.effect === "deny";
+    if (!denied || session.metadata?.botID !== bot.id || !session.agent || session.agent !== chat.agent)
+      throw new Error("This session no longer matches the bot or its permissions.");
+    if (!session.time.archived)
+      await client.session.update({ sessionID: session.id, archived: true });
+    for (let attempt = 0;attempt <= 20; attempt++) {
+      const agents = await client.agent.list({ location: session.location });
+      if (agents.data.some((agent) => agent.id === session.agent && agent.system === bot.job.trim()))
+        return session;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("OpenCode could not load the bot agent.");
+  }
+  const close = el("button", "", "×");
+  close.ariaLabel = "Back";
+  const buttons = tabs.map((name) => el("button", "", name));
+  for (const [i, button] of buttons.entries()) {
+    button.ariaKeyShortcuts = `Alt+${i + 1}`;
+    button.onclick = () => select(i);
+  }
+  const nav = el("nav", "", ...buttons);
+  const saved = el("div", "", "Opening chat…");
+  const live = el("p");
+  const log = el("div", "log", saved, live);
+  log.role = "log";
+  const error = el("p");
+  error.role = "status";
+  const field = el("input");
+  field.placeholder = `Message ${bot.name} · Enter sends`;
+  const compose = el("div", "", el("p", "", "Everyone on this server can read this chat."), field);
+  const chat = el("div", "chat", log, error, compose);
+  const empty = el("p", "empty");
+  const header = el("header", "", el("strong", "", bot.name), close);
+  const footer = el("footer", "", "tab next    Alt+1–4    esc back");
+  const dialog = el("dialog", "together-bots together-bot-chat", header, el("p", "job", bot.job));
+  dialog.append(nav, chat, empty, footer);
+  dialog.ariaLabel = bot.name;
+  nav.hidden = compose.hidden = true;
+  let tab = 0;
+  function select(i) {
+    tab = i;
+    for (const [index, button] of buttons.entries())
+      button.ariaPressed = String(i === index);
+    chat.hidden = i !== 0;
+    empty.textContent = i ? hints[i] : "";
+    if (!i && !compose.hidden)
+      field.focus();
+    else
+      buttons[i].focus();
+  }
+  let sessionID, newest, stream, unsubscribe;
+  let version = 0;
+  let sending = false;
+  function showError(cause) {
+    nav.hidden = false;
+    if (compose.hidden)
+      saved.textContent = hints[0];
+    error.textContent = cause?.message ?? String(cause);
+  }
+  async function send() {
+    const value = field.value;
+    if (sending || !value.trim())
+      return;
+    sending = true;
+    error.textContent = "";
+    try {
+      const session = await open();
+      if (!session.model && !(await client.model.default({ location: session.location })).data)
+        throw new Error("Choose a model for this project before sending.");
+      await client.session.prompt({ sessionID: session.id, text: value.trim() });
+      if (field.value === value)
+        field.value = "";
+    } catch (cause) {
+      showError(cause);
+    }
+    sending = false;
+  }
+  const atEnd = () => log.scrollHeight - log.scrollTop <= log.clientHeight + 1;
+  async function refresh() {
+    const request = ++version;
+    const fresh = [];
+    let cursor;
+    try {
+      pages:
+        do {
+          const page = await client.message.list({ sessionID, cursor });
+          if (request !== version)
+            return;
+          for (const m of page.data) {
+            if (m.id === newest)
+              break pages;
+            if (m.type !== "assistant" || m.time.completed !== undefined)
+              fresh.push(m);
+          }
+          cursor = page.cursor.next;
+        } while (cursor);
+      const follow = atEnd();
+      if (compose.hidden) {
+        nav.hidden = compose.hidden = false;
+        error.textContent = "";
+        select(tab);
+      }
+      if (!saved.childElementCount)
+        saved.textContent = "";
+      for (const m of fresh.reverse()) {
+        newest = m.id;
+        if (m.type === "user")
+          saved.append(el("p", "", el("b", "", "Member"), "  ", m.text));
+        if (m.type === "idle" && m.error)
+          saved.append(el("p", "", m.error.message));
+        if (m.type !== "assistant")
+          continue;
+        const text = m.content.map((part) => part.type === "text" ? part.text : "").join("");
+        saved.append(el("p", "", el("b", "", bot.name), "  ", text || m.error?.message || ""));
+        if (m.id === stream)
+          live.textContent = "";
+      }
+      if (!saved.childElementCount)
+        saved.textContent = hints[0];
+      if (follow)
+        log.scrollTop = log.scrollHeight;
+    } catch (cause) {
+      if (request === version)
+        showError(cause);
+    }
+  }
+  dialog.onkeydown = (event) => {
+    if (event.isComposing || event.metaKey || event.ctrlKey)
+      return;
+    const key = event.key;
+    if (key === "Tab")
+      select((tab + 1) % tabs.length);
+    else if (key === "Escape")
+      dialog.close();
+    else if (key === "Enter" && event.target === field)
+      send();
+    else if (!tab && (key === "PageUp" || key === "PageDown"))
+      log.scrollBy(0, log.clientHeight * (key === "PageUp" ? -1 : 1));
+    else
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => {
+    version++;
+    unsubscribe?.();
+    dialog.remove();
+    back();
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  select(0);
+  open().then((session) => {
+    if (!dialog.open)
+      return;
+    sessionID = session.id;
+    unsubscribe = data.listen(({ details: event }) => {
+      if (event.type === "server.connected")
+        return refresh();
+      if (event.data?.sessionID !== sessionID)
+        return;
+      if (event.type === "session.idle" || event.type === "session.inbox.delivered")
+        return refresh();
+      if (event.type !== "session.text.delta")
+        return;
+      const { assistantMessageID, delta } = event.data;
+      const follow = atEnd();
+      if (stream !== assistantMessageID)
+        live.replaceChildren(el("b", "", bot.name), "  ");
+      stream = assistantMessageID;
+      live.append(delta);
+      if (follow)
+        log.scrollTop = log.scrollHeight;
+    });
+    refresh();
+  }).catch(showError);
+  return dialog;
+}
+var init_bot_chat = __esm(() => {
+  init_dom();
+  init_room();
+});
+
 // src/desktop/bots.js
 var exports_bots = {};
 __export(exports_bots, {
@@ -224,8 +420,10 @@ function botSection(ctx, rpc, location) {
   const section = el("section", "together-bots", el("header", "", el("strong", "", "Bots"), add), el("p", "", "Everyone on this server can see and delete these bots."), message, list, hint);
   section.ariaLabel = "Bots";
   const { dialogs } = ctx;
+  const { client, data } = ctx.sessions.current().server;
   let bots = [];
   let busy = false;
+  let dialog;
   async function create() {
     const name = (await dialogs.prompt({ title: "Bot name" }))?.trim();
     if (!name)
@@ -244,7 +442,13 @@ function botSection(ctx, rpc, location) {
   }
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
-    view.onclick = () => dialogs.alert({ title: bot.name, description: bot.job });
+    view.onclick = () => {
+      dialog = botChat({ client, data, rpc, location, bot }, () => {
+        dialog = undefined;
+        if (section.isConnected)
+          refresh();
+      });
+    };
     const del = el("button", "", "Delete");
     del.ariaLabel = `Delete ${bot.name}`;
     del.onclick = () => remove(bot);
@@ -253,7 +457,7 @@ function botSection(ctx, rpc, location) {
   const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
   const focus = (index) => (list.children[index]?.children[0] ?? add).focus();
   async function refresh(change) {
-    if (busy)
+    if (busy || dialog?.open)
       return;
     busy = true;
     message.textContent = "";
@@ -275,7 +479,7 @@ function botSection(ctx, rpc, location) {
       message.textContent = error?.message ?? String(error);
     } finally {
       busy = false;
-      hint.textContent = bots.length ? "↑↓ select    n new    d delete    esc back" : "n new    esc back";
+      hint.textContent = bots.length ? "↑↓ select    enter open    n new    d delete    esc back" : "n new    esc back";
     }
   }
   add.onclick = () => refresh(create);
@@ -299,7 +503,7 @@ function botSection(ctx, rpc, location) {
     event.preventDefault();
     event.stopPropagation();
   };
-  return { section, refresh: () => refresh() };
+  return { section, refresh: () => refresh(), close: () => dialog?.close() };
 }
 function sessionList(node) {
   const selector = '[data-slot="vertical-tabs"], [data-slot="sidebar-recent"]';
@@ -314,6 +518,19 @@ function registerBots(ctx) {
   const { Style, createKeyed } = require("@opencode/plugin/gui");
   const { createSignal, onCleanup } = require("solid-js");
   ctx.add(Style, css2);
+  const shortcut = (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing)
+      return;
+    const digit = /^Digit([1-4])$/.exec(event.code)?.[1];
+    const tab = digit && document.querySelector(`.together-bot-chat[open] [aria-keyshortcuts="Alt+${digit}"]`);
+    if (!tab)
+      return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    tab.click();
+  };
+  window.addEventListener("keydown", shortcut, true);
+  onCleanup(() => window.removeEventListener("keydown", shortcut, true));
   const [sidebar, setSidebar] = createSignal(sessionList(document));
   const observer = new MutationObserver((changes) => {
     if (sidebar()?.isConnected)
@@ -331,13 +548,14 @@ function registerBots(ctx) {
   onCleanup(() => observer.disconnect());
   createKeyed(() => botTarget(ctx, sidebar()), ({ list, client, location }) => {
     const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
-    const { section, refresh } = botSection(ctx, rpc, location);
+    const { section, refresh, close } = botSection(ctx, rpc, location);
     list.before(section);
     refresh();
     window.addEventListener("focus", refresh);
     onCleanup(() => {
       window.removeEventListener("focus", refresh);
       section.remove();
+      close();
     });
   });
 }
@@ -356,9 +574,25 @@ var css2 = `
   & .bot span{display:block}
   & footer{white-space:pre-wrap}
 }
+.together-bot-chat[open]{
+  width:min(660px,92vw);height:580px;max-height:90vh;margin:auto;padding:22px;gap:12px;
+  background:var(--background-base);border-radius:14px;font-size:14px;line-height:1.5;
+  &::backdrop{background:#0006}
+  & strong{font-size:18px}
+  & strong,& .job{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & button{padding-inline:10px}
+  & [aria-pressed=true]{font-weight:600;box-shadow:inset 0 -2px currentColor}
+  & :focus-visible{outline:2px solid currentColor}
+  & .chat:not([hidden]){display:flex;flex-direction:column;gap:12px;min-height:0;flex:1}
+  & .log,& .empty{flex:1;overflow:auto}
+  & .log p{white-space:pre-wrap;margin-bottom:10px}
+  & input{width:100%;padding:9px;border-radius:6px;border:1px solid currentColor;margin-top:6px}
+  & footer,& .job{color:var(--text-base)}
+}
 `;
 var init_bots = __esm(() => {
   init_rpc();
+  init_bot_chat();
   init_dom();
   init_room();
 });

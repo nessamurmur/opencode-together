@@ -20,6 +20,19 @@ class Element {
   focus() {
     document.activeElement = this
   }
+  showModal() {
+    this.open = true
+  }
+  close() {
+    this.open = false
+    this.onclose()
+  }
+  remove() {
+    document.body.children = document.body.children.filter((node) => node !== this)
+  }
+  get childElementCount() {
+    return this.children.filter((child) => child instanceof Element).length
+  }
   get textContent() {
     return this.children.map((child) => child.textContent ?? child).join("")
   }
@@ -32,22 +45,22 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
   const dir = await mkdtemp(join(tmpdir(), "desktop-bots-"))
   const store = localBotStore(dir)
   const previous = globalThis.document
-  globalThis.document = { createElement: () => new Element() }
+  globalThis.document = { body: new Element(), createElement: () => new Element() }
   try {
     const answers = [" Finch ", " Review changes "]
-    let opened
     let question
     const dialogs = {
       prompt: () => answers.shift(),
-      alert: (details) => {
-        opened = details
-      },
       confirm: (options) => {
         question = options
         return true
       },
     }
-    const { section, refresh } = botSection({ dialogs }, botHandlers(store), { directory: dir })
+    const rpc = botHandlers(store)
+    const listBots = rpc.listBots
+    rpc.listBots = (query) => (query.chatFor ? { bots: [{ id: query.chatFor }] } : listBots(query))
+    const sessions = { current: () => ({ server: {} }) }
+    const { section, refresh } = botSection({ dialogs, sessions }, rpc, { directory: dir })
     const [header, , , list] = section.children
     const rows = () => list.children.map((item) => item.children[0].children.map((label) => label.textContent))
     const saved = async () => (await store.list()).map(({ name, job }) => [name, job])
@@ -66,7 +79,12 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     const index = before.findIndex(([, job]) => job === "Check links")
     const [view, remove] = list.children[index].children
     view.onclick()
-    expect(opened).toEqual({ title: "Finch", description: "Check links" })
+    const [opened] = document.body.children
+    expect(opened.ariaLabel).toBe("Finch")
+    expect(opened.textContent).toContain("Check links")
+    await Bun.sleep(0)
+    expect(opened.textContent).toContain("This server does not support bot chat.")
+    opened.close()
     await remove.onclick()
     expect(question).toMatchObject({ title: "Delete Finch?", description: "Check links", confirm: "Delete" })
     expect(rows()).toEqual(before.filter((_, i) => i !== index))
@@ -93,4 +111,131 @@ test("switching sidebar layouts keeps the session server and a draft never falls
   current = undefined
   expect(target(recent)).toBeUndefined()
   expect(target(tabs)).toBeUndefined()
+})
+
+test("Desktop restores shared chat and removes a deleted bot on return", async () => {
+  const previous = globalThis.document
+  globalThis.document = { body: new Element(), createElement: () => new Element() }
+  try {
+    const bot = { id: "one", name: "Scout", job: "Check links" }
+    const location = { directory: "work" }
+    const chat = {
+      id: "shared",
+      agent: "scout",
+      metadata: { botID: bot.id },
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+    }
+    const prompts = []
+    const archived = []
+    let bots = [bot]
+    let listener
+    const messages = []
+    const rpc = {
+      listBots: ({ chatFor }) => ({ bots, chat: chatFor === bot.id ? chat : undefined }),
+    }
+    const server = {
+      data: {
+        listen(fn) {
+          listener = fn
+          return () => {
+            listener = undefined
+          }
+        },
+      },
+      client: {
+        session: {
+          create: (input) => ({ ...input, time: { archived: archived.length }, model: "train" }),
+          update: (input) => archived.push(input),
+          prompt: (input) => prompts.push(input),
+        },
+        agent: { list: () => ({ data: [{ id: "scout", system: bot.job }] }) },
+        message: {
+          list: ({ sessionID, cursor = 0 }) => ({
+            data: sessionID === chat.id ? messages.slice(cursor, cursor + 1) : [],
+            cursor: { next: cursor + 1 < messages.length ? cursor + 1 : undefined },
+          }),
+        },
+      },
+    }
+    const { section, refresh } = botSection({ sessions: { current: () => ({ server }) } }, rpc, location)
+    await refresh()
+    const open = async () => {
+      section.children[3].children[0].children[0].onclick()
+      await Bun.sleep(0)
+      return document.body.children[0]
+    }
+    const dialog = await open()
+    expect(archived).toEqual([{ sessionID: "shared", archived: true }])
+    const field = document.activeElement
+    expect(field.placeholder).toBe("Message Scout · Enter sends")
+    expect(dialog.textContent).toContain("No messages yet.")
+    const press = async (key) => {
+      document.body.children[0].onkeydown({
+        key,
+        target: document.activeElement,
+        preventDefault() {},
+        stopPropagation() {},
+      })
+      await Bun.sleep(0)
+    }
+    field.value = " Check this link "
+    await press("Tab")
+    expect(dialog.textContent).toContain("No routines yet.")
+    await press("Tab")
+    await press("Tab")
+    await press("Tab")
+    expect(document.activeElement).toBe(field)
+    await press("Enter")
+    expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link" }])
+    expect(field.value).toBe("")
+    const event = (type, delta, sessionID = "shared") =>
+      listener({ details: { type, data: { sessionID, assistantMessageID: "reply", delta } } })
+    messages.unshift({ type: "user", id: "first", text: "Check this link" })
+    event("session.inbox.delivered")
+    await Bun.sleep(0)
+    event("session.text.delta", "private", "another")
+    event("session.text.delta", "Looks")
+    event("session.text.delta", " good")
+    expect(dialog.textContent).toContain("Member  Check this linkScout  Looks good")
+    expect(dialog.textContent).not.toContain("No messages yet.")
+    messages.unshift({
+      type: "assistant",
+      id: "reply",
+      time: { completed: 1 },
+      content: [
+        { type: "reasoning", text: "private" },
+        { type: "text", text: "Looks good." },
+      ],
+    })
+    event("session.idle")
+    await Bun.sleep(0)
+    expect(dialog.textContent.match(/Looks good/g)).toHaveLength(1)
+    expect(dialog.textContent).not.toContain("private")
+    messages.unshift({ type: "user", id: "second", text: "What about this one?" })
+    event("server.connected")
+    await Bun.sleep(0)
+    expect(dialog.textContent).toContain("Looks good.Member  What about this one?")
+    await press("Escape")
+    expect(listener).toBeUndefined()
+    const reopened = await open()
+    expect(reopened.textContent).toContain("Member  Check this linkScout  Looks good.")
+    const draft = document.activeElement
+    draft.value = "Still there?"
+    chat.permissions.push({ action: "read", resource: "*", effect: "allow" })
+    await press("Enter")
+    expect(reopened.textContent).toContain("permissions")
+    bots = []
+    await press("Enter")
+    expect(reopened.textContent).toContain("Bot deleted.")
+    expect(draft.value).toBe("Still there?")
+    expect(prompts).toHaveLength(1)
+    section.isConnected = true
+    await refresh()
+    expect(section.textContent).toContain("Scout")
+    await press("Escape")
+    expect(section.textContent).toContain("No bots yet.")
+    expect(listener).toBeUndefined()
+  } finally {
+    globalThis.document = previous
+  }
 })
