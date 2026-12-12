@@ -1,7 +1,7 @@
 import { el } from "./dom.js"
 import { retryUnavailable } from "./room.js"
 
-export function botChat({ client, data, rpc, location, bot }) {
+export function botChat({ client, data, rpc, location, bot }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"]
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."]
 
@@ -26,7 +26,10 @@ export function botChat({ client, data, rpc, location, bot }) {
   const close = el("button", "", "×")
   close.ariaLabel = "Back"
   const buttons = tabs.map((name) => el("button", "", name))
-  for (const [i, button] of buttons.entries()) button.onclick = () => select(i)
+  for (const [i, button] of buttons.entries()) {
+    button.ariaKeyShortcuts = `Alt+${i + 1}`
+    button.onclick = () => select(i)
+  }
   const nav = el("nav", "", ...buttons)
   const saved = el("div", "", "Opening chat…")
   const live = el("p")
@@ -122,8 +125,7 @@ export function botChat({ client, data, rpc, location, bot }) {
   dialog.onkeydown = (event) => {
     if (event.isComposing || event.metaKey || event.ctrlKey) return
     const key = event.key
-    if (event.altKey && /^[1-4]$/.test(key)) select(Number(key) - 1)
-    else if (key === "Tab") select((tab + 1) % tabs.length)
+    if (key === "Tab") select((tab + 1) % tabs.length)
     else if (key === "Escape") dialog.close()
     else if (key === "Enter" && event.target === field) void send()
     else if (!tab && (key === "PageUp" || key === "PageDown"))
@@ -137,6 +139,7 @@ export function botChat({ client, data, rpc, location, bot }) {
     version++
     unsubscribe?.()
     dialog.remove()
+    back()
   }
   document.body.append(dialog)
   dialog.showModal()

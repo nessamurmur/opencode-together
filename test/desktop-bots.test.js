@@ -113,7 +113,7 @@ test("switching sidebar layouts keeps the session server and a draft never falls
   expect(target(tabs)).toBeUndefined()
 })
 
-test("Desktop follows one bot's shared stream, restores history and rechecks the bot before sending", async () => {
+test("Desktop restores shared chat and removes a deleted bot on return", async () => {
   const previous = globalThis.document
   globalThis.document = { body: new Element(), createElement: () => new Element() }
   try {
@@ -157,7 +157,7 @@ test("Desktop follows one bot's shared stream, restores history and rechecks the
         },
       },
     }
-    const { section, refresh, close } = botSection({ sessions: { current: () => ({ server }) } }, rpc, location)
+    const { section, refresh } = botSection({ sessions: { current: () => ({ server }) } }, rpc, location)
     await refresh()
     const open = async () => {
       section.children[3].children[0].children[0].onclick()
@@ -169,10 +169,9 @@ test("Desktop follows one bot's shared stream, restores history and rechecks the
     const field = document.activeElement
     expect(field.placeholder).toBe("Message Scout · Enter sends")
     expect(dialog.textContent).toContain("No messages yet.")
-    const press = async (key, altKey = false) => {
+    const press = async (key) => {
       document.body.children[0].onkeydown({
         key,
-        altKey,
         target: document.activeElement,
         preventDefault() {},
         stopPropagation() {},
@@ -182,7 +181,9 @@ test("Desktop follows one bot's shared stream, restores history and rechecks the
     field.value = " Check this link "
     await press("Tab")
     expect(dialog.textContent).toContain("No routines yet.")
-    await press("1", true)
+    await press("Tab")
+    await press("Tab")
+    await press("Tab")
     expect(document.activeElement).toBe(field)
     await press("Enter")
     expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link" }])
@@ -228,7 +229,11 @@ test("Desktop follows one bot's shared stream, restores history and rechecks the
     expect(reopened.textContent).toContain("Bot deleted.")
     expect(draft.value).toBe("Still there?")
     expect(prompts).toHaveLength(1)
-    close()
+    section.isConnected = true
+    await refresh()
+    expect(section.textContent).toContain("Scout")
+    await press("Escape")
+    expect(section.textContent).toContain("No bots yet.")
     expect(listener).toBeUndefined()
   } finally {
     globalThis.document = previous

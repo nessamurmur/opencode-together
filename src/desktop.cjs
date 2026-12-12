@@ -211,7 +211,7 @@ var init_rpc = __esm(() => {
 });
 
 // src/desktop/bot-chat.js
-function botChat({ client, data, rpc, location, bot }) {
+function botChat({ client, data, rpc, location, bot }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"];
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."];
   async function open() {
@@ -238,8 +238,10 @@ function botChat({ client, data, rpc, location, bot }) {
   const close = el("button", "", "×");
   close.ariaLabel = "Back";
   const buttons = tabs.map((name) => el("button", "", name));
-  for (const [i, button] of buttons.entries())
+  for (const [i, button] of buttons.entries()) {
+    button.ariaKeyShortcuts = `Alt+${i + 1}`;
     button.onclick = () => select(i);
+  }
   const nav = el("nav", "", ...buttons);
   const saved = el("div", "", "Opening chat…");
   const live = el("p");
@@ -350,9 +352,7 @@ function botChat({ client, data, rpc, location, bot }) {
     if (event.isComposing || event.metaKey || event.ctrlKey)
       return;
     const key = event.key;
-    if (event.altKey && /^[1-4]$/.test(key))
-      select(Number(key) - 1);
-    else if (key === "Tab")
+    if (key === "Tab")
       select((tab + 1) % tabs.length);
     else if (key === "Escape")
       dialog.close();
@@ -370,6 +370,7 @@ function botChat({ client, data, rpc, location, bot }) {
     version++;
     unsubscribe?.();
     dialog.remove();
+    back();
   };
   document.body.append(dialog);
   dialog.showModal();
@@ -442,7 +443,11 @@ function botSection(ctx, rpc, location) {
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
     view.onclick = () => {
-      dialog = botChat({ client, data, rpc, location, bot });
+      dialog = botChat({ client, data, rpc, location, bot }, () => {
+        dialog = undefined;
+        if (section.isConnected)
+          refresh();
+      });
     };
     const del = el("button", "", "Delete");
     del.ariaLabel = `Delete ${bot.name}`;
@@ -513,6 +518,19 @@ function registerBots(ctx) {
   const { Style, createKeyed } = require("@opencode/plugin/gui");
   const { createSignal, onCleanup } = require("solid-js");
   ctx.add(Style, css2);
+  const shortcut = (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing)
+      return;
+    const digit = /^Digit([1-4])$/.exec(event.code)?.[1];
+    const tab = digit && document.querySelector(`.together-bot-chat[open] [aria-keyshortcuts="Alt+${digit}"]`);
+    if (!tab)
+      return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    tab.click();
+  };
+  window.addEventListener("keydown", shortcut, true);
+  onCleanup(() => window.removeEventListener("keydown", shortcut, true));
   const [sidebar, setSidebar] = createSignal(sessionList(document));
   const observer = new MutationObserver((changes) => {
     if (sidebar()?.isConnected)
@@ -536,8 +554,8 @@ function registerBots(ctx) {
     window.addEventListener("focus", refresh);
     onCleanup(() => {
       window.removeEventListener("focus", refresh);
-      close();
       section.remove();
+      close();
     });
   });
 }

@@ -76,7 +76,10 @@ export function botSection(ctx, rpc, location) {
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job))
     view.onclick = () => {
-      dialog = botChat({ client, data, rpc, location, bot })
+      dialog = botChat({ client, data, rpc, location, bot }, () => {
+        dialog = undefined
+        if (section.isConnected) void refresh()
+      })
     }
     const del = el("button", "", "Delete")
     del.ariaLabel = `Delete ${bot.name}`
@@ -141,6 +144,17 @@ export function registerBots(ctx) {
   const { Style, createKeyed } = require("@opencode/plugin/gui")
   const { createSignal, onCleanup } = require("solid-js")
   ctx.add(Style, css)
+  const shortcut = (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+    const digit = /^Digit([1-4])$/.exec(event.code)?.[1]
+    const tab = digit && document.querySelector(`.together-bot-chat[open] [aria-keyshortcuts="Alt+${digit}"]`)
+    if (!tab) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    tab.click()
+  }
+  window.addEventListener("keydown", shortcut, true)
+  onCleanup(() => window.removeEventListener("keydown", shortcut, true))
   const [sidebar, setSidebar] = createSignal(sessionList(document))
   const observer = new MutationObserver((changes) => {
     if (sidebar()?.isConnected) return
@@ -164,8 +178,8 @@ export function registerBots(ctx) {
       window.addEventListener("focus", refresh)
       onCleanup(() => {
         window.removeEventListener("focus", refresh)
-        close()
         section.remove()
+        close()
       })
     },
   )
