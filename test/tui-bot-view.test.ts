@@ -50,7 +50,7 @@ test("Enter opens the highlighted bot even when names match, and Esc keeps the s
   const y = rows.findIndex((row) => row.includes("Reports"))
   await screen.mockMouse.click(rows[y].indexOf("Reports"), y)
   await screen.flush()
-  expect(screen.captureCharFrame()).toContain("No reports yet.")
+  expect(screen.captureCharFrame()).toContain("This server does not support bot chat.")
   pressEscape()
   await screen.flush()
   expect(screen.captureCharFrame()).toMatch(/▶ Scout\s+Check links/)

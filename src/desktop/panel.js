@@ -221,15 +221,19 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     let prev
     let group
     for (const m of messages) {
+      const title = m.reportTitle
       const divider = m.id === seat.first
       if (divider) content.append(el("div", "divider", "New messages"))
-      if (divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
-        const head = who(el("div", "who"), m.from, true)
+      if (title || divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
+        const head = title
+          ? el("div", "who", el("b", "name", `Report by ${m.from.name}`))
+          : who(el("div", "who"), m.from, true)
         head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })))
         group = el("article", m.from.memberID === room.me ? "mine" : "", head)
         group.style.setProperty("--person", m.from.colour[ctx.appearance.mode()])
         content.append(group)
       }
+      if (title) group.append(el("p", "", el("b", "", title)))
       group.append(el("p", "", m.text))
       prev = m
     }

@@ -24,4 +24,5 @@ export const memoryTools = [
   "routine_list",
   "routine_pause",
   "routine_delete",
+  "report_post",
 ] as const

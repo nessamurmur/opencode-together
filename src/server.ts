@@ -67,6 +67,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         return keep
       }
 
+      const post = async (room: RoomKey, content: Pick<ChatMessage, "from" | "text">, at = now()) => {
+        const message = { id: `${String(sent++).padStart(10, "0")}-${randomUUID()}`, at, ...content }
+        await ctx.storage.set(chatKey(room, message), message)
+        await history(room)
+        await registration.events.emit("chat", { room, message } satisfies ChatEvent)
+        return { message }
+      }
+
       const summaries = summaryDrafts(ctx, presence, now, (event) => registration.events.emit("summary", event))
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
@@ -89,7 +97,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
-        ...(await (await import("./bots/server.ts")).setupBots(ctx)),
+        ...(await (await import("./bots/server.ts")).setupBots(ctx, post)),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
@@ -112,16 +120,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (!seat) return error("not_member", "Not in this room; join again")
           const text = parseText(raw)
           if (text === undefined) return error("invalid_text", "Say 1 to 2,000 characters")
-          const message: ChatMessage = {
-            id: `${String(sent++).padStart(10, "0")}-${randomUUID()}`,
-            at,
-            from: seat.member,
-            text,
-          }
-          await ctx.storage.set(chatKey(credentials.room, message), message)
-          await history(credentials.room)
-          await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
-          return { message }
+          return post(credentials.room, { from: seat.member, text }, at)
         },
         updateText: async (input, { error }) => {
           const change = input as Credentials & TextChange

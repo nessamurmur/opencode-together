@@ -15,6 +15,7 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   let offline = true
   const keys = new Map<string, () => void>()
   const ctx = {
+    ui: { router: { current: () => ({ type: "session", sessionID: "room" }) } },
     data: {
       listen(fn: typeof listen) {
         listen = fn
@@ -109,6 +110,24 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("No routines yet.")
   expect(screen.captureCharFrame()).not.toContain("Looks good")
+  keys.get("alt+4")?.()
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("No reports yet.")
+  const report = (title: string, status = "completed") => ({
+    type: "tool",
+    name: "report_post",
+    state: { status, input: { title, body: "First line\nMore detail" } },
+  })
+  messages.unshift({
+    type: "assistant",
+    id: "reports",
+    time: { completed: 1 },
+    content: [report("Earlier"), report("Latest"), report("Failed", "error")],
+  })
+  listen({ details: { type: "session.step.ended", data: { sessionID: "shared" } } })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(/Latest\s+First line\s+More detail\s+Earlier/)
+  expect(screen.captureCharFrame()).not.toContain("Failed")
   keys.get("alt+1")?.()
   await screen.flush()
   screen.mockInput.pressEnter()
@@ -118,7 +137,7 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   offline = false
   screen.mockInput.pressEnter()
   await screen.flush()
-  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?" }])
+  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?", metadata: { togetherRoom: "room" } }])
   expect(screen.captureCharFrame()).not.toContain("Any more?")
   deleted = true
   await screen.mockInput.typeText("Still there?")

@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { withMemory } from "./memory-tools.ts"
+import { type PostCard, withReports } from "./reports-tool.ts"
 import { withRoutines } from "./routines-tools.ts"
 import type { BotList, BotListRequest } from "./rpc.ts"
 import { sshBotStore } from "./ssh-store.ts"
@@ -73,5 +74,7 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
   }
 }
 
-export const setupBots = async (ctx: Plugin.Context) =>
-  withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST)))
+export async function setupBots(ctx: Plugin.Context, post: PostCard) {
+  const handlers = await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST))
+  return withReports(ctx, await withRoutines(ctx, handlers), post)
+}

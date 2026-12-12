@@ -88,6 +88,8 @@ Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts o
 
 In **Chat**, ask a bot to save a fact, search its notes, or create, list, pause, and delete routines. The terminal and Desktop show each tool call. Bots cannot use native OpenCode tools.
 
+Open a bot from a saved session and ask it to post a report. Room chat shows the bot's name, the title, and the first line. Open **Reports** with **Alt+4** to read the bot's full reports across rooms, newest first.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.

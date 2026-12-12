@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { assistantText, messagesSince } from "../bots/chat.ts"
+import { reports } from "../bots/reports.ts"
 import type { Bot } from "../bots/store.ts"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted, press } from "./shared.ts"
@@ -28,8 +29,11 @@ export function BotView({
   const [tab, select] = createSignal(0)
   const [sessionID, setSessionID] = createSignal<string>()
   const [error, setError] = createSignal("")
+  const [sendError, setSendError] = createSignal("")
   let field: InputRenderable
   let log: ScrollBoxRenderable
+  let reportLog: ScrollBoxRenderable
+  const currentLog = () => (tab() === 3 ? reportLog : log)
   let sending = false
 
   const [history, setHistory] = createSignal<SessionMessageInfo[]>()
@@ -42,6 +46,7 @@ export function BotView({
       const saved = history() ?? []
       const complete = await messagesSince(ctx.client, id, saved.at(-1)?.id)
       if (request !== version) return
+      setError("")
       setHistory([...saved, ...complete])
       if (complete.some((m) => m.id === stream()?.id)) setStream(undefined)
     } catch (cause) {
@@ -90,15 +95,17 @@ export function BotView({
     const id = sessionID()
     if (!id || sending || !value.trim()) return
     sending = true
-    setError("")
+    setSendError("")
     try {
+      const route = ctx.ui.router.current()
+      const metadata = route.type === "session" ? { togetherRoom: route.sessionID } : undefined
       const session = await openChat()
       if (!session.model && !(await ctx.client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.")
-      await ctx.client.session.prompt({ sessionID: session.id, text: value.trim() })
+      await ctx.client.session.prompt({ sessionID: session.id, text: value.trim(), metadata })
       if (!field.isDestroyed && field.value === value) field.clear()
     } catch (cause) {
-      setError(rpcMessage(cause))
+      setSendError(rpcMessage(cause))
     } finally {
       sending = false
     }
@@ -109,8 +116,8 @@ export function BotView({
     commands: [
       ...tabs.map((_, i) => ({ bind: `alt+${i + 1}`, run: () => select(i) })),
       { bind: "tab", run: () => select((current) => (current + 1) % tabs.length) },
-      { bind: "pageup", enabled: tab() === 0, run: () => log.scrollBy(-1, "viewport") },
-      { bind: "pagedown", enabled: tab() === 0, run: () => log.scrollBy(1, "viewport") },
+      { bind: "pageup", enabled: tab() === 0 || tab() === 3, run: () => currentLog().scrollBy(-1, "viewport") },
+      { bind: "pagedown", enabled: tab() === 0 || tab() === 3, run: () => currentLog().scrollBy(1, "viewport") },
       { bind: "escape", run: back },
     ],
   }))
@@ -162,8 +169,8 @@ export function BotView({
             </text>
           </Show>
         </scrollbox>
-        <Show when={error()}>
-          <text fg={ctx.theme.text.base}>{error()}</text>
+        <Show when={error() || sendError()}>
+          <text fg={ctx.theme.text.base}>{error() || sendError()}</text>
         </Show>
         <Show when={sessionID() && history()}>
           <text fg={muted(ctx)}>Everyone on this server can read this chat.</text>
@@ -180,7 +187,33 @@ export function BotView({
           />
         </Show>
       </box>
-      <Show when={tab() !== 0}>
+      <Show when={tab() === 3}>
+        <scrollbox
+          ref={(box: ScrollBoxRenderable) => {
+            reportLog = box
+          }}
+          flexGrow={1}
+          flexBasis={0}
+          marginTop={1}
+        >
+          <Show when={error()}>
+            <text fg={ctx.theme.text.base}>{error()}</text>
+          </Show>
+          <For
+            each={history()?.flatMap(reports).reverse()}
+            fallback={<text fg={muted(ctx)}>{error() ? "" : loading() ? "Opening chat…" : tabs[3].empty}</text>}
+          >
+            {({ title, body }) => (
+              <text fg={ctx.theme.text.base} wrapMode="word" marginBottom={1}>
+                <b>{title}</b>
+                {"\n"}
+                {body}
+              </text>
+            )}
+          </For>
+        </scrollbox>
+      </Show>
+      <Show when={tab() === 1 || tab() === 2}>
         <text flexGrow={1} marginTop={1} fg={ctx.theme.text.base}>
           {tabs[tab()].empty}
         </text>

@@ -18,10 +18,12 @@ test("Desktop and the terminal UI show chat in send order for any mix of snapsho
   hegel.test((tc) => {
     // Gaps of 0 make ties; send order is the array order.
     const gaps = tc.draw(gs.arrays(gs.sampledFrom([0, 0, 0, 1]), { minSize: 1, maxSize: 12 }), "gaps")
+    const cards = tc.draw(gs.arrays(gs.booleans(), { minSize: gaps.length, maxSize: gaps.length }), "cards")
     const sent: ChatMessage[] = gaps.map((_, i) => ({
       id: `${String(i).padStart(10, "0")}-00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
       at: START + gaps.slice(0, i + 1).reduce((total, gap) => total + gap, 0),
-      from,
+      from: cards[i] ? { ...from, memberID: "ses_bot_one", name: "Scout" } : from,
+      ...(cards[i] ? { reportTitle: `Report ${i}` } : {}),
       text: `m${i}`,
     }))
     const arrival = gs.arrays(
@@ -58,7 +60,6 @@ test("Desktop and the terminal UI show chat in send order for any mix of snapsho
       }
     }
 
-    const expected = sent.map((m) => m.id)
-    expect(desktop.map((m) => m.id)).toEqual(expected)
-    expect(tui.status === "joined" ? tui.messages.map((m) => m.id) : []).toEqual(expected)
+    expect(desktop).toEqual(sent)
+    expect(tui.status === "joined" ? tui.messages : []).toEqual(sent)
   }))

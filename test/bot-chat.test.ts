@@ -14,6 +14,7 @@ const grants = [
   allow("routine_list"),
   allow("routine_pause"),
   allow("routine_delete"),
+  allow("report_post"),
 ]
 
 function chatClient(saved: PermissionRule[], proposed: PermissionRule[] = grants) {
@@ -30,8 +31,14 @@ function chatClient(saved: PermissionRule[], proposed: PermissionRule[] = grants
   return { client, updates }
 }
 
-test("Chat upgrades a deny-only session to the seven bot tools", async () => {
+test("Chat upgrades a deny-only session to the bot tools", async () => {
   const { client, updates } = chatClient([deny])
+  await openBotChat(client, bot)
+  expect(updates).toEqual([{ sessionID: "shared", permissions: grants }])
+})
+
+test("Chat upgrades an existing bot without report_post", async () => {
+  const { client, updates } = chatClient(grants.slice(0, -1))
   await openBotChat(client, bot)
   expect(updates).toEqual([{ sessionID: "shared", permissions: grants }])
 })

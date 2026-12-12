@@ -22,3 +22,9 @@ export function retain(messages: readonly ChatMessage[], now: number): { keep: C
   const cut = Math.max(fresh, sorted.length - MAX_MESSAGES)
   return { keep: sorted.slice(cut), drop: sorted.slice(0, cut) }
 }
+
+export type ReportCard = ChatMessage & { readonly reportTitle: string }
+
+export function reportTitle(message: ChatMessage) {
+  if ("reportTitle" in message && typeof message.reportTitle === "string") return message.reportTitle
+}

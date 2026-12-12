@@ -2,7 +2,7 @@ const MAX_MESSAGES = 500
 
 /**
  * @typedef {{ memberID: string, name: string, initial: string, icon: string, colour: { dark: string, light: string } }} Member
- * @typedef {{ id: string, at: number, from: Member, text: string }} ChatMessage
+ * @typedef {{ id: string, at: number, from: Member, text: string, reportTitle?: string }} ChatMessage
  * @typedef {{ status: "connecting" | "joined" | "offline", unavailable: boolean, members: readonly Member[], messages: readonly ChatMessage[] }} RoomState
  */
 

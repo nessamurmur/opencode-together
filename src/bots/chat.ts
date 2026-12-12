@@ -12,10 +12,12 @@ import type { Bot } from "./store.ts"
 function validPermissions(rules: SessionCreateInput["permissions"]) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
   if (rules.length === 1) return true
+  const grants = rules.slice(1)
+  const beforeReports = memoryTools.indexOf("report_post")
   return (
-    rules.length === memoryTools.length + 1 &&
-    memoryTools.every((name, i) => {
-      const rule = rules[i + 1]
+    (grants.length === memoryTools.length || grants.length === beforeReports) &&
+    grants.every((rule, i) => {
+      const name = memoryTools[i]
       return rule.action === name && rule.effect === "allow" && rule.resource === "*"
     })
   )
@@ -37,7 +39,7 @@ export async function openBotChat(
   const rules = session.permissions
   if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.")
-  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
+  if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })
   }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })

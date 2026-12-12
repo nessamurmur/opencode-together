@@ -215,7 +215,8 @@ var init_rpc = __esm(() => {
     "routine_create",
     "routine_list",
     "routine_pause",
-    "routine_delete"
+    "routine_delete",
+    "report_post"
   ];
 });
 
@@ -239,8 +240,10 @@ function validPermissions(rules) {
     return false;
   if (rules.length === 1)
     return true;
-  return rules.length === memoryTools.length + 1 && memoryTools.every((name, i) => {
-    const rule = rules[i + 1];
+  const grants = rules.slice(1);
+  const beforeReports = memoryTools.indexOf("report_post");
+  return (grants.length === memoryTools.length || grants.length === beforeReports) && grants.every((rule, i) => {
+    const name = memoryTools[i];
     return rule.action === name && rule.effect === "allow" && rule.resource === "*";
   });
 }
@@ -257,7 +260,7 @@ async function openBotChat(client, bot, location, rpc = client.rpc({ id: "togeth
   const rules = session.permissions;
   if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.");
-  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
+  if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions });
   }
   if (!session.time.archived)
@@ -286,8 +289,29 @@ var init_chat = __esm(() => {
   init_rpc();
 });
 
+// src/bots/reports.ts
+function parseReport({ title, body }) {
+  if (typeof title !== "string" || typeof body !== "string")
+    return;
+  const heading = title.trim();
+  const text = body.trim().replace(/\r\n?/g, `
+`);
+  if (!heading || !text || /\p{Cc}/u.test(heading) || /(?![\n\t])\p{Cc}/u.test(text))
+    return;
+  return { title: heading, body: text };
+}
+function reports(message) {
+  if (message.type !== "assistant")
+    return [];
+  return message.content.flatMap((part) => {
+    if (part.type !== "tool" || part.name !== "report_post" || part.state.status !== "completed")
+      return [];
+    return parseReport(part.state.input) ?? [];
+  });
+}
+
 // src/desktop/bot-chat.js
-function botChat({ client, data, rpc, location, bot }, back) {
+function botChat({ client, data, rpc, location, bot, room }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"];
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."];
   const open = () => openBotChat(client, bot, location, rpc);
@@ -310,10 +334,13 @@ function botChat({ client, data, rpc, location, bot }, back) {
   const compose = el("div", "", el("p", "", "Everyone on this server can read this chat."), field);
   const chat = el("div", "chat", log, error, compose);
   const empty = el("p", "empty");
+  const reportStatus = el("p", "", "Opening chat…");
+  const reportList = el("div");
+  const reportLog = el("div", "log", reportStatus, reportList);
   const header = el("header", "", el("strong", "", bot.name), close);
   const footer = el("footer", "", "tab next    Alt+1–4    esc back");
   const dialog = el("dialog", "together-bots together-bot-chat", header, el("p", "job", bot.job));
-  dialog.append(nav, chat, empty, footer);
+  dialog.append(nav, chat, empty, reportLog, footer);
   dialog.ariaLabel = bot.name;
   nav.hidden = compose.hidden = true;
   let tab = 0;
@@ -322,7 +349,8 @@ function botChat({ client, data, rpc, location, bot }, back) {
     for (const [index, button] of buttons.entries())
       button.ariaPressed = String(i === index);
     chat.hidden = i !== 0;
-    empty.textContent = i ? hints[i] : "";
+    reportLog.hidden = i !== 3;
+    empty.textContent = i === 1 || i === 2 ? hints[i] : "";
     if (!i && !compose.hidden)
       field.focus();
     else
@@ -331,11 +359,11 @@ function botChat({ client, data, rpc, location, bot }, back) {
   let sessionID, newest, stream, unsubscribe;
   let version = 0;
   let sending = false;
-  function showError(cause) {
+  function loadError(cause) {
     nav.hidden = false;
     if (compose.hidden)
       saved.textContent = hints[0];
-    error.textContent = cause?.message ?? String(cause);
+    reportStatus.textContent = error.textContent = cause?.message ?? String(cause);
   }
   async function send() {
     const value = field.value;
@@ -347,11 +375,12 @@ function botChat({ client, data, rpc, location, bot }, back) {
       const session = await open();
       if (!session.model && !(await client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.");
-      await client.session.prompt({ sessionID: session.id, text: value.trim() });
+      const metadata = room ? { togetherRoom: room } : undefined;
+      await client.session.prompt({ sessionID: session.id, text: value.trim(), metadata });
       if (field.value === value)
         field.value = "";
     } catch (cause) {
-      showError(cause);
+      error.textContent = cause?.message ?? String(cause);
     }
     sending = false;
   }
@@ -390,17 +419,21 @@ function botChat({ client, data, rpc, location, bot }, back) {
           saved.append(el("p", "", m.error.message));
         if (m.type !== "assistant")
           continue;
+        for (const { title, body } of reports(m))
+          reportList.prepend(el("p", "", el("b", "", title), `
+`, body));
         saved.append(el("p", "", el("b", "", bot.name), "  ", assistantText(m)));
         if (m.id === stream)
           live.textContent = "";
       }
       if (!saved.childElementCount)
         saved.textContent = hints[0];
+      reportStatus.textContent = reportList.childElementCount ? "" : hints[3];
       if (follow)
         log.scrollTop = log.scrollHeight;
     } catch (cause) {
       if (request === version)
-        showError(cause);
+        loadError(cause);
     }
   }
   dialog.onkeydown = (event) => {
@@ -413,9 +446,10 @@ function botChat({ client, data, rpc, location, bot }, back) {
       dialog.close();
     else if (key === "Enter" && event.target === field)
       send();
-    else if (!tab && (key === "PageUp" || key === "PageDown"))
-      log.scrollBy(0, log.clientHeight * (key === "PageUp" ? -1 : 1));
-    else
+    else if ((!tab || tab === 3) && (key === "PageUp" || key === "PageDown")) {
+      const current = tab === 3 ? reportLog : log;
+      current.scrollBy(0, current.clientHeight * (key === "PageUp" ? -1 : 1));
+    } else
       return;
     event.preventDefault();
     event.stopPropagation();
@@ -453,7 +487,7 @@ function botChat({ client, data, rpc, location, bot }, back) {
         log.scrollTop = log.scrollHeight;
     });
     refresh();
-  }).catch(showError);
+  }).catch(loadError);
   return dialog;
 }
 var init_bot_chat = __esm(() => {
@@ -498,7 +532,8 @@ function botSection(ctx, rpc, location) {
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
     view.onclick = () => {
-      dialog = botChat({ client, data, rpc, location, bot }, () => {
+      const room = ctx.sessions.current()?.id;
+      dialog = botChat({ client, data, rpc, location, bot, room }, () => {
         dialog = undefined;
         if (section.isConnected)
           refresh();
@@ -1692,16 +1727,19 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     let prev;
     let group;
     for (const m of messages) {
+      const title = m.reportTitle;
       const divider = m.id === seat.first;
       if (divider)
         content.append(el("div", "divider", "New messages"));
-      if (divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
-        const head = who(el("div", "who"), m.from, true);
+      if (title || divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
+        const head = title ? el("div", "who", el("b", "name", `Report by ${m.from.name}`)) : who(el("div", "who"), m.from, true);
         head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
         group = el("article", m.from.memberID === room.me ? "mine" : "", head);
         group.style.setProperty("--person", m.from.colour[ctx.appearance.mode()]);
         content.append(group);
       }
+      if (title)
+        group.append(el("p", "", el("b", "", title)));
       group.append(el("p", "", m.text));
       prev = m;
     }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import type { OpenCodeClient } from "@opencode/client"
 import { openBotChat } from "../src/bots/chat.ts"
+import { reports } from "../src/bots/reports.ts"
 import { memoryTools } from "../src/bots/rpc.ts"
 import type { Bot } from "../src/bots/store.ts"
+import { reportTitle } from "../src/chat.ts"
 import { retryUnavailable } from "../src/client.ts"
-import { Together } from "../src/rpc.ts"
+import { type Snapshot, Together } from "../src/rpc.ts"
 import { botChatServer } from "../test/bot-chat-server.ts"
 import { timetable } from "../test/bot-routines-model.ts"
 
@@ -33,14 +35,16 @@ assert.deepEqual(session.permissions, [
   { action: "*", resource: "*", effect: "deny" },
   ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
 ])
-console.log("PASS: Two concurrent opens found one bot session with only memory and routine grants.")
+console.log("PASS: Two concurrent opens found one bot session with only bot tool grants.")
+const metadata = { togetherRoom: room.id }
 const text = "When does the first train leave?"
-await client.session.prompt({ sessionID, text })
+await client.session.prompt({ sessionID, text, metadata })
 await client.experimental.session.wait({ sessionID })
 const agent = await client.agent.get({ location: session.location, agentID: session.agent })
 assert.equal(agent.data.system, input.job)
 const request = server.requests.find((r) => r.messages.some((m) => m.role === "user" && m.content === text))
 assert(request)
+assert(request.messages.some((m) => m.role === "system" && m.content.includes(room.id)))
 assert(request.messages.some((m) => m.role === "system" && m.content.includes(input.job)))
 assert.deepEqual(request.tools?.map((tool) => tool.function.name).sort(), memoryTools.toSorted())
 assert.equal((await client.message.list({ sessionID: room.id })).data.length, 0)
@@ -52,20 +56,46 @@ assert(await listed())
 assert(await listed(true))
 assert(!(await listed(false)))
 console.log("PASS: After sending, session.list() includes the archived bot. With archived: false it does not.")
-async function invoke(client: OpenCodeClient, name: (typeof memoryTools)[number], args = {}) {
-  await client.session.prompt({ sessionID, text: JSON.stringify({ name, args }) })
+async function invoke(client: OpenCodeClient, name: (typeof memoryTools)[number], args = {}, destination = room.id) {
+  await client.session.prompt({
+    sessionID,
+    metadata: { togetherRoom: destination },
+    text: JSON.stringify({ name, args }),
+  })
   await client.experimental.session.wait({ sessionID })
   const result = server.requests.at(-1)?.messages.at(-1)
   assert.equal(result?.role, "tool")
   return result.content
 }
 
+const report = { title: "Departures", body: "First train at nine.\nPlatform 2." }
+assert.equal(await invoke(client, "report_post", report), "Report posted.")
+const second = await client.session.create({ location })
+const next = { title: "Return", body: "Change at Elm." }
+assert.equal(await invoke(peer, "report_post", next, second.id), "Report posted.")
+assert.match(await invoke(peer, "report_post", { title: " ", body: "Rejected" }), /one-line title/)
+await client.session.prompt({ sessionID, text: "Hello" })
+await client.experimental.session.wait({ sessionID })
+assert(!server.requests.at(-1)?.tools?.some((tool) => tool.function.name === "report_post"))
 const fact = "The last train leaves at 21:37."
 assert.equal(await invoke(client, "memory_write", { text: fact }), "Saved.")
 const { client: restarted, peer: member } = await server.start()
 assert.equal((await openBotChat(restarted, bot, location)).id, sessionID)
 const { data } = await restarted.message.list({ sessionID, order: "asc" })
 assert(data.some((m) => m.type === "user" && m.text === text))
+assert.deepEqual(data.flatMap(reports), [report, next])
+for (const [id, expected] of [
+  [room.id, report],
+  [second.id, next],
+] as const) {
+  const { messages } = (await member.rpc(Together).snapshot({ room: id }, { location })) as Snapshot
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].from.name, bot.name)
+  assert.equal(reportTitle(messages[0]), expected.title)
+  assert.equal(messages[0].text, expected.body.split("\n")[0])
+  assert.equal((await member.message.list({ sessionID: id })).data.length, 0)
+}
+console.log("PASS: Both reports survived restart. Each room got only its own card and no coding messages.")
 const reply = data.find((m) => m.type === "assistant")
 assert.equal(reply?.agent, session.agent)
 assert.deepEqual(reply?.content, [{ type: "text", text: answer }])

@@ -113,6 +113,7 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
   }
   return {
     render,
+    messages,
     select,
     drag,
     fullscreen,
@@ -130,6 +131,19 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
 }
 
 const dimensions = { width: 160, height: 32 }
+
+test("two reports from one bot each show the author, title and first line", async () => {
+  const chat = openChat()
+  const from = { ...me, name: "Scout", memberID: "bot" }
+  const first = { from, at: 10, id: "a", reportTitle: "Departures", text: "On time" }
+  const second = { from, at: 10, id: "b", reportTitle: "Arrivals", text: "One delay" }
+  chat.messages.push(first, second)
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(
+    /Report by Scout.*Departures.*On time.*Report by Scout.*Arrivals.*One delay/s,
+  )
+})
 
 test("Alt+3 shows the agent's next todo list without reopening Plan", async () => {
   const chat = openChat()
