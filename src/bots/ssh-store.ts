@@ -47,7 +47,8 @@ else:
         finally:
             Path(temp.name).unlink(missing_ok=True)
 
-print(chr(0) + json.dumps(records) + chr(0))
+delimiter = chr(0) + sys.argv[2] + chr(0)
+print(delimiter + json.dumps(records) + delimiter)
 `
 
 export function sshBotStore(host: Host): BotStore {
@@ -63,7 +64,8 @@ export function sshBotStore(host: Host): BotStore {
   const command = `python3 -IBu -c ${quote(storage)} ${quote(options.workDir)}`
 
   async function run(request: "list" | { op: "create"; bot: Bot } | { op: "delete"; id: string }) {
-    const { child, result } = connectSSH(options, command)
+    const marker = randomUUID()
+    const { child, result } = connectSSH(options, `${command} ${quote(marker)}`)
     const timer = setTimeout(() => child.kill("SIGKILL"), 15_000)
     try {
       child.stdin.end(JSON.stringify(request))
@@ -71,7 +73,7 @@ export function sshBotStore(host: Host): BotStore {
       const reason = await result
       if (child.killed) throw new Error("SSH bot store timed out")
       if (reason) throw new Error(reason === "Remote VM failed" ? "Remote bot storage failed" : reason)
-      const [, response, end] = output.split("\0")
+      const [, response, end] = output.split(`\0${marker}\0`)
       if (end === undefined) throw new Error("Incomplete SSH bot response")
       const records: unknown = JSON.parse(response)
       if (!Array.isArray(records)) throw new Error("Invalid SSH bot response")

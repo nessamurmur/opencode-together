@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- You can save and list bots over SSH even when the shell prints a startup notice that ends with a NUL byte.
+
 - When you connect with `--server`, `/host` now asks you to open a local session before you can share a directory.
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
