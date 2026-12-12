@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { memoryTools } from "../src/bots/rpc.ts"
 import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
 import { botSection, botTarget, sessionList } from "../src/desktop/bots.js"
@@ -123,7 +124,10 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
       id: "shared",
       agent: "scout",
       metadata: { botID: bot.id },
-      permissions: [{ action: "*", resource: "*", effect: "deny" }],
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
+      ],
     }
     const prompts = []
     const archived = []
@@ -204,9 +208,13 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
       time: { completed: 1 },
       content: [
         { type: "reasoning", text: "private" },
+        { type: "tool", name: "memory_read", state: { status: "completed" } },
         { type: "text", text: "Looks good." },
       ],
     })
+    event("session.step.ended")
+    await Bun.sleep(0)
+    expect(dialog.textContent).toContain("[memory_read]")
     event("session.idle")
     await Bun.sleep(0)
     expect(dialog.textContent.match(/Looks good/g)).toHaveLength(1)
@@ -218,7 +226,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     await press("Escape")
     expect(listener).toBeUndefined()
     const reopened = await open()
-    expect(reopened.textContent).toContain("Member  Check this linkScout  Looks good.")
+    expect(reopened.textContent).toMatch(/Member {2}Check this linkScout {2}\[memory_read\]\s+Looks good\./)
     const draft = document.activeElement
     draft.value = "Still there?"
     chat.permissions.push({ action: "read", resource: "*", effect: "allow" })
