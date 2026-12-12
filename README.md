@@ -90,7 +90,9 @@ Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts o
 
 In **Chat**, ask a bot to save a fact, search its notes, or create, list, pause, and delete routines. The terminal and Desktop show each tool call. Bots cannot use native OpenCode tools.
 
-Open a bot from a saved session and ask it to post a report. Room chat shows the bot's name, the title, and the first line. Open **Reports** with **Alt+4** to read the bot's full reports across rooms, newest first.
+Open a bot from a saved session and ask it to post a report. Only the room you sent the request from gets the card. It shows the bot's short ID and name, the title, and the first line. Keep the title to one line of up to 160 characters and the first line of the body to 1,800 characters.
+
+Open **Reports** with **Alt+4** to read the full reports, newest first. Everyone on the server can read the bot's reports across rooms.
 
 ### Switch room tabs
 

@@ -1,3 +1,4 @@
+import { reportByline } from "../bots/reports.ts"
 import { invite, LAN_WARNING } from "../tui/invite.ts"
 import { diffPage } from "./diff.js"
 import { el } from "./dom.js"
@@ -226,7 +227,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
       if (divider) content.append(el("div", "divider", "New messages"))
       if (title || divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
         const head = title
-          ? el("div", "who", el("b", "name", `Report by ${m.from.name}`))
+          ? el("div", "who", el("b", "name", reportByline(m.from)))
           : who(el("div", "who"), m.from, true)
         head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })))
         group = el("article", m.from.memberID === room.me ? "mine" : "", head)

@@ -57,6 +57,39 @@ function el(tag, cls = "", ...children) {
 }
 var init_dom = () => {};
 
+// src/bots/reports.ts
+function reportByline({ memberID, name }) {
+  return `Report by #${memberID.slice(-8)} ${name}`;
+}
+function parseReport({ title, body }) {
+  if (typeof title !== "string" || typeof body !== "string")
+    return;
+  if (unsafe.test(title) || unsafe.test(body))
+    return;
+  const heading = title.trim();
+  const text = body.trim().replace(/\r\n?/g, `
+`);
+  if (!heading || !text || /\p{Cc}/u.test(title) || /(?![\n\t])\p{Cc}/u.test(text))
+    return;
+  if ([...heading].length > 160 || [...text.split(`
+`, 1)[0]].length > 1800)
+    return;
+  return { title: heading, body: text };
+}
+function reports(message) {
+  if (message.type !== "assistant")
+    return [];
+  return message.content.flatMap((part) => {
+    if (part.type !== "tool" || part.name !== "report_post" || part.state.status !== "completed")
+      return [];
+    return parseReport(part.state.input) ?? [];
+  });
+}
+var unsafe;
+var init_reports = __esm(() => {
+  unsafe = /[\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
+});
+
 // src/desktop/room.js
 async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   for (let attempt = 1;; attempt++) {
@@ -90,6 +123,11 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
       listener(state);
   };
   const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
+  const snapshot = async () => {
+    if (!seat || stopped)
+      throw new Error("Not in the room yet");
+    return rpc.snapshot(credentials(), location);
+  };
   const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
   async function join() {
     try {
@@ -148,6 +186,7 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
       return () => listeners.delete(listener);
     },
     start() {
+      roomSnapshots.set(room, snapshot);
       const forThisRoom = (handler) => (event) => {
         if (event.data?.room === room)
           handler(event.data);
@@ -169,6 +208,8 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
     },
     async stop() {
       stopped = true;
+      if (roomSnapshots.get(room) === snapshot)
+        roomSnapshots.delete(room);
       clearInterval(timer);
       for (const off of unsubscribe.splice(0))
         off();
@@ -179,8 +220,9 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
     }
   };
 }
-var MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
+var roomSnapshots, MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
 var init_room = __esm(() => {
+  roomSnapshots = new Map;
   any = { type: "object" };
   Together = {
     id: "together",
@@ -201,6 +243,14 @@ var init_rpc = __esm(() => {
   object = { type: "object" };
   text = { type: "string", minLength: 1 };
   botMethods = {
+    promptBot: {
+      input: {
+        ...object,
+        properties: { room: text, memberID: text, botKey: text, sessionID: text, text },
+        required: ["room", "memberID", "botKey", "sessionID", "text"]
+      },
+      output: object
+    },
     listBots: { input: object, output: object },
     createBot: {
       input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
@@ -285,30 +335,16 @@ function assistantText(message) {
   });
   return [parts.join("").trim(), message.error?.message].filter(Boolean).join(" ");
 }
+async function promptBot(client, session, text, room, snapshot) {
+  const grant = (await snapshot?.())?.botGrant;
+  if (!grant || grant.room !== room)
+    throw new Error("Join this room before messaging the bot.");
+  const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
+  await rpc.promptBot({ ...grant, sessionID: session.id, text }, { location: session.location });
+}
 var init_chat = __esm(() => {
   init_rpc();
 });
-
-// src/bots/reports.ts
-function parseReport({ title, body }) {
-  if (typeof title !== "string" || typeof body !== "string")
-    return;
-  const heading = title.trim();
-  const text = body.trim().replace(/\r\n?/g, `
-`);
-  if (!heading || !text || /\p{Cc}/u.test(heading) || /(?![\n\t])\p{Cc}/u.test(text))
-    return;
-  return { title: heading, body: text };
-}
-function reports(message) {
-  if (message.type !== "assistant")
-    return [];
-  return message.content.flatMap((part) => {
-    if (part.type !== "tool" || part.name !== "report_post" || part.state.status !== "completed")
-      return [];
-    return parseReport(part.state.input) ?? [];
-  });
-}
 
 // src/desktop/bot-chat.js
 function botChat({ client, data, rpc, location, bot, room }, back) {
@@ -375,8 +411,7 @@ function botChat({ client, data, rpc, location, bot, room }, back) {
       const session = await open();
       if (!session.model && !(await client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.");
-      const metadata = room ? { togetherRoom: room } : undefined;
-      await client.session.prompt({ sessionID: session.id, text: value.trim(), metadata });
+      await promptBot(client, session, value.trim(), room, roomSnapshots.get(room));
       if (field.value === value)
         field.value = "";
     } catch (cause) {
@@ -492,7 +527,9 @@ function botChat({ client, data, rpc, location, bot, room }, back) {
 }
 var init_bot_chat = __esm(() => {
   init_chat();
+  init_reports();
   init_dom();
+  init_room();
 });
 
 // src/desktop/bots.js
@@ -1047,6 +1084,9 @@ ${again}`);
     }
   };
 }
+
+// src/desktop/panel.js
+init_reports();
 
 // src/tui/address.ts
 var CGNAT = 0x64400000n;
@@ -1738,7 +1778,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
       if (divider)
         content.append(el("div", "divider", "New messages"));
       if (title || divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
-        const head = title ? el("div", "who", el("b", "name", `Report by ${m.from.name}`)) : who(el("div", "who"), m.from, true);
+        const head = title ? el("div", "who", el("b", "name", reportByline(m.from))) : who(el("div", "who"), m.from, true);
         head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
         group = el("article", m.from.memberID === room.me ? "mine" : "", head);
         group.style.setProperty("--person", m.from.colour[ctx.appearance.mode()]);

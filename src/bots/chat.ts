@@ -6,7 +6,8 @@ import type {
   SessionMessageInfo,
 } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
-import { type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
+import type { Snapshot } from "../rpc.ts"
+import { type BotGrant, type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
 function validPermissions(rules: SessionCreateInput["permissions"]) {
@@ -80,8 +81,10 @@ export async function promptBot(
   session: { id: string; location: LocationRef },
   text: string,
   room: string,
-  snapshot: () => Promise<import("../rpc.ts").Snapshot>,
+  snapshot?: () => Promise<Snapshot & { botGrant?: BotGrant }>,
 ) {
-  await snapshot()
-  await client.session.prompt({ sessionID: session.id, text, metadata: { togetherRoom: room } })
+  const grant = (await snapshot?.())?.botGrant
+  if (!grant || grant.room !== room) throw new Error("Join this room before messaging the bot.")
+  const rpc = client.rpc({ id: "together", methods: botMethods, events: {} })
+  await rpc.promptBot({ ...grant, sessionID: session.id, text }, { location: session.location })
 }

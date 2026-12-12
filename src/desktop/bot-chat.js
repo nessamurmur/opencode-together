@@ -1,6 +1,7 @@
-import { assistantText, openBotChat } from "../bots/chat.ts"
+import { assistantText, openBotChat, promptBot } from "../bots/chat.ts"
 import { reports } from "../bots/reports.ts"
 import { el } from "./dom.js"
+import { roomSnapshots } from "./room.js"
 
 export function botChat({ client, data, rpc, location, bot, room }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"]
@@ -65,8 +66,7 @@ export function botChat({ client, data, rpc, location, bot, room }, back) {
       const session = await open()
       if (!session.model && !(await client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.")
-      const metadata = room ? { togetherRoom: room } : undefined
-      await client.session.prompt({ sessionID: session.id, text: value.trim(), metadata })
+      await promptBot(client, session, value.trim(), room, roomSnapshots.get(room))
       if (field.value === value) field.value = ""
     } catch (cause) {
       error.textContent = cause?.message ?? String(cause)

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
+import { mkdir } from "node:fs/promises"
 import type { OpenCodeClient } from "@opencode/client"
 import { openBotChat, promptBot } from "../src/bots/chat.ts"
 import { reports } from "../src/bots/reports.ts"
-import { memoryTools } from "../src/bots/rpc.ts"
+import { type BotGrant, memoryTools } from "../src/bots/rpc.ts"
 import type { Bot } from "../src/bots/store.ts"
 import { reportTitle } from "../src/chat.ts"
 import { retryUnavailable } from "../src/client.ts"
@@ -43,8 +44,9 @@ assert.deepEqual(session.permissions, [
 console.log("PASS: Two concurrent opens found one bot session with only bot tool grants.")
 async function join(client: OpenCodeClient, room: string) {
   const rpc = client.rpc(Together)
-  const { memberID, secret } = (await rpc.join({ room }, { location })) as Joined
-  return () => rpc.snapshot({ room, memberID, secret }, { location }) as Promise<Snapshot>
+  const { location } = await client.session.get({ sessionID: room })
+  const { memberID, secret } = (await retryUnavailable(() => rpc.join({ room }, { location }))) as Joined
+  return () => rpc.snapshot({ room, memberID, secret }, { location }) as Promise<Snapshot & { botGrant: BotGrant }>
 }
 const firstSeat = await join(client, room.id)
 const send = (text: string) => promptBot(client, session, text, room.id, firstSeat)
@@ -77,7 +79,9 @@ async function invoke(client: OpenCodeClient, name: (typeof memoryTools)[number]
   return result.content
 }
 
-const second = await client.session.create({ location })
+const directory = `${project}-other`
+await mkdir(directory)
+const second = await client.session.create({ location: { directory } })
 const counts = async () =>
   Promise.all(
     [room.id, second.id].map(
@@ -89,6 +93,16 @@ await client.session.prompt({ sessionID, text: forged, metadata: { togetherRoom:
 await client.experimental.session.wait({ sessionID })
 const forgedCounts = await counts()
 console.log("Forged metadata, cards added in A and B", forgedCounts)
+const forgedRequest = server.requests.findLast((r) => r.messages.at(-1)?.content === forged)
+assert(forgedRequest)
+assert(!forgedRequest.tools?.some((t) => t.function.name === "report_post"))
+const { botGrant } = await firstSeat()
+assert(botGrant)
+assert(!("botGrant" in ((await rpc.snapshot({ room: room.id }, { location })) as Snapshot)))
+await assert.rejects(rpc.promptBot({ ...botGrant, room: second.id, sessionID, text: forged }, { location }))
+assert.deepEqual(forgedCounts, [0, 0])
+assert.deepEqual(await counts(), forgedCounts)
+console.log("PASS: Room B rejected room A's grant and both histories stayed empty.")
 const secondSeat = await join(peer, second.id)
 await client.session.prompt({ sessionID, text: "Keep busy" })
 await busy.promise
@@ -105,11 +119,10 @@ const oversized = [
 ]
 const invalid = (await counts()).map((n, i) => n - after[i])
 console.log("Oversized title and preview, cards added in A and B", invalid)
-assert.deepEqual(forgedCounts, [0, 0])
 assert.deepEqual(queued, [1, 0])
 assert.deepEqual(invalid, [0, 0])
 for (const result of oversized) assert.notEqual(result, "Report posted.")
-const next = { title: "Return", body: "Change at Elm." }
+const next = { title: "🦊".repeat(160), body: `${"x".repeat(1_800)}\nChange at Elm.` }
 await promptBot(peer, session, JSON.stringify({ name: "report_post", args: next }), second.id, secondSeat)
 await peer.experimental.session.wait({ sessionID })
 assert.match(await invoke(client, "report_post", { title: " ", body: "Rejected" }), /one-line title/)
@@ -122,6 +135,7 @@ const { client: restarted, peer: member } = await server.start()
 assert.equal((await openBotChat(restarted, bot, location)).id, sessionID)
 const { data } = await restarted.message.list({ sessionID, order: "asc" })
 assert(data.some((m) => m.type === "user" && m.text === text))
+assert(!JSON.stringify(data).includes(botGrant.botKey))
 assert.deepEqual(data.flatMap(reports), [report, next])
 for (const [id, expected] of [
   [room.id, report],

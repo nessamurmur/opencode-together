@@ -4,6 +4,7 @@ import "@opentui/solid/preload"
 
 const { testRender } = await import("@opentui/solid")
 const { prepareStackTrace, stackTraceLimit } = Error
+const { roomSeats } = await import("../src/tui/chat.tsx")
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
@@ -30,12 +31,12 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
           return { data: messages, cursor: {} }
         },
       },
-      session: {
-        async prompt(input: unknown) {
+      rpc: () => ({
+        async promptBot(input: unknown) {
           if (offline) throw new Error("Offline")
           prompts.push(input)
         },
-      },
+      }),
     },
     theme: { text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } } },
     keymap: {
@@ -44,6 +45,9 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
       },
     },
   } as unknown as Plugin.Context
+  const botGrant = { room: "room", memberID: "member", botKey: "grant" }
+  const seat = { snapshot: async () => ({ room: "room", members: [], messages: [], botGrant }) }
+  roomSeats.set(ctx, () => seat)
   let deleted = false
   const bot = { id: "one", name: "Scout", job: "Check links" }
   await using screen = await testRender(
@@ -137,7 +141,7 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   offline = false
   screen.mockInput.pressEnter()
   await screen.flush()
-  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?", metadata: { togetherRoom: "room" } }])
+  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?", ...botGrant }])
   expect(screen.captureCharFrame()).not.toContain("Any more?")
   deleted = true
   await screen.mockInput.typeText("Still there?")

@@ -2,9 +2,10 @@ import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
-import { assistantText, messagesSince } from "../bots/chat.ts"
+import { assistantText, messagesSince, promptBot } from "../bots/chat.ts"
 import { reports } from "../bots/reports.ts"
 import type { Bot } from "../bots/store.ts"
+import { roomSeats } from "./chat.tsx"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted, press } from "./shared.ts"
 
@@ -98,11 +99,12 @@ export function BotView({
     setSendError("")
     try {
       const route = ctx.ui.router.current()
-      const metadata = route.type === "session" ? { togetherRoom: route.sessionID } : undefined
+      const seat = roomSeats.get(ctx)?.()
       const session = await openChat()
       if (!session.model && !(await ctx.client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.")
-      await ctx.client.session.prompt({ sessionID: session.id, text: value.trim(), metadata })
+      if (route.type === "session") await promptBot(ctx.client, session, value.trim(), route.sessionID, seat?.snapshot)
+      else await ctx.client.session.prompt({ sessionID: session.id, text: value.trim() })
       if (!field.isDestroyed && field.value === value) field.clear()
     } catch (cause) {
       setSendError(rpcMessage(cause))

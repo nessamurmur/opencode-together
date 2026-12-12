@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { reportByline } from "../bots/reports.ts"
 import { reportTitle } from "../chat.ts"
 import { Diff } from "./diff.tsx"
 import { Plan } from "./plan.tsx"
@@ -16,7 +17,10 @@ const body = (text: string) => (process.env.TMUX ? text.replace(/\u200d(?=\p{Ext
 const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.height >= log.scrollHeight
 const drafts = new Map<string, string>()
 
+export const roomSeats = new WeakMap<Plugin.Context, Accessor<Pick<Seat, "snapshot"> | undefined>>()
+
 export function createChat(ctx: Plugin.Context, view: Accessor<View>, currentSeat: Accessor<Seat | undefined>) {
+  roomSeats.set(ctx, currentSeat)
   const [tab, select] = createSignal<RoomTab>("Chat")
   const [shortcuts, setShortcuts] = createSignal<TabShortcut[]>()
   const [count, setCount] = createSignal(0)
@@ -328,7 +332,7 @@ export function Chat(props: {
                   <Show when={header()}>
                     <box flexDirection="row" gap={1}>
                       <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
-                        <b>{title ? `Report by ${m.from.name}` : label()(m.from, "message")}</b>
+                        <b>{title ? reportByline(m.from) : label()(m.from, "message")}</b>
                       </text>
                       <text fg={muted(ctx)} flexShrink={0}>
                         {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}

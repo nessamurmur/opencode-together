@@ -7,6 +7,7 @@ import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
 import { botSection, botTarget, sessionList } from "../src/desktop/bots.js"
 import { createView } from "../src/desktop/panel.js"
+import { createRoom } from "../src/desktop/room.js"
 
 class Element extends EventTarget {
   children = []
@@ -163,6 +164,21 @@ test("switching sidebar layouts keeps the session server and a draft never falls
 test("Desktop restores shared chat and removes a deleted bot on return", async () => {
   const previous = globalThis.document
   globalThis.document = { body: new Element(), createElement: () => new Element() }
+  const botGrant = { room: "room", memberID: "member", botKey: "grant" }
+  const room = createRoom({
+    room: "room",
+    location: {},
+    rpc: {
+      events: { on: () => () => {} },
+      join: async () => ({ memberID: "member", secret: "seat", members: [], messages: [] }),
+      snapshot: async (credentials) => {
+        expect(credentials).toEqual({ room: "room", memberID: "member", secret: "seat" })
+        return { botGrant }
+      },
+      leave: async () => {},
+    },
+  })
+  room.start()
   try {
     const bot = { id: "one", name: "Scout", job: "Check links" }
     const location = { directory: "work" }
@@ -196,8 +212,8 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
         session: {
           create: (input) => ({ ...input, time: { archived: archived.length }, model: "train" }),
           update: (input) => archived.push(input),
-          prompt: (input) => prompts.push(input),
         },
+        rpc: () => ({ promptBot: (input) => prompts.push(input) }),
         agent: { list: () => ({ data: [{ id: "scout", system: bot.job }] }) },
         message: {
           list: ({ sessionID, cursor = 0 }) => ({
@@ -238,7 +254,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     await press("Tab")
     expect(document.activeElement).toBe(field)
     await press("Enter")
-    expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link", metadata: { togetherRoom: "room" } }])
+    expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link", ...botGrant }])
     expect(field.value).toBe("")
     const event = (type, delta, sessionID = "shared") =>
       listener({ details: { type, data: { sessionID, assistantMessageID: "reply", delta } } })
@@ -308,6 +324,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     expect(section.textContent).toContain("No bots yet.")
     expect(listener).toBeUndefined()
   } finally {
+    await room.stop()
     globalThis.document = previous
   }
 })

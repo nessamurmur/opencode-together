@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Plugin, type StorageEntry } from "@opencode/plugin"
+import type { BotGrant } from "./bots/rpc.ts"
 import { chatKey, chatPrefix, parseText, retain, tooOld } from "./chat.ts"
 import {
   authenticate,
@@ -27,13 +28,17 @@ import { summaryDrafts } from "./summary-draft.ts"
 // Each project directory loads its own copy of this module, and a hot reload drops module state.
 // globalThis is the one place every copy in the process shares, so live presence lives there.
 const PRESENCE = Symbol.for("opencode-together/presence@1")
+const BOT_KEYS = Symbol.for("opencode-together/bot-keys@1")
 const DRAFTS = Symbol.for("opencode-together/drafts@1")
 const shared = globalThis as typeof globalThis & {
   [PRESENCE]?: Presence
+  [BOT_KEYS]?: WeakMap<Seat, string>
   [DRAFTS]?: WeakMap<Map<string, Seat>, SharedText>
 }
 shared[PRESENCE] ??= new Map()
 const presence = shared[PRESENCE]
+shared[BOT_KEYS] ??= new WeakMap()
+const botKeys = shared[BOT_KEYS]
 shared[DRAFTS] ??= new WeakMap()
 const drafts = shared[DRAFTS]
 
@@ -94,10 +99,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ])
       }
 
+      const canPrompt = ({ room, memberID, botKey }: BotGrant) => {
+        const seat = presence.get(room)?.get(memberID)
+        return !!seat && botKeys.get(seat) === botKey && roster(presence, room, now()).includes(seat.member)
+      }
+
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
-        ...(await (await import("./bots/server.ts")).setupBots(ctx, post)),
+        ...(await (await import("./bots/server.ts")).setupBots(ctx, post, canPrompt)),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
@@ -154,9 +164,12 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         snapshot: async (input, { error }) => {
           const { room, memberID, secret } = input as Partial<Credentials> & { room: RoomKey }
           if (memberID !== undefined || secret !== undefined) {
-            if (!memberID || !secret || !authenticate(presence, { room, memberID, secret }, now())) {
-              return error("not_member", "Not in this room; join again")
-            }
+            const seat = memberID && secret && authenticate(presence, { room, memberID, secret }, now())
+            if (!seat) return error("not_member", "Not in this room; join again")
+            // The bot RPC only needs permission to prompt. Keep the seat secret in the room client.
+            const botKey = botKeys.get(seat) ?? randomUUID()
+            botKeys.set(seat, botKey)
+            return { ...(await snapshot(room)), botGrant: { room, memberID, botKey } }
           }
           return snapshot(room)
         },

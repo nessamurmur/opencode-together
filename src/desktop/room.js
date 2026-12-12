@@ -1,3 +1,5 @@
+export const roomSnapshots = new Map()
+
 const MAX_MESSAGES = 500
 
 /**
@@ -62,6 +64,10 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
     for (const listener of listeners) listener(state)
   }
   const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret })
+  const snapshot = async () => {
+    if (!seat || stopped) throw new Error("Not in the room yet")
+    return rpc.snapshot(credentials(), location)
+  }
   const take = (snapshot) =>
     set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) })
 
@@ -121,6 +127,7 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
       return () => listeners.delete(listener)
     },
     start() {
+      roomSnapshots.set(room, snapshot)
       const forThisRoom = (handler) => (event) => {
         if (event.data?.room === room) handler(event.data)
       }
@@ -149,6 +156,7 @@ function createRoom({ rpc, room, location, name, beatMs = 5_000, retry = retryUn
     },
     async stop() {
       stopped = true
+      if (roomSnapshots.get(room) === snapshot) roomSnapshots.delete(room)
       clearInterval(timer)
       for (const off of unsubscribe.splice(0)) off()
       if (seat) await rpc.leave(credentials(), location).catch(() => {})
