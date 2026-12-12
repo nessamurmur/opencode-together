@@ -137,7 +137,9 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
       metadata: { botID: bot.id },
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
-        ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
+        ...memoryTools
+          .filter((name) => name !== "skill_write")
+          .map((action) => ({ action, resource: "*", effect: "allow" })),
       ],
     }
     const prompts = []
@@ -203,6 +205,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     await press("Enter")
     expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link" }])
     expect(field.value).toBe("")
+    chat.permissions.push({ action: "skill_write", resource: "*", effect: "allow" })
     const event = (type, delta, sessionID = "shared") =>
       listener({ details: { type, data: { sessionID, assistantMessageID: "reply", delta } } })
     messages.unshift({ type: "user", id: "first", text: "Check this link" })

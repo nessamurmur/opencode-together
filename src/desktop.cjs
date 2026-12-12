@@ -235,11 +235,12 @@ async function retryUnavailable2(call, { attempts = 20, delayMs = 250, sleep = (
 var isUnavailable = (error) => typeof error === "object" && error !== null && ("type" in error) && error.type === "rpc.unavailable";
 
 // src/bots/chat.ts
-function validPermissions(rules, names = memoryTools) {
+function validPermissions(rules) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny")
     return false;
   if (rules.length === 1)
     return true;
+  const names = rules.length === previousTools.length + 1 ? previousTools : memoryTools;
   return rules.length === names.length + 1 && names.every((name, i) => {
     const rule = rules[i + 1];
     return rule.action === name && rule.effect === "allow" && rule.resource === "*";
@@ -256,8 +257,7 @@ async function openBotChat(client, bot, location, rpc = client.rpc({ id: "togeth
     throw new Error("Invalid bot chat permissions.");
   const session = await client.session.create({ ...chat, location });
   const rules = session.permissions;
-  const previous = memoryTools.filter((name) => name !== "skill_write");
-  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !(validPermissions(rules) || validPermissions(rules, previous)))
+  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.");
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions });
@@ -284,8 +284,10 @@ function assistantText(message) {
   });
   return [parts.join("").trim(), message.error?.message].filter(Boolean).join(" ");
 }
+var previousTools;
 var init_chat = __esm(() => {
   init_rpc();
+  previousTools = memoryTools.filter((name) => name !== "skill_write");
 });
 
 // src/desktop/bot-chat.js

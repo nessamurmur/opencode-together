@@ -9,9 +9,12 @@ import { retryUnavailable } from "../client.ts"
 import { type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
-function validPermissions(rules: SessionCreateInput["permissions"], names: readonly string[] = memoryTools) {
+const previousTools = memoryTools.filter((name) => name !== "skill_write")
+
+function validPermissions(rules: SessionCreateInput["permissions"]) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
   if (rules.length === 1) return true
+  const names = rules.length === previousTools.length + 1 ? previousTools : memoryTools
   return (
     rules.length === names.length + 1 &&
     names.every((name, i) => {
@@ -35,13 +38,7 @@ export async function openBotChat(
   // OpenCode returns the existing session when two members create the same ID.
   const session = await client.session.create({ ...chat, location })
   const rules = session.permissions
-  const previous = memoryTools.filter((name) => name !== "skill_write")
-  if (
-    session.metadata?.botID !== bot.id ||
-    session.agent !== chat.agent ||
-    !session.agent ||
-    !(validPermissions(rules) || validPermissions(rules, previous))
-  )
+  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.")
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })

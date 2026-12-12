@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
+import type { JSX } from "@opentui/solid"
 import "@opentui/solid/preload"
 
 const { testRender } = await import("@opentui/solid")
@@ -7,16 +8,22 @@ const { prepareStackTrace, stackTraceLimit } = Error
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
-test("Chat streams saved turns and refuses sends after deletion", async () => {
+test("Chat scrolls long skills, streams saved turns and refuses sends after deletion", async () => {
   let listen!: (event: unknown) => void
   const messages: unknown[] = [{ type: "user", id: "question", text: "Check this link" }]
   const synced: string[] = []
   const prompts: unknown[] = []
   let offline = true
   const keys = new Map<string, () => void>()
-  const alerts: unknown[] = []
+  let renderSkills!: () => JSX.Element
   const ctx = {
-    ui: { dialog: { alert: (message: unknown) => alerts.push(message) } },
+    ui: {
+      dialog: {
+        show: (render: typeof renderSkills) => {
+          renderSkills = render
+        },
+      },
+    },
     data: {
       listen(fn: typeof listen) {
         listen = fn
@@ -26,7 +33,10 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
     client: {
       rpc: () => ({
         listBots: ({ skillsFor }: { skillsFor: string }) => ({
-          skills: skillsFor === "one" ? "links · Review links" : "",
+          skills:
+            skillsFor === "one"
+              ? ["links · Review links", ...Array(30).fill("Check a link."), "Last instruction."].join("\n")
+              : "",
         }),
       }),
       model: { default: async () => ({ data: { id: "train" } }) },
@@ -71,7 +81,18 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   await screen.flush()
   expect(synced).toEqual(["shared"])
   await keys.get("alt+s")?.()
-  expect(alerts).toEqual([{ title: "Scout skills", message: "links · Review links" }])
+  await using skills = await testRender(renderSkills, { width: 64, height: 16 })
+  await skills.flush()
+  expect(skills.captureCharFrame()).toContain("links · Review links")
+  expect(skills.captureCharFrame()).not.toContain("Last instruction.")
+  for (let page = 0; page < 6; page++) {
+    keys.get("pagedown")?.()
+    await skills.flush()
+  }
+  expect(skills.captureCharFrame()).toContain("Last instruction.")
+  keys.get("pageup")?.()
+  await skills.flush()
+  expect(skills.captureCharFrame()).not.toContain("Last instruction.")
   expect(screen.captureCharFrame()).toContain("Check this link")
   messages.unshift({ type: "user", id: "second", text: "And this one?" })
   listen({ details: { type: "session.inbox.delivered", data: { sessionID: "shared" } } })

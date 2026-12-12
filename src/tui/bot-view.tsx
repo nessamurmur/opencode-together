@@ -1,6 +1,7 @@
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { assistantText, messagesSince } from "../bots/chat.ts"
 import { type BotList, botMethods } from "../bots/rpc.ts"
@@ -109,7 +110,38 @@ export function BotView({
     const rpc = ctx.client.rpc({ id: "together", methods: botMethods, events: {} })
     try {
       const { skills } = (await rpc.listBots({ skillsFor: bot.id }, { location: ctx.location })) as BotList
-      await ctx.ui.dialog.alert({ title: `${bot.name} skills`, message: skills || "No skills yet." })
+      ctx.ui.dialog.show(() => {
+        const size = useTerminalDimensions()
+        let list: ScrollBoxRenderable
+        ctx.keymap.layer(() => ({
+          mode: "global",
+          priority: 2,
+          commands: [
+            { bind: "pageup", run: () => list.scrollBy(-1, "viewport") },
+            { bind: "pagedown", run: () => list.scrollBy(1, "viewport") },
+            { bind: "return", run: () => ctx.ui.dialog.clear() },
+          ],
+        }))
+        return (
+          <box height={Math.max(3, Math.floor(size().height / 2))} paddingX={2}>
+            <text fg={accent(ctx)}>
+              <b>{bot.name} skills</b>
+            </text>
+            <scrollbox
+              ref={(box: ScrollBoxRenderable) => {
+                list = box
+              }}
+              flexGrow={1}
+              flexBasis={0}
+            >
+              <text fg={ctx.theme.text.base} wrapMode="word">
+                {skills || "No skills yet."}
+              </text>
+            </scrollbox>
+            <text fg={muted(ctx)} content="PgUp/PgDn scroll    esc back" />
+          </box>
+        )
+      })
     } catch (cause) {
       ctx.ui.toast.show({ message: rpcMessage(cause), variant: "error" })
     }
