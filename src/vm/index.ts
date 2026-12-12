@@ -7,7 +7,7 @@ import { createServer, type Socket } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
-import { PassThrough } from "node:stream"
+import { PassThrough, type Readable, type Writable } from "node:stream"
 
 export type VmSpec = {
   image: string
@@ -20,7 +20,7 @@ export type VmSpec = {
 }
 export type Probe = { ok: true } | { ok: false; reason: string }
 export type VmStatus = "creating" | "booting" | "ready" | "running" | "stopped" | { failed: string }
-export type ExecResult = { code: number; stdout: string; stderr: string }
+export type ExecEvent = { stdout: string } | { stderr: string } | { code: number }
 export type Vm = { readonly id: string }
 type Timeout = { timeoutMs: number }
 export type VmBackend = {
@@ -28,7 +28,9 @@ export type VmBackend = {
   probe(opts: Timeout): Promise<Probe>
   create(spec: VmSpec, opts: Timeout): Promise<Vm>
   status(vm: Vm, opts: Timeout): Promise<VmStatus>
-  exec(vm: Vm, cmd: string[], opts: Timeout & { stdin?: string }): Promise<ExecResult>
+  exec(vm: Vm, cmd: string[], opts: Timeout & { stdin?: string }): AsyncIterable<ExecEvent>
+  put(vm: Vm, archive: Uint8Array, opts: Timeout): Promise<void>
+  get(vm: Vm, opts: Timeout): Promise<Uint8Array>
   logs(vm: Vm, opts: Timeout): AsyncIterable<string>
   stop(vm: Vm, opts: Timeout): Promise<void>
   destroy(vm: Vm, opts: Timeout): Promise<void>
@@ -69,8 +71,13 @@ async function deadline<T>(ms: number, run: (signal: AbortSignal) => T | Promise
   }
 }
 
+const maxTar = 8 << 20
+const maxFrame = 12 << 20
+type GuestRequest = { cmd: string[]; stdin: string } | { put: string } | { get: true }
+
 type Guest = {
-  send(cmd: string[], stdin: string): ExecResult | Promise<ExecResult>
+  input: Readable
+  output: Writable
   close(): Promise<void>
 }
 
@@ -95,6 +102,66 @@ export function vmBackend(
       return close(machine)
     })
   }
+  async function* exchange({ id }: Vm, message: GuestRequest, { timeoutMs }: Timeout) {
+    const machine = machines.get(id)
+    if (machine?.state !== "ready") throw new Error("VM unavailable")
+    checkTimeout(timeoutMs)
+    machine.state = "running"
+    const { input, output } = machine.guest
+    function fail(reason: string) {
+      if (machine?.state !== "running") return
+      machine.state = { failed: reason }
+      close(machine).catch(() => {})
+    }
+    const timer = setTimeout(() => {
+      fail("VM timeout")
+      input.destroy(new Error("VM timeout"))
+    }, timeoutMs)
+    try {
+      if ("cmd" in message) machine.logs.write("Running command")
+      output.write(`${JSON.stringify(message)}\n`)
+      let pending = ""
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        const lines: string[] = chunk.split("\n")
+        lines[0] = pending + lines[0]
+        pending = lines.pop() ?? ""
+        if (pending.length > maxFrame) throw new Error("Invalid guest response")
+        for (const line of lines) {
+          if (machine.stopping) throw new Error("VM stopped")
+          if (line.length > maxFrame) throw new Error("Invalid guest response")
+          const reply = JSON.parse(line)
+          if (Object.keys(reply).length !== 1) throw new Error("Invalid guest response")
+          const { stdout, stderr, code, tar, error } = reply
+          if ("cmd" in message) {
+            if (typeof stdout === "string") yield { stdout }
+            else if (typeof stderr === "string") yield { stderr }
+            else if (typeof code === "number" && Number.isInteger(code)) {
+              machine.logs.write(`Guest exit code ${code}`)
+              machine.state = "ready"
+              return code
+            } else throw new Error("Invalid guest response")
+          } else {
+            if (error === "Invalid project archive") {
+              machine.state = "ready"
+              throw new Error(error)
+            }
+            if ("get" in message ? typeof tar !== "string" : tar !== null) throw new Error("Invalid guest response")
+            const archive = Buffer.from(tar ?? "", "base64")
+            if (archive.length > maxTar) throw new Error("Invalid project archive")
+            machine.state = "ready"
+            return archive
+          }
+        }
+      }
+      throw new Error("Guest disconnected")
+    } catch (error) {
+      fail(error instanceof Error ? error.message : "Guest failed")
+      throw error
+    } finally {
+      clearTimeout(timer)
+      fail("Command stream closed")
+    }
+  }
   return {
     kind,
     probe: ({ timeoutMs }) => deadline(timeoutMs, probe),
@@ -109,6 +176,7 @@ export function vmBackend(
           await guest.close()
           signal.throwIfAborted()
         }
+        guest.input.setEncoding("utf8")
         const id = crypto.randomUUID()
         machines.set(id, { guest, logs, state: "ready" })
         logs.write("Guest agent ready")
@@ -131,29 +199,20 @@ export function vmBackend(
       await stop(vm, opts)
       machines.delete(vm.id)
     },
-    async exec({ id }, cmd, { timeoutMs, stdin = "" }) {
-      const machine = machines.get(id)
-      if (machine?.state !== "ready") throw new Error("VM unavailable")
+    async *exec(vm, cmd, { timeoutMs, stdin = "" }) {
       if (!cmd.length) throw new Error("Invalid command")
-      try {
-        const result = await deadline(timeoutMs, () => {
-          machine.state = "running"
-          machine.logs.write("Running command")
-          return machine.guest.send(cmd, stdin)
-        })
-        if (machine.stopping) throw new Error("VM stopped")
-        if (Buffer.byteLength(result.stdout) > 65536 || Buffer.byteLength(result.stderr) > 65536)
-          throw new Error("output limit")
-        machine.logs.write(`Guest exit code ${result.code}`)
-        machine.state = "ready"
-        return result
-      } catch (error) {
-        if (machine.state !== "ready" && !machine.stopping) {
-          machine.state = { failed: error instanceof Error ? error.message : "Guest failed" }
-          close(machine).catch(() => {})
-        }
-        throw error
-      }
+      const result = yield* exchange(vm, { cmd, stdin }, { timeoutMs })
+      if (typeof result !== "number") throw new Error("Invalid guest response")
+      yield { code: result }
+    },
+    async put(vm, archive, opts) {
+      if (archive.length > maxTar) throw new Error("Invalid project archive")
+      await exchange(vm, { put: Buffer.from(archive).toString("base64") }, opts).next()
+    },
+    async get(vm, opts) {
+      const { value } = await exchange(vm, { get: true }, opts).next()
+      if (!Buffer.isBuffer(value)) throw new Error("Invalid guest response")
+      return value
     },
   }
 }
@@ -178,14 +237,6 @@ async function firecracker(spec: VmSpec, api: string, socket: string) {
   }
   await put("vsock", { guest_cid: 3, uds_path: socket })
   await put("actions", { action_type: "InstanceStart" })
-}
-
-function reply(line: string): ExecResult {
-  const { code, stdout, stderr, error } = JSON.parse(line)
-  if (error === "output limit") throw new Error(error)
-  if (!Number.isInteger(code) || typeof stdout !== "string" || typeof stderr !== "string")
-    throw new Error("Invalid guest response")
-  return { code, stdout, stderr }
 }
 
 export function localBackend(): VmBackend {
@@ -246,20 +297,8 @@ export function localBackend(): VmBackend {
         signal.addEventListener("abort", () => proc.kill("SIGKILL"), { once: true })
         const stopped = exited.then(() => Promise.reject(new Error("VM exited during boot")))
         socket = await deadline(20000, () => Promise.race([boot(), stopped]))
-        socket.setEncoding("utf8")
         socket.on("error", () => socket?.destroy())
-        const guest = socket
-        const send: Guest["send"] = async (cmd, stdin) => {
-          guest.write(`${JSON.stringify({ cmd, stdin, lang: spec.env.LANG })}\n`)
-          let line = ""
-          for await (const data of guest.iterator({ destroyOnReturn: false })) {
-            line += data
-            if (line.length > 1048576) throw new Error("Invalid guest response")
-            if (line.endsWith("\n")) return reply(line)
-          }
-          throw new Error("Guest disconnected")
-        }
-        return { send, close }
+        return { input: socket, output: socket, close }
       } catch (error) {
         await close()
         throw error
