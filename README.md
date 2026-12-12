@@ -52,7 +52,15 @@ If the link was already used or has expired, the line stops with "Could not use 
 
 **Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust.
 
-On a plain `http://` address the token crosses the network unencrypted. So `/invite` makes a line only for an `https://` address or a private one: this machine, a local network (10.x, 172.16-31.x, 192.168.x), IPv4 link-local (169.254.x.x), Tailscale (100.64.0.0/10 or a `*.ts.net` name) or IPv6 unique-local (fc00::/7). On a plain `http://` public address, a host name it cannot tell is private, or an IPv6 link-local address (fe80::/10, which needs an interface name a URL cannot carry), it makes no line and says why. `/invite --insecure` makes the line anyway. Any plain `http://` line that leaves this machine comes with a warning, so send it over a VPN or a network you trust.
+On a plain `http://` address, the token an invite hands out crosses the network unencrypted. So `/invite` only makes a line for:
+
+- any `https://` address
+- this machine
+- a private network: a local network (10.x, 172.16–31.x, 192.168.x), IPv4 link-local (169.254.x.x), Tailscale (100.64.0.0/10 or a `*.ts.net` name), or IPv6 unique-local (fc00::/7)
+
+On any other plain `http://` address, it makes no line and says why. That covers public addresses, host names it can't tell are private, and IPv6 link-local addresses (fe80::/10), which need an interface name a URL can't carry. To make the line anyway, run `/invite --insecure`.
+
+A plain `http://` line that leaves this machine still crosses the network unencrypted, so `/invite` warns you. Send it over a VPN or a network you trust.
 
 ### Names, roster and chat
 
