@@ -184,6 +184,36 @@ test("different changes from one seat on the same version converge too", () => {
   expect(["AB", "BA"]).toContain(merge("", edits))
 })
 
+test("only accepted snapshots can supply missing characters for later collision checks", () =>
+  hegel.test((tc) => {
+    const hidden = `A${tc.draw(text, "deleted")}`
+    const tail = `!${tc.draw(text, "visible")}`
+    const conflict = `X${hidden.slice(1)}`
+    const writer = join(new Map(), "room", "Ada", 0)
+    function snapshot(value: string, remove = 0) {
+      const doc = new Y.Doc()
+      doc.clientID = 42
+      const body = doc.getText("text")
+      body.insert(0, value)
+      if (remove) body.delete(0, remove)
+      const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")
+      doc.destroy()
+      return { update }
+    }
+    const server = new SharedText()
+    const log = server.append([], writer, snapshot(hidden + tail, hidden.length))
+    if (!log) throw new Error("Rejected deletion")
+    const before = server.view
+    expect(server.append(log, writer, snapshot(`${conflict}?`))).toBeUndefined()
+    const original = snapshot(hidden + tail)
+    const learned = server.append(log, writer, original)
+    if (!learned) throw new Error("Rejected original text")
+    expect(server.view).toEqual(before)
+    const reopened = new SharedText(learned)
+    expect(reopened.append(learned, writer, snapshot(`${conflict}${tail}+`))).toBeUndefined()
+    expect(reopened.view).toEqual(before)
+  }))
+
 test("an occupied Yjs ID cannot turn a replacement into a deletion", () => {
   const writer = join(new Map(), "room", "Ada", 0)
   const source = new SharedText()

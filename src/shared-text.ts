@@ -4,7 +4,9 @@ import type { Seat } from "./presence.ts"
 import type { TextDiff } from "./rpc.ts"
 
 export type TextChange = { update?: string; version?: string; diff?: TextDiff }
-export type TextUpdate = { version: string; update: string; request?: string }
+type Recovered = Record<`${number}:${number}`, number>
+type Merge = { delta?: Uint8Array; recovered?: Recovered }
+export type TextUpdate = { version: string; update: string; request?: string; recovered?: Recovered }
 type Version = { version: string; state: Uint8Array; text: string }
 
 type ID = { client: number; clock: number }
@@ -48,7 +50,7 @@ function snapshot(doc: Y.Doc): Version {
 // A state vector filters insertions but Yjs still includes every past deletion.
 // The update event contains only the insertions and deletions in this transaction.
 function transaction(doc: Y.Doc, change: () => void) {
-  const result: { delta?: Uint8Array } = {}
+  const result: Merge = {}
   const capture = (delta: Uint8Array) => {
     result.delta = delta
   }
@@ -84,8 +86,8 @@ function characters(item: Item, start: number, end: number) {
 }
 
 // Yjs may split or coalesce the same run differently on each replica.
-// Every shared clock must still identify the same character at the same place.
-function compatible(doc: Y.Doc, update: Uint8Array) {
+// Shared clocks must agree on position and on any characters both copies retain.
+function compatible(doc: Y.Doc, update: Uint8Array, known: Recovered, learned: Recovered) {
   for (const item of Y.decodeUpdate(update).structs) {
     if (item.parentSub !== null || (item.parent !== null && item.parent !== "text")) return false
     const { client, clock } = item.id
@@ -96,7 +98,19 @@ function compatible(doc: Y.Doc, update: Uint8Array) {
       const end = Math.min(clock + item.length, other.id.clock + other.length)
       if (item.content instanceof Y.ContentDeleted) {
         if (!other.deleted) return false
-      } else if (item.content.str === undefined || characters(item, pos, end) !== characters(other, pos, end)) {
+      } else if (item.content.str === undefined) {
+        return false
+      } else if (other.content instanceof Y.ContentDeleted) {
+        if (!other.deleted) return false
+        // Yjs skips clocks it has already deleted. Remember each UTF-16 unit the first time we see it.
+        for (let i = pos; i < end; i++) {
+          const key = `${client}:${i}` as const
+          const unit = item.content.str.charCodeAt(i - clock)
+          const previous = known[key] ?? learned[key]
+          if (previous === undefined) learned[key] = unit
+          else if (previous !== unit) return false
+        }
+      } else if (characters(item, pos, end) !== characters(other, pos, end)) {
         return false
       }
       pos = end
@@ -107,15 +121,18 @@ function compatible(doc: Y.Doc, update: Uint8Array) {
 
 export class SharedText {
   private doc = new Y.Doc()
+  private readonly recovered: Recovered = {}
   private readonly visible = new Y.Doc()
   private readonly empty: Version = { text: "", version: "", state: Y.encodeStateAsUpdate(this.visible) }
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
   constructor(log: TextUpdate[] = []) {
-    // Keep deleted characters for collision checks. Only the garbage-collected copy goes to clients.
+    // Yjs retains deleted characters for collision checks unless the first snapshot already discarded them.
+    // Only the garbage-collected copy goes to clients.
     this.doc.gc = false
-    for (const { update } of log) {
+    for (const { update, recovered } of log) {
+      Object.assign(this.recovered, recovered)
       const bytes = Buffer.from(update, "base64")
       Y.applyUpdate(this.doc, bytes)
       Y.applyUpdate(this.visible, bytes)
@@ -149,17 +166,17 @@ export class SharedText {
     }
     const result = this.merge(base, change, id)
     if (!result) return undefined
-    if (!result.delta) return log
+    if (!result.delta && !result.recovered) return log
     const last = log.at(-1)
     if (last && !last.request) {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
-    const update = Buffer.from(result.delta).toString("base64")
-    return [...log, { version: this.current.version, request: id, update }]
+    const update = Buffer.from(result.delta ?? this.empty.state).toString("base64")
+    return [...log, { version: this.current.version, request: id, update, recovered: result.recovered }]
   }
 
   private merge(base: Version, { update, version, diff }: TextChange, id: string) {
-    let result: { delta?: Uint8Array } | undefined
+    let result: Merge | undefined
     if (update !== undefined) {
       if (version !== undefined || diff !== undefined) return undefined
       result = this.desktop(update)
@@ -204,7 +221,13 @@ export class SharedText {
       const result = transaction(next, () => Y.applyUpdate(next, bytes))
       if (next.store.pendingStructs || next.store.pendingDs || next.share.size !== 1) return undefined
       if (text.length !== text.toString().length) return undefined
-      if (!compatible(next, bytes) || !compatible(next, before)) return undefined
+      const learned: Recovered = {}
+      if (!compatible(next, bytes, this.recovered, learned) || !compatible(next, before, this.recovered, learned))
+        return undefined
+      if (Object.keys(learned).length) {
+        Object.assign(this.recovered, learned)
+        result.recovered = learned
+      }
       this.doc.destroy()
       this.doc = next
       return result

@@ -109,7 +109,10 @@ test("a raw append survives a concurrent replacement in either delivery order", 
     const reopened = draft(server.log)
     const merged = reopened.edit(bo, second)
     expect(merged.text).toBe("!B")
-    expect(draft(reopened.log).view).toEqual(merged)
+    const replay = draft(reopened.log)
+    expect(replay.view).toEqual(merged)
+    const conflict = raw("", 42, (text) => text.insert(0, "X!+"))
+    replay.reject(cy, conflict)
   }
 })
 
