@@ -27,6 +27,12 @@ case "$STUB_CURL" in
 esac`,
 )
 stub("opencode", `printf '%s\\0' "$@" > "$STUB_OUT/opencode"\nprintf '%s' "$OPENCODE_PASSWORD" > "$STUB_OUT/password"`)
+// jq 1.6, still the packaged jq on some distributions, exits 0 on empty input where 1.7 exits 4.
+const jq16 = join(dir, "jq16")
+spawnSync("mkdir", ["-p", jq16])
+const realJq = spawnSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).stdout.trim()
+writeFileSync(join(jq16, "jq"), `#!/bin/sh\nin=$(cat)\n[ -z "$in" ] && exit 0\nprintf '%s' "$in" | ${realJq} "$@"\n`)
+chmodSync(join(jq16, "jq"), 0o755)
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const run = (line: string, options: { curl?: "fail" | "error"; path?: string } = {}) => {
@@ -97,6 +103,13 @@ test.each([
   expect(ran.output).toContain("Could not use this invite. It works once, within 5 minutes, and needs curl and jq.")
 })
 
+test("a used link stops before OpenCode starts with jq 1.6 too", () => {
+  const ran = run(made().line, { curl: "fail", path: `${stubs}:${jq16}:${process.env.PATH}` })
+  expect(ran.status).toBe(1)
+  expect(ran.opencode).toBeUndefined()
+  expect(ran.output).toContain("Could not use this invite.")
+})
+
 test("missing jq stops before OpenCode starts and says what is needed", () => {
   const ran = run(made().line, { path: stubs })
   expect(ran.status).toBe(1)
@@ -137,8 +150,13 @@ test("prefers an address a teammate can reach and names the others", () => {
     urls: ["http://127.0.0.1:4096", "http://192.168.1.5:4096", "http://100.64.0.2:4096"],
   })
   expect(run(line).opencode?.[1]).toBe("http://192.168.1.5:4096")
-  expect(message).toContain("100.64.0.2:4096")
+  expect(message).toContain("replace it in both places with one of: http://100.64.0.2:4096.")
   expect(message).not.toContain("only listens on this machine")
+  expect(message).toContain("plain HTTP")
+})
+
+test("an HTTPS address needs no plain-HTTP warning", () => {
+  expect(made({ urls: ["https://pair.example.com"] }).message).not.toContain("plain HTTP")
 })
 
 test("a server that only listens on this machine says so", () => {

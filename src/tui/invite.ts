@@ -30,19 +30,23 @@ export function invite({ urls, code, expiresInSeconds, sessionID }: InviteInput)
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60))
   const failed = `Could not use this invite. It works once, within ${minutes} minutes, and needs curl and jq. Ask the host for a new one.`
   const open = ["opencode", "--server", shellQuote(base), ...(sessionID ? ["--session", shellQuote(sessionID)] : [])]
-  // A subshell keeps the token out of the teammate's own shell; only OpenCode's environment gets it.
+  // A subshell keeps the token out of the teammate's own shell; only OpenCode's environment gets it. curl's
+  // status is checked on its own because jq 1.6 accepts empty input.
   const line =
-    `(t=$(curl -fsS -H 'accept: application/json' ${shellQuote(link)} | jq -er .token)` +
+    `(t=$(curl -fsS -H 'accept: application/json' ${shellQuote(link)}) && t=$(printf '%s' "$t" | jq -er .token)` +
     ` || { echo ${shellQuote(failed)} >&2; exit 1; }; OPENCODE_PASSWORD="$t" ${open.join(" ")})`
   const notes = [
     reachable.length === 0
       ? "This server only listens on this machine, so the line works here and nowhere else. To invite someone on another machine, restart it with `opencode serve --hostname <an address they can reach>`."
       : undefined,
     reachable.length > 1
-      ? `If your teammate cannot reach ${new URL(base).host}, swap it in both places for one of: ${reachable
+      ? `If your teammate cannot reach ${base}, replace it in both places with one of: ${reachable
           .slice(1)
-          .map((url) => new URL(url).host)
+          .map((url) => url.replace(/\/+$/, ""))
           .join(", ")}.`
+      : undefined,
+    reachable.length > 0 && new URL(base).protocol === "http:"
+      ? "This address uses plain HTTP, so the token the line fetches crosses the network unencrypted. Use it over a VPN or a network you trust."
       : undefined,
   ].filter((note) => note !== undefined)
   const message = [

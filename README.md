@@ -50,7 +50,7 @@ Without it they can still connect, but they see no roster or chat.
 
 If the link was already used or has expired, the line stops with "Could not use this invite" and the host runs `/invite` again.
 
-**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust.
+**Anyone who joins this way has the same access to the server as the host.** OpenCode has no lower role, so they can read and change files, run commands and prompt the agent. The 5-minute limit is on the link, not on the access it gives. Only invite people you trust. On a plain `http://` address the token crosses the network unencrypted, so invite over a VPN or a network you trust.
 
 ### Names, roster and chat
 
