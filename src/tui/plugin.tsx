@@ -108,6 +108,7 @@ export default Plugin.define({
         const [info, pairing] = await Promise.all([ctx.client.server.info(), ctx.client.server.pair()])
         const made = invite({
           urls: info.urls,
+          publicUrl: process.env.OPENCODE_TOGETHER_PUBLIC_URL,
           code: pairing.code,
           expiresInSeconds: pairing.expires_in,
           sessionID: route.type === "session" ? route.sessionID : undefined,

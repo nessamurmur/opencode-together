@@ -108,6 +108,20 @@ A local model works. For example, with [Ollama](https://ollama.com) running on t
 
 The OpenCode Desktop app loads its part from the same plugin folder. With the folder in the Desktop machine's config, opening a session on the host's server shows an "in the room" pill above the composer, with the roster and chat. `/invite` makes a line for the terminal UI only.
 
+### Behind an https proxy
+
+If your server sits behind an https reverse proxy, such as Caddy, nginx, Cloudflare Tunnel or `tailscale serve`, the server only knows its own plain `http://` address, so `/invite` refuses it or hands out an address teammates should not use. Set `OPENCODE_TOGETHER_PUBLIC_URL` to the proxy's address where you start the terminal UI, and `/invite` uses that address instead of the server's own:
+
+```sh
+OPENCODE_PASSWORD='a long password' opencode serve --hostname 127.0.0.1 --port 4096
+caddy reverse-proxy --from opencode.example.com --to 127.0.0.1:4096
+OPENCODE_TOGETHER_PUBLIC_URL=https://opencode.example.com OPENCODE_PASSWORD='a long password' opencode --server http://127.0.0.1:4096
+```
+
+With `tailscale serve 4096` instead of Caddy, set it to your machine's tailnet name, such as `https://host.example.ts.net`.
+
+The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. An `https://` address gets a line with no warning. A plain `http://` address goes through the same checks as the server's own addresses above. If the value is not a valid address, `/invite` says so and makes no line. The proxy must pass every path through to the server.
+
 ## What it will do
 
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
