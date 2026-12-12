@@ -3,6 +3,7 @@ import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { Diff } from "./diff.tsx"
+import { Plan } from "./plan.tsx"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, CONNECTING, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
 import { type createSummary, type Draft, Summary } from "./summary.tsx"
@@ -403,12 +404,7 @@ export function Chat(props: {
           when={tab() === "Summary"}
           fallback={
             <Show when={tab() === "Plan"} fallback={<Diff ctx={ctx} sessionID={sessionID} focused={props.focused} />}>
-              <box paddingY={1}>
-                <text fg={theme.text.base}>
-                  <b>No plan to show</b>
-                </text>
-                <text fg={muted(ctx)}>Session tasks aren't available here yet.</text>
-              </box>
+              <Plan ctx={ctx} sessionID={sessionID} focused={props.focused} />
             </Show>
           }
         >

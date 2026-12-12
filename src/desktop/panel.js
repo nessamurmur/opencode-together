@@ -2,6 +2,7 @@ import { invite, LAN_WARNING } from "../tui/invite.ts"
 import { diffPage } from "./diff.js"
 import { el } from "./dom.js"
 import { draftText, problemText, submitDraft } from "./draft.js"
+import { planPage } from "./plan.js"
 import { tabStrip } from "./tabs.js"
 
 function desktopLayout(width, preferred = 360) {
@@ -98,15 +99,17 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   const footer = el("footer", "", error, el("div", "field", input, send), hint, help)
   const chat = el("div", "page", list, log, footer)
   const notice = (title, body) => el("div", "page", el("div", "notice", el("b", "", title), el("p", "", body)))
+  const plan = planPage(ctx.sessions.current(), onCleanup)
   const pages = {
     Chat: chat,
     Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
-    Plan: notice("No plan to show", "Session tasks aren't available here yet."),
+    Plan: plan.page,
     Diff: diffPage(seat.session, onCleanup),
   }
   let expanded = false
   let pinned = true
   const show = () => {
+    plan.show(panel.visible())
     if (panel.visible() && !chat.hidden && pinned) {
       setCount(0)
       requestAnimationFrame(bottom)
