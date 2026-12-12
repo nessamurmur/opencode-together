@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Open **Diff** in the terminal or Desktop to see the session's changed files and the lines added and removed per file.
+- Open **Diff** in the terminal or Desktop to see live line counts for each file changed between the first and latest turns.
 
 - In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Both apps show who sent it.
 

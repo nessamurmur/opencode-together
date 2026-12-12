@@ -831,10 +831,11 @@ ${line}`;
 }
 
 // src/diff-files.ts
+var empty = "No changes to show";
 function diffRows(files) {
   return files.map(({ file, additions, deletions }) => `+${additions} -${deletions}  ${file}`);
 }
-function watchDiff(client, sessionID, show) {
+function watchDiff(client, sessionID, show, cache) {
   const controller = new AbortController;
   const { signal } = controller;
   let latest = 0;
@@ -852,9 +853,9 @@ function watchDiff(client, sessionID, show) {
         return;
       const files = from && to ? await client.session.diff({ sessionID, from, to, context: 0 }, { signal }) : [];
       text = diffRows(files).join(`
-`) || "No changes to show";
-    } catch {
-      text = failed;
+`) || empty;
+    } catch (error) {
+      text = error instanceof Error && error.message === "Turn range spans a location change" ? "Can't compare changes across worktrees." : failed;
     }
     if (!signal.aborted && request === latest)
       show(text);
@@ -866,7 +867,8 @@ function watchDiff(client, sessionID, show) {
         refresh();
     }
   }
-  show("Loading changes…");
+  const messages = cache?.session.message.list(sessionID);
+  show(messages?.length && messages.every((m) => m.type !== "user" && m.type !== "assistant") ? empty : "Loading changes…");
   listen().catch(() => {
     if (!signal.aborted)
       show(failed);

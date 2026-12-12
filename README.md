@@ -88,7 +88,7 @@ In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Pl
 
 Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** does not show session data yet.
 
-Open **Diff** to see each file the session changed and how many lines it added or removed. The list updates as the agent works.
+Open **Diff** to see lines added and removed per file between the first and latest turns. The list updates as the agent works and includes edits made between turns. OpenCode cannot compare changes across worktrees.
 
 ### Send a chat summary to the agent
 

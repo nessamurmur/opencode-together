@@ -15,7 +15,11 @@ const files = [
 ]
 
 async function terminal(client, check) {
-  const ctx = { client, theme: { text: { base: "#ffffff" } } }
+  const ctx = {
+    client,
+    data: { session: { message: { list: () => [{ type: "shell" }] } } },
+    theme: { text: { base: "#ffffff" } },
+  }
   await using screen = await testRender(() => Diff({ ctx, sessionID, focused: true }), { width: 44, height: 10 })
   await check(async () => {
     await screen.flush()
@@ -60,6 +64,7 @@ for (const display of [terminal, desktop]) {
   test(`${display.name} Diff follows the whole session and discards stale responses`, async () => {
     let events, signal, last, response
     const requests = []
+    const firstRead = Promise.withResolvers()
     const client = {
       event: {
         subscribe(options) {
@@ -74,6 +79,7 @@ for (const display of [terminal, desktop]) {
       },
       message: {
         async list({ sessionID: id, type, order }) {
+          await firstRead.promise
           if (id !== sessionID || type !== "user" || !last) return { data: [] }
           return { data: [{ id: order === "asc" ? "first" : last }] }
         },
@@ -90,6 +96,8 @@ for (const display of [terminal, desktop]) {
         events.enqueue({ type, data: { sessionID: id } })
         await Bun.sleep(0)
       }
+      if (display === terminal) expect(await read()).toBe("No changes to show")
+      firstRead.resolve()
       await Bun.sleep(0)
       expect(await read()).toBe("No changes to show")
       last = "first"
@@ -108,6 +116,9 @@ for (const display of [terminal, desktop]) {
       await Bun.sleep(0)
       expect(requests.at(-1)).toEqual({ sessionID, from: "first", to: "last", context: 0 })
       expect(await read()).toBe("+0 -1  list.txt\n+2 -1  notes.txt")
+      response = () => Promise.reject(new Error("Turn range spans a location change"))
+      await update("session.step.ended")
+      expect(await read()).toBe("Can't compare changes across worktrees.")
       response = () => Promise.reject(new Error("offline"))
       await update("session.step.ended")
       expect(await read()).toBe("Could not load changes.")
