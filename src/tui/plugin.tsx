@@ -4,6 +4,7 @@ import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey, SummaryEvent } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { createChat } from "./chat.tsx"
+import { registerHost } from "./host.tsx"
 import { invite } from "./invite.ts"
 import { createRoster, Roster } from "./roster.tsx"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
@@ -113,6 +114,7 @@ export default Plugin.define({
         )
         // Panel-scoped shortcuts stop working while the session prompt has focus.
         ctx.keymap.layer(() => ({ commands: chat.shortcuts() }))
+        registerHost(ctx)
         ctx.keymap.layer(() => ({
           mode: "global",
           commands: [
