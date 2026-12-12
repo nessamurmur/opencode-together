@@ -30,12 +30,18 @@ async function retryUnavailable(
   }
 }
 
-/** Adds messages we have not seen, oldest first, keeping the newest `MAX_MESSAGES`. */
+/**
+ * Adds messages we have not seen, oldest first, keeping the newest `MAX_MESSAGES`. Messages sent in the same
+ * millisecond go by id, which rises in send order. This matches the terminal UI's rule (time, then id), so every
+ * client shows the same order whatever order the events arrive in.
+ */
 function mergeMessages(current, incoming) {
   const seen = new Set(current.map((message) => message.id))
   const added = incoming.filter((message) => !seen.has(message.id) && seen.add(message.id))
   if (added.length === 0) return current
-  return [...current, ...added].sort((a, b) => a.at - b.at).slice(-MAX_MESSAGES)
+  return [...current, ...added]
+    .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(-MAX_MESSAGES)
 }
 
 /**

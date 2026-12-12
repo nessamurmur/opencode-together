@@ -22,3 +22,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - `/invite` can hand out the https address of a reverse proxy in front of the server: set `OPENCODE_TOGETHER_PUBLIC_URL`, for example to `https://opencode.example.com`. An address that is not just a scheme, host and optional port makes no line and says why.
 - Clearer wording for `/summary` in the terminal UI: the palette description follows the order of the steps, the error toast says nothing was sent and gives the reason, and the temporary summarizer session is titled "Room summary (temporary)" in the session list.
 - Desktop now docks chat in a pinned Room tab with unread counts, a draft for each session and a separate view on narrow screens.
+- Fixed: OpenCode Desktop now shows chat sent in the same millisecond in the order it was sent, as the terminal UI does.
