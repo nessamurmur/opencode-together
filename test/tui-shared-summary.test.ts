@@ -45,7 +45,9 @@ async function twoTerminals(
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
   const stop = await createPlugin().setup({
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
+    tool: { transform: async () => {} },
     session: {
+      hook: async () => {},
       prompt: async ({ text }: { text: string }) => {
         prompts.push(text)
         sending.resolve()

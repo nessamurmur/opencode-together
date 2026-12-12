@@ -4,7 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- If the terminal closes while writing a room summary, the next summary in that directory removes the leftover temporary session.
+- When you connect with `--server`, `/host` now asks you to open a local session before you can share a directory.
+- If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
@@ -40,6 +41,10 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Run `bun scripts/bot-memory.ts` to see a bot save a fact, search notes, and recall the fact after a server restart in a test session.
 
 - In Desktop, select a bot under **Bots** to chat with it. Everyone on the server can follow the reply in Desktop or the terminal and read it after a restart.
+
+- Run `bun scripts/bot-routines.ts` to see a scheduled prompt reach the same bot chat before and after a server restart.
+
+- In the terminal and Desktop, bots can remember facts across restarts and manage routines. **Chat** shows which tools they call.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.

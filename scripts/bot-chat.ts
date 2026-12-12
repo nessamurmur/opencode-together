@@ -1,11 +1,18 @@
 import assert from "node:assert/strict"
+import type { OpenCodeClient } from "@opencode/client"
 import { openBotChat } from "../src/bots/chat.ts"
+import { memoryTools } from "../src/bots/rpc.ts"
 import type { Bot } from "../src/bots/store.ts"
 import { retryUnavailable } from "../src/client.ts"
 import { Together } from "../src/rpc.ts"
 import { botChatServer } from "../test/bot-chat-server.ts"
+import { timetable } from "../test/bot-routines-model.ts"
 
-await using server = botChatServer()
+const answer = "The first train leaves at nine."
+await using server = botChatServer(0, (request) => {
+  const last = request.messages.at(-1)
+  return last?.role === "tool" || last?.content?.startsWith("{") ? timetable(request) : answer
+})
 const { client, project, peer } = await server.start()
 const room = await client.session.create({ location: { directory: project } })
 const { location } = room
@@ -22,8 +29,11 @@ assert.equal(session.metadata?.botID, bot.id)
 assert(session.agent)
 assert.equal(session.location.directory, project)
 assert.equal((await client.model.default({ location: session.location })).data?.id, "train")
-assert.deepEqual(session.permissions, [{ action: "*", resource: "*", effect: "deny" }])
-console.log("PASS: Two concurrent opens found one bot session with bot metadata and all tools denied.")
+assert.deepEqual(session.permissions, [
+  { action: "*", resource: "*", effect: "deny" },
+  ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
+])
+console.log("PASS: Two concurrent opens found one bot session with only memory and routine grants.")
 const text = "When does the first train leave?"
 await client.session.prompt({ sessionID, text })
 await client.experimental.session.wait({ sessionID })
@@ -32,30 +42,58 @@ assert.equal(agent.data.system, input.job)
 const request = server.requests.find((r) => r.messages.some((m) => m.role === "user" && m.content === text))
 assert(request)
 assert(request.messages.some((m) => m.role === "system" && m.content.includes(input.job)))
-assert.deepEqual(request.tools?.map((tool) => tool.function.name) ?? [], [])
+assert.deepEqual(request.tools?.map((tool) => tool.function.name).sort(), memoryTools.toSorted())
 assert.equal((await client.message.list({ sessionID: room.id })).data.length, 0)
-console.log(
-  "PASS: The project-only model received the job and question with zero tools. The room transcript stayed empty.",
-)
+console.log("PASS: The model received exactly", memoryTools.join(", "))
+console.log("PASS: The room transcript stayed empty.")
 const listed = async (archived?: boolean) =>
   (await client.session.list({ archived })).data.some((s) => s.id === sessionID)
 assert(await listed())
 assert(await listed(true))
 assert(!(await listed(false)))
 console.log("PASS: After sending, session.list() includes the archived bot. With archived: false it does not.")
+async function invoke(client: OpenCodeClient, name: (typeof memoryTools)[number], args = {}) {
+  await client.session.prompt({ sessionID, text: JSON.stringify({ name, args }) })
+  await client.experimental.session.wait({ sessionID })
+  const result = server.requests.at(-1)?.messages.at(-1)
+  assert.equal(result?.role, "tool")
+  return result.content
+}
+
+const fact = "The last train leaves at 21:37."
+assert.equal(await invoke(client, "memory_write", { text: fact }), "Saved.")
 const { client: restarted, peer: member } = await server.start()
 assert.equal((await openBotChat(restarted, bot, location)).id, sessionID)
 const { data } = await restarted.message.list({ sessionID, order: "asc" })
 assert(data.some((m) => m.type === "user" && m.text === text))
 const reply = data.find((m) => m.type === "assistant")
 assert.equal(reply?.agent, session.agent)
-assert.deepEqual(reply?.content, [{ type: "text", text: "The first train leaves at nine." }])
+assert.deepEqual(reply?.content, [{ type: "text", text: answer }])
 console.log("PASS: After restart the same bot session still holds the question and answer.")
+assert.equal(await invoke(restarted, "memory_read"), fact)
+assert.equal(await invoke(restarted, "memory_write", { note: "trip", text: "Change at Elm." }), "Saved.")
+assert.equal(await invoke(restarted, "memory_search", { keyword: "elm" }), "trip: Change at Elm.")
+console.log("PASS: The bot read a saved fact after restart and found a line in a named note.")
+const routine = JSON.parse(
+  await invoke(restarted, "routine_create", {
+    name: "Timetable",
+    schedule: "every 2 hours",
+    prompt: "Check the timetable.",
+  }),
+)
+assert.equal(routine.status, "active")
+assert.deepEqual(JSON.parse(await invoke(restarted, "routine_list")), [routine])
+const target = { id: routine.id }
+assert.equal(JSON.parse(await invoke(restarted, "routine_pause", target)).status, "paused")
+assert.equal(await invoke(restarted, "routine_delete", target), "Deleted.")
+assert.deepEqual(JSON.parse(await invoke(restarted, "routine_list")), [])
+console.log("PASS: The bot created, listed, paused and deleted a routine.")
 const control = await restarted.session.create({ location: session.location, agent: "build", title: "Control" })
 await restarted.session.prompt({ sessionID: control.id, text: "Control" })
 await restarted.experimental.session.wait({ sessionID: control.id })
 const tools = server.requests.at(-1)?.tools?.map((tool) => tool.function.name)
 for (const name of ["shell", "read", "edit", "write"]) assert(tools?.includes(name))
+assert(!memoryTools.some((name) => tools?.includes(name)))
 console.log("PASS: The same model receives shell, read, edit and write in a normal session.")
 const agentOnly = await restarted.session.create({
   location: session.location,
