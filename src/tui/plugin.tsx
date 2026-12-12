@@ -394,6 +394,7 @@ const accent = (ctx: Plugin.Context) => (plain ? ctx.theme.text.base : ctx.theme
 // tmux can leave cells from the previous frame inside joined emoji. Separate the pictographs for display only.
 const body = (text: string) => (process.env.TMUX ? text.replace(/\u200d(?=\p{Extended_Pictographic})/gu, " ") : text)
 const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.height >= log.scrollHeight
+const drafts = new Map<string, string>()
 
 export function Chat(props: {
   ctx: Plugin.Context
@@ -416,7 +417,9 @@ export function Chat(props: {
   const [expanded, expand] = createSignal(false)
   const dimensions = useTerminalDimensions()
   const rows = () => dimensions().height - 1
-  const [{ text: draft }, save] = ctx.storage.store(`draft.${sessionID}`, { initial: { text: "" } })
+  const key = `draft.${sessionID}`
+  const [stored, save] = ctx.storage.store(key, { initial: { text: "" } })
+  const draft = drafts.get(key) ?? stored.text
   const lengthOf = (text: string) => [...text.replace(/(?![\n\t])\p{Cc}/gu, "").trim()].length
   const [length, setLength] = createSignal(lengthOf(draft))
   const room = createMemo(() => {
@@ -438,6 +441,7 @@ export function Chat(props: {
   // Disk writes can finish out of order when a whole line arrives in one keystroke burst.
   let saved = Promise.resolve()
   const persist = (text: string, previous?: string) => {
+    if (previous === undefined || previous === (drafts.get(key) ?? draft)) drafts.set(key, text)
     saved = saved
       .then(() =>
         save((d) => {
@@ -445,7 +449,10 @@ export function Chat(props: {
         }),
       )
       .catch(() => {
-        ctx.ui.toast.show({ message: "Couldn't save your draft. Copy anything you want to keep.", variant: "error" })
+        ctx.ui.toast.show({
+          message: "Couldn't save your draft. It stays here until you close OpenCode.",
+          variant: "error",
+        })
       })
   }
   let sending = false

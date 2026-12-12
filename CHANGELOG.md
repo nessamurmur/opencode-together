@@ -23,4 +23,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Clearer wording for `/summary` in the terminal UI: the palette description follows the order of the steps, the error toast says nothing was sent and gives the reason, and the temporary summarizer session is titled "Room summary (temporary)" in the session list.
 - Desktop now docks chat in a pinned Room tab with unread counts, a draft for each session and a separate view on narrow screens.
 - Fixed: OpenCode Desktop now shows chat sent in the same millisecond in the order it was sent, as the terminal UI does.
-- The terminal UI docks room chat beside the session and opens it full screen on narrow terminals. Ctrl+Alt+R toggles chat and Ctrl+Alt+M focuses a draft for the room.
+- The terminal UI docks room chat beside the session and opens it full screen on narrow terminals. Ctrl+Alt+R toggles chat and Ctrl+Alt+M focuses a draft for the room. If a draft fails to save, you can reopen the pane and keep typing until you close OpenCode.
