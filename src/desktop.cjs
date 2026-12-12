@@ -1796,10 +1796,7 @@ function diff(before, after) {
 }
 var words = new Intl.Segmenter("en", { granularity: "word" });
 function boundaries(text) {
-  const edges = new Set([text.length]);
-  for (const { index } of words.segment(text))
-    edges.add(index);
-  return edges;
+  return [...Array.from(words.segment(text), ({ index }) => index), text.length];
 }
 function uniqueAnchor(insert, edges, start, anchor) {
   let match = -1;
@@ -1818,19 +1815,15 @@ function move(before, { start, remove, insert }, offset) {
   if (offset >= start + remove)
     return offset + insert.length - remove;
   const source = boundaries(before);
-  const target = boundaries(before.slice(0, start) + insert + before.slice(start + remove));
-  let left = offset;
-  let right = offset;
-  while (!source.has(left))
-    left--;
-  while (!source.has(right))
-    right++;
-  for (let size = Math.min(32, remove);size >= 0; size--) {
+  const target = new Set(boundaries(before.slice(0, start) + insert + before.slice(start + remove)));
+  const right = source.findIndex((edge) => edge >= offset);
+  const left = source[right] === offset ? right : right - 1;
+  for (let size = 32;size >= 0; size--) {
     for (const [from, to] of [
-      [left - size, right],
-      [left, right + size]
+      [source[left - size], source[right]],
+      [source[left], source[right + size]]
     ]) {
-      if (from < start || to > start + remove || !source.has(from) || !source.has(to))
+      if (from === undefined || to === undefined || from < start || to > start + remove)
         continue;
       const anchor = before.slice(from, to);
       if (!anchor.trim())

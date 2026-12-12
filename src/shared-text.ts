@@ -13,7 +13,11 @@ declare module "../vendor/yjs/yjs.cjs" {
   interface RelativePosition {
     readonly assoc: number
   }
-  function createRelativePositionFromTypeIndex(text: ReturnType<Y.Doc["getText"]>, index: number): RelativePosition
+  function createRelativePositionFromTypeIndex(
+    text: ReturnType<Y.Doc["getText"]>,
+    index: number,
+    assoc?: number,
+  ): RelativePosition
   function createAbsolutePositionFromRelativePosition(position: RelativePosition, doc: Y.Doc): { index: number } | null
 }
 
@@ -102,17 +106,16 @@ export class SharedText {
       const previous = new Y.Doc()
       Y.applyUpdate(previous, base.state)
       const seen = previous.getText("text")
-      // Anchor to the next character or the end. Competing Yjs inserts otherwise sort by random client ID.
-      if (insert) {
-        const anchor = Y.createRelativePositionFromTypeIndex(seen, start)
-        const position = Y.createAbsolutePositionFromRelativePosition(anchor, this.doc)
-        if (!position) throw new Error("Missing draft position")
-        at = position.index
-      }
-      // Delete only characters the writer saw, preserving concurrent insertions within the range.
+      // A replacement follows inserts inside its range but precedes an append at its end.
+      const anchor = insert && Y.createRelativePositionFromTypeIndex(seen, start + remove, remove ? -1 : 0)
       if (remove) {
         seen.delete(start, remove)
         Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(previous))
+      }
+      if (anchor) {
+        const position = Y.createAbsolutePositionFromRelativePosition(anchor, this.doc)
+        if (!position) throw new Error("Missing draft position")
+        at = position.index
       }
       previous.destroy()
     }
