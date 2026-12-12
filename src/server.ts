@@ -22,6 +22,7 @@ import {
   Together,
 } from "./rpc.ts"
 import { SharedText, type TextChange } from "./shared-text.ts"
+import { summaryDrafts } from "./summary-draft.ts"
 
 // Each project directory loads its own copy of this module, and a hot reload drops module state.
 // globalThis is the one place every copy in the process shares, so live presence lives there.
@@ -66,10 +67,13 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         return keep
       }
 
+      const summaries = summaryDrafts(ctx, presence, now, (event) => registration.events.emit("summary", event))
+
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
         room,
         members: roster(presence, room, now()),
         messages: await history(room),
+        ...(await summaries.snapshot(room)),
       })
 
       const announce = (room: RoomKey) =>
@@ -122,6 +126,24 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           return (
             draft.apply(seat, change) ?? error("invalid_update", "Expected a Yjs update or a diff on your last version")
           )
+        },
+        open: async (input, { error }) => {
+          const result = await summaries.act("open", input)
+          return typeof result === "string" ? error("not_member", "Not in this room; join again") : result
+        },
+        update: async (input, { error }) => {
+          const result = await summaries.act("update", input)
+          if (result === "not_member") return error(result, "Not in this room; join again")
+          if (result === "draft_sent") return error(result, "Start a new draft and keep your edit")
+          return typeof result === "string"
+            ? error("invalid_update", "Expected a Yjs update or a versioned diff")
+            : result
+        },
+        send: async (input, { error }) => {
+          const result = await summaries.act("send", input)
+          if (result === "not_member") return error(result, "Not in this room; join again")
+          if (result === "draft_sent") return error(result, "This draft was already sent")
+          return typeof result === "string" ? error("empty_draft", "Write a summary before sending") : result
         },
         snapshot: async (input) => snapshot((input as { room: RoomKey }).room),
       })
