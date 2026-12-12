@@ -75,6 +75,7 @@ export function botChatServer(delay = 100, respond?: (request: Request) => strin
   }
   return {
     requests,
+    home,
     async start(botHost?: string) {
       await stop()
       const env = {
