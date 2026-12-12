@@ -361,7 +361,10 @@ export function localBackend(): VmBackend {
       const vsock = join(dir, "v")
       const server = createServer()
       const args = ["--api-sock", api, "--enable-pci"]
-      if (home) args.unshift("--pdeathsig", "KILL", "flock", "-w", "1", "-F", home, bin)
+      if (home) {
+        args.unshift("flock", "-w", "1", "-F", home, bin)
+        args.unshift("--pdeathsig", "KILL", "sh", "-c", '[ "$PPID" = "$0" ] && exec "$@"', String(process.pid))
+      }
       const proc = spawn(home ? "setpriv" : bin, args, {
         env: { LANG: "C" },
         stdio: ["ignore", "pipe", "ignore"],
