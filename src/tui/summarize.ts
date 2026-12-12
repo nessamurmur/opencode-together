@@ -17,7 +17,7 @@ type Client = OpenCodeClient
 /** The part of the SDK client the summary flow uses. */
 export type SummaryClient = {
   readonly config: Pick<Client["config"], "get">
-  readonly session: Pick<Client["session"], "create" | "prompt" | "remove">
+  readonly session: Pick<Client["session"], "create" | "prompt" | "remove" | "list" | "active">
   readonly message: Pick<Client["message"], "list">
   readonly experimental: { readonly session: Pick<Client["experimental"]["session"], "wait"> }
 }
@@ -35,6 +35,23 @@ export type SummaryOptions = {
   readonly sessionModel?: ModelRef
   /** Shows the draft for editing. Resolves to the edited text, or undefined when the person cancels. */
   readonly edit: (draft: string) => Promise<string | undefined>
+}
+
+const SUMMARY_TITLE = "Room summary (temporary)"
+
+async function cleanUpSummaries(session: SummaryClient["session"], directory: string) {
+  let cursor: string | undefined
+  do {
+    const page = await session.list({ directory, search: SUMMARY_TITLE, cursor })
+    const leftovers = page.data.filter((item) => item.metadata?.["together.summary"] === item.id)
+    if (leftovers.length) {
+      const active = await session.active()
+      for (const { id } of leftovers) {
+        if (!active[id]) await session.remove({ sessionID: id }).catch(() => undefined)
+      }
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
 }
 
 export async function summarize(options: SummaryOptions): Promise<Outcome> {
@@ -62,9 +79,13 @@ export async function writeSummary({
   sessionModel,
 }: Omit<SummaryOptions, "sessionID" | "from" | "edit">): Promise<string> {
   const model = pickModel(option, await smallModel(client, location), sessionModel)
+  await cleanUpSummaries(client.session, location.directory).catch(() => undefined)
+  const id = `ses_${crypto.randomUUID()}`
   const scratch = await client.session.create({
+    id,
+    metadata: { "together.summary": id },
     location: { directory: location.directory },
-    title: "Room summary (temporary)",
+    title: SUMMARY_TITLE,
     permissions: [{ action: "*", resource: "*", effect: "deny" }],
     ...(model ? { model } : {}),
   })
