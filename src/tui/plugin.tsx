@@ -219,7 +219,7 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
         <Show when={reason()}>
           <text fg={theme.text.muted}>{reason()}</text>
         </Show>
-        <For each={members().filter((member) => member.memberID !== me())}>
+        <For each={members()}>
           {(member) => (
             <text fg={theme.text.base}>
               <span style={{ fg: theme.text.muted }}>{member.icon} </span>
