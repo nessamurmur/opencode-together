@@ -15,3 +15,5 @@ export const botMethods = {
   },
   deleteBot: { input: { ...object, properties: { id: text }, required: ["id"] }, output: object },
 } as const
+
+export const memoryTools = ["memory_read", "memory_write", "memory_search"] as const

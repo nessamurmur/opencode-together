@@ -82,6 +82,8 @@ By default, the server stores bot definitions locally. To store them over SSH, s
 
 In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
 
+Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request. Regular bot chat still has no tools.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.

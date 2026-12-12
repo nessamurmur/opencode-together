@@ -4,28 +4,46 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { OpenCode } from "@opencode/client"
 
-export function botChatServer(delay = 100) {
+export type Request = {
+  messages: { role: string; content: string }[]
+  tools?: { function: { name: string } }[]
+}
+type Call = { name: string; args: Record<string, unknown> }
+export function botChatServer(delay = 100, respond?: (request: Request) => string | Call, plugin = "..") {
   const home = mkdtempSync(join(tmpdir(), "bot-chat-"))
   const config = join(home, ".config", "opencode")
   const project = join(home, "project")
   mkdirSync(project)
   mkdirSync(join(config, "plugins"), { recursive: true })
-  symlinkSync(resolve(import.meta.dir, ".."), join(config, "plugins", "together"))
-  const requests: { messages: { role: string; content: string }[]; tools?: { function: { name: string } }[] }[] = []
+  symlinkSync(
+    resolve(import.meta.dir, plugin),
+    join(config, "plugins", plugin.endsWith(".ts") ? "together.ts" : "together"),
+  )
+  const requests: Request[] = []
   const provider = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
-      requests.push((await req.json()) as (typeof requests)[number])
+      const request = (await req.json()) as Request
+      requests.push(request)
+      const reply = respond?.(request)
+      const call = typeof reply === "object" && {
+        index: 0,
+        id: `call_${requests.length}`,
+        type: "function",
+        function: { name: reply.name, arguments: JSON.stringify(reply.args) },
+      }
+      const parts = reply === undefined ? ["The first train ", "leaves at ", "nine."] : [reply]
       const body = new ReadableStream({
         async start(controller) {
-          for (const content of ["The first train ", "leaves at ", "nine.", null]) {
+          for (const content of [...parts, null]) {
+            const delta = call && content ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content }
             const chunk = {
               id: "chatcmpl-train",
               model: "train",
               object: "chat.completion.chunk",
               created: 1,
-              choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: content ? null : "stop" }],
+              choices: [{ index: 0, delta, finish_reason: content ? null : call ? "tool_calls" : "stop" }],
             }
             controller.enqueue(`data: ${JSON.stringify(chunk)}\n\n`)
             await Bun.sleep(delay)
