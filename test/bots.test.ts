@@ -69,6 +69,20 @@ test("deleteBot keeps bots with hidden schedules when automations are off", asyn
   expect(ctx.rows).toHaveLength(1)
 })
 
+test("deleteBot keeps an older bot with no chat when automations are off", async () => {
+  const ctx = { ...host(), tool: { transform: async () => {} } }
+  ctx.experimental.automation.list = async (scope?: { sessionID?: string; directory?: string }) => {
+    if (scope?.sessionID) throw Object.assign(new Error("missing chat"), { _tag: "Session.NotFoundError" })
+    if (scope?.directory) throw Object.assign(new Error("disabled"), { _tag: "Automation.DisabledError" })
+    return []
+  }
+  const store = localBotStore(await directory())
+  const bot = await store.create({ name: "Scout", job: "Check trains" })
+  const rpc = await withRoutines(ctx as unknown as Plugin.Context, botHandlers(store))
+  await expect(rpc.deleteBot(bot)).rejects.toThrow("disabled")
+  expect(await store.list()).toEqual([bot])
+})
+
 test("deleteBot can retry a failed store write with automations off", async () => {
   const ctx = { ...host(), tool: { transform: async () => {} } }
   ctx.experimental.automation.list = async () => {

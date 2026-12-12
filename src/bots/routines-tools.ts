@@ -1,5 +1,6 @@
-import type { Plugin } from "@opencode/plugin"
+import type { Plugin, Rpc } from "@opencode/plugin"
 import { type NewRoutine, routines, serializeBotWrites } from "./routines.ts"
+import type { botMethods } from "./rpc.ts"
 import type { botHandlers } from "./server.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -74,10 +75,21 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       await routines(ctx, bot.id).initialize()
       return bot
     },
-    deleteBot(input: unknown) {
+    deleteBot(input: unknown, context?: { error: Rpc.ErrorFactory<typeof botMethods.deleteBot> }) {
       const { id } = input as { id: string }
-      const cancelRoutines = () => routines(ctx, id).cancelAll()
-      return serializeBotWrites(id, () => handlers.deleteBot(input, { cancelRoutines }))
+      return serializeBotWrites(id, async () => {
+        const bot = routines(ctx, id)
+        const result = await handlers.deleteBot(input, { cancelRoutines: bot.cancelAll })
+        await bot.forget()
+        return result
+      }).catch((error) => {
+        if (error?._tag !== "Automation.DisabledError" || !context) throw error
+        return context.error(
+          "automations_disabled",
+          "Enable automations or remove this bot's routines before deleting it.",
+          {},
+        )
+      })
     },
   }
 }

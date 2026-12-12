@@ -43,5 +43,5 @@ export function host() {
       saved.set(key, structuredClone(value))
     },
   }
-  return { experimental: { automation }, storage, rows, deleted }
+  return { experimental: { automation }, location: { directory: "project" }, storage, rows, deleted }
 }

@@ -4,7 +4,10 @@ import { type AutomationHost, automations } from "./routines-automation.ts"
 export type NewRoutine = { name: string; schedule: string; prompt: string }
 type Routine = NewRoutine & { id: string; status: "active" | "paused" | "done"; nextDueAt?: number }
 type State = { paused: Routine[]; day: number; reserved: Record<string, number> }
-type Host = AutomationHost & { storage: Pick<Plugin.Context["storage"], "get" | "set" | "remove"> }
+type Host = AutomationHost & {
+  location: { directory: string }
+  storage: Pick<Plugin.Context["storage"], "get" | "set" | "remove">
+}
 
 const minutes = { minute: 1, hour: 60, day: 1440 }
 const dayMs = minutes.day * 60_000
@@ -41,7 +44,15 @@ export async function serializeBotWrites<T>(botID: string, run: () => Promise<T>
 export function routines(ctx: Host, botID: string, requireBot?: () => Promise<void>) {
   const api = automations(ctx, botID)
   const path = `routines/${botID}`
-  const neverScheduled = `routines-empty/${botID}`
+  const historyKey = `routines-empty/${botID}`
+
+  async function history() {
+    // Bots are shared across projects. A removed chat can leave schedules in another directory.
+    const saved = (await ctx.storage.get(historyKey)) as true | string[] | undefined
+    const directories = new Set(Array.isArray(saved) ? saved : [])
+    directories.add(ctx.location.directory)
+    return { neverScheduled: saved === true, directories }
+  }
 
   async function read() {
     await requireBot?.()
@@ -65,7 +76,8 @@ export function routines(ctx: Host, botID: string, requireBot?: () => Promise<vo
       if (item.status === "active") used += runs(parseSchedule(item.schedule))
     }
     if (used + runs(interval) > dailyCap) throw new Error(`This bot can schedule at most ${dailyCap} runs per day.`)
-    await ctx.storage.remove(neverScheduled)
+    const { directories } = await history()
+    await ctx.storage.set(historyKey, [...directories])
     return api.create(input)
   }
 
@@ -87,14 +99,15 @@ export function routines(ctx: Host, botID: string, requireBot?: () => Promise<vo
   }
 
   return {
-    initialize: () => ctx.storage.set(neverScheduled, true),
+    initialize: () => ctx.storage.set(historyKey, true),
+    forget: () => ctx.storage.remove(historyKey),
     async cancelAll() {
-      const scheduled = await api.list({ includeOrphans: true }).catch(async (error) => {
-        if (error?._tag === "Automation.DisabledError" && (await ctx.storage.get(neverScheduled)) === true) return []
+      const { neverScheduled, directories } = await history()
+      const scheduled = await api.list(directories).catch((error) => {
+        if (error?._tag === "Automation.DisabledError" && neverScheduled) return []
         throw error
       })
       for (const item of scheduled) await api.delete(item.id)
-      await ctx.storage.remove(neverScheduled)
     },
     create: (input: NewRoutine) => serializeBotWrites(botID, () => create(input)),
     async list(): Promise<Routine[]> {
