@@ -4,6 +4,7 @@ import type { BoxRenderable, InputRenderable } from "@opentui/core"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
+import { invite } from "./invite.ts"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
 import { chatLayout, pickName, rosterOrder, type View } from "./view.ts"
 
@@ -100,6 +101,32 @@ export default Plugin.define({
       })
     }
 
+    const sendInvite = async () => {
+      const route = ctx.ui.router.current()
+      try {
+        const [info, pairing] = await Promise.all([ctx.client.server.info(), ctx.client.server.pair()])
+        const made = invite({
+          urls: info.urls,
+          code: pairing.code,
+          expiresInSeconds: pairing.expires_in,
+          sessionID: route.type === "session" ? route.sessionID : undefined,
+        })
+        if (!made) return ctx.ui.toast.show({ message: "This server has no address to invite to.", variant: "error" })
+        // The line wraps in the dialog, and a wrapped copy can paste as several commands.
+        const copied = ctx.renderer.copyToClipboardOSC52(made.line)
+        const closed = ctx.ui.dialog.alert({
+          title: "Invite a teammate",
+          message: copied
+            ? `${made.message}\n\nThe line is also on your clipboard, if your terminal allows that.`
+            : made.message,
+        })
+        ctx.ui.dialog.set({ size: "xlarge" })
+        await closed
+      } catch (error) {
+        ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
+      }
+    }
+
     ctx.ui.slot({
       append: "app",
       render: () => {
@@ -150,6 +177,15 @@ export default Plugin.define({
               palette: true,
               slash: { name: "chat", arguments: true },
               run: (input) => void sendChat(input?.trim() ?? ""),
+            },
+            {
+              id: "together.invite",
+              title: "Invite a teammate",
+              description: "One line a teammate pastes to join this room with no password",
+              group: "Room",
+              palette: true,
+              slash: { name: "invite" },
+              run: () => void sendInvite(),
             },
           ],
         }))
