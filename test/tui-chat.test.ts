@@ -15,7 +15,8 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
 const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
 
-function openChat(draft = { text: "" }) {
+function openChat(draft = { text: "" }, send = async () => true) {
+  const sessionID = crypto.randomUUID()
   let failOnce = false
   const errors: string[] = []
   const [width, drag] = createSignal(67)
@@ -57,10 +58,10 @@ function openChat(draft = { text: "" }) {
     panel.add(
       Chat({
         ctx,
-        sessionID: "session",
+        sessionID,
         view: () => ({
           status: "joined",
-          room: "session",
+          room: sessionID,
           me: me.memberID,
           members: members(),
           messages,
@@ -76,7 +77,7 @@ function openChat(draft = { text: "" }) {
         close() {},
         read() {},
         mount() {},
-        send: async () => true,
+        send,
       }),
     )
     return split
@@ -157,13 +158,68 @@ test("a draft write failure is reported and the next edit survives reopening", a
     chat.failNextSave()
     await screen.mockInput.typeText("o")
     await screen.flush()
-    expect(chat.errors).toEqual(["Couldn't save your draft. Copy anything you want to keep."])
+    expect(chat.errors).toEqual(["Couldn't save your draft. It stays here until you close OpenCode."])
     expect(screen.captureCharFrame()).toContain("> o")
     expect(draft.text).toBe("")
     await screen.mockInput.typeText("k")
     await screen.flush()
+    expect(draft.text).toBe("ok")
   }
-  await using reopened = await testRender(openChat(draft).render, dimensions)
+  await using reopened = await testRender(chat.render, dimensions)
   await reopened.flush()
   expect(reopened.captureCharFrame()).toContain("> ok")
+})
+
+test("a failed save keeps the latest draft when the pane reopens", async () => {
+  const draft = { text: "a" }
+  const chat = openChat(draft)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain("> a")
+    chat.failNextSave()
+    await screen.mockInput.typeText("b")
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain("> ab")
+    expect(draft.text).toBe("a")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> ab")
+})
+
+test("a sent message does not reappear as a draft when the pane reopens", async () => {
+  const draft = { text: "" }
+  const chat = openChat(draft)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    await screen.mockInput.typeText("hello")
+    await screen.flush()
+    expect(draft.text).toBe("hello")
+    screen.mockInput.pressEnter()
+    await screen.flush()
+    expect(draft.text).toBe("")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> Message the room")
+})
+
+test("a send that finishes after another edit keeps the newer draft", async () => {
+  const draft = { text: "a" }
+  const sending = Promise.withResolvers<boolean>()
+  const chat = openChat(draft, () => sending.promise)
+  {
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    screen.mockInput.pressEnter()
+    await screen.mockInput.typeText("b")
+    sending.resolve(true)
+    await screen.flush()
+    expect(draft.text).toBe("ab")
+  }
+  await using reopened = await testRender(chat.render, dimensions)
+  await reopened.flush()
+  expect(reopened.captureCharFrame()).toContain("> ab")
 })
