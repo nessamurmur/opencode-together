@@ -1,108 +1,100 @@
 ---
 
 name: verify-room-protocol
-description: Model-check the room protocol (presence, heartbeats, expiry, chat cap, secrets) with TLA+ and TLC. Use when a change touches src/presence.ts, src/chat.ts, src/server.ts, src/rpc.ts or the room loop in src/desktop.cjs, when a change edits tla/, or when the TLA+ workflow fails.
+description: Check a change to the room (roster and presence, chat, invite and address classification, the terminal UI seat and view, the server, RPC and client, the Desktop room loop) before calling it done. Runs lint and types, unit and Hegel property tests, the TLA+ model and Bombadil, says what each proves and how to add a property. Use when a change touches src/, test/, tests/property/, tla/ or bombadil/, or when a CI check fails.
 ---
 
 # Verify the room protocol
 
-`tla/Room.tla` is a small model of one `opencode serve` acting as a shared room. TLC checks every order of steps in it: people joining, beating, saying, dropping off, reconnecting, closing without leave, the clock, the sweeps, and someone calling with the wrong secret. A test checks the orders someone wrote down. This checks all of them, within the bounds below.
+Four layers. Each catches something the others miss, so run the ones the change touches, then all of them before a pull request.
 
-## When to use it
+| Layer             | Command                            | Catches                                                                     | Time       |
+| ----------------- | ---------------------------------- | --------------------------------------------------------------------------- | ---------- |
+| Static            | `bun run lint`                     | type errors in `src/`, `test/` and `tests/`, Biome lint and format          | ~5 s       |
+| Unit and property | `bun test`                         | wrong behaviour of the real code on fixed and generated inputs              | ~5 s       |
+| Model             | `tla/check.sh`                     | a bad order of steps between clients, server and clock, within small bounds | ~80 s      |
+| End to end        | `TIME_LIMIT=30s bombadil/check.sh` | the real terminal UI breaking a room rule on screen                         | 30 s–2 min |
 
-- A change touches any file or function in the coverage record below. Rerun the check, then compare the change with the model step it maps to.
-- The TLA+ workflow failed on a pull request.
-- You are changing a room rule on purpose. Update the model first, then the code.
+Run them from the repo root after `bun install --frozen-lockfile`. CI runs all four on every pull request (`.github/workflows/ci.yml`, `tla.yml`, `bombadil.yml`).
 
-## The one command
+`tla/check.sh` needs Java 11+; the `formal-verify-room` skill covers it, including a user-local JRE. Bombadil needs OpenCode 2.5.1 on `PATH` and `(cd bombadil && bun install --frozen-lockfile)` once; `bombadil/README.md` covers reading its failures.
 
-```sh
-tla/check.sh
+## What passing looks like
+
+- `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
+- `bun test`: `0 fail`. The only skips are the known bugs listed below. A new skip is a new bug: list it there.
+- `tla/check.sh`: four `Model checking completed. No error has been found.`, four `OK: TLC caught the mutant`, exit 0.
+- `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
+
+## Which checks a change needs
+
+| You changed                                           | Run at least                                                                                                                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/tui/address.ts`, `src/tui/invite.ts`             | `bun test test/address.test.ts test/tui-invite.test.ts tests/property/invite.test.ts tests/property/address-forms.test.ts tests/property/invite-choice.test.ts`                       |
+| `src/presence.ts`, `src/palette.ts`                   | `bun test test/presence.test.ts tests/property/presence.test.ts tests/property/names.test.ts tests/property/palette.test.ts tests/property/room-traffic.test.ts`, then `tla/check.sh` |
+| `src/chat.ts`, `src/server.ts`, `src/rpc.ts`          | `bun test test/server.test.ts test/chat.test.ts tests/property`, then `tla/check.sh`                                                                                                  |
+| `src/tui/seat.ts`, `src/tui/view.ts`, `src/client.ts` | `bun test test/tui-seat.test.ts test/tui-view.test.ts test/client.test.ts tests/property/seat-races.test.ts`, then `tla/check.sh` and Bombadil                                        |
+| `src/desktop.cjs`                                     | `bun test test/desktop.test.ts test/desktop-chat-order.test.ts`, then `tla/check.sh`                                                                                                  |
+| `src/tui/plugin.tsx`                                  | `bun test test/tui-*.test.ts`, then Bombadil                                                                                                                                          |
+| `tla/`                                                | `tla/check.sh`                                                                                                                                                                        |
+
+## What the property tests prove
+
+Hegel draws inputs (100 cases per property by default), runs the real code, and shrinks any failure to a small example.
+
+| File (`tests/property/`)           | Promise                                                                                                                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `presence.test.ts`                 | silent 15 s → off the roster, beat within 15 s → on it, leave is at once; a secret works only in its own room                                                                                     |
+| `room.test.ts`                     | the same through the real server: snapshots and presence events never show a silent member or mix rooms                                                                                           |
+| `room-traffic.test.ts`             | same-name joiners keep separate seats; a secret leaves the server only in its own join reply; an accepted say is announced once in its room and kept in send order, a refused say changes nothing |
+| `seat-races.test.ts`               | however renames, resyncs, expiry and stop overlap, a settled seat holds exactly one place under its latest name, none once stopped                                                                |
+| `chat.test.ts`                     | retention keeps the newest 500 under 7 days in send order; chat never touches the session; long text refused                                                                                      |
+| `names.test.ts`, `palette.test.ts` | names are clean, short and never empty; joiners get free icons and colours; the palette is readable                                                                                               |
+| `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
+| `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
+| `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
+
+## Known bugs (skipped tests)
+
+- `test/desktop-chat-order.test.ts`: Desktop shows two messages from one millisecond in arrival order, not send order, when their chat events arrive reversed. The terminal UI is right.
+
+## Read a property failure
+
+Hegel prints the smallest failing input as JavaScript, then the notes the test made, then the assertion:
+
+```text
+const labels_1 = ["a"];
+const form_1 = "trailing dot";
+To reproduce this failure, replay it with the Hegel builder:
+    .reproduceFailure("AXicY2dgYGAEAgYuRgYQEwghTCZGBgACgQAn")
+error: expect(received).toBe(expected)
+Expected: "unknown"
+Received: "private"
 ```
 
-It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/`, checks its SHA-256, then runs:
+Turn it into a sentence in the code's words ("`classify('http://a.ts.net.:4096')` says private") and check it against the requirement, not against the code. To replay exactly, swap `hegel.test((tc) => …)` for `new hegel.Hegel((tc) => …).reproduceFailure("<blob>").runSync()` (`.run()` for async) in a scratch copy of the test, and delete the copy afterwards.
 
-| Run                                 | What it checks                                                                                                           | Size                         | Time on a laptop |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | ---------------- |
-| `Room.tla` + `Room.cfg`             | every rule, sized for presence and secrets: 2 clients plus the wrong-secret actor, 2 rooms, 2 joins each, 1 message said | 222,847 states               | ~10 s            |
-| `Room.tla` + `RoomChat.cfg`         | every rule, sized for chat: 1 room, 4 messages said against a cap of 3, two says racing their trims                      | 641,639 states               | ~25 s            |
-| `Room.tla` + `RoomLiveness.cfg`     | a member who stops beating is eventually removed (no symmetry, no chat)                                                  | 52,481 states                | ~30 s            |
-| `RoomMutant.tla` + `RoomMutant.cfg` | a broken roster that keeps expired members; passes only if TLC reports `NoExpiredMemberShown` violated                   | stops at the first violation | ~1 s             |
+## Common failures
 
-`tla/check.sh spec` runs the first three and `tla/check.sh mutant` runs the last. CI runs both as separate steps in `.github/workflows/tla.yml`.
+- **A server property fails only when run with others**: live presence is shared through `globalThis`. Use `freshRoom()` from `tests/property/support/room.ts` for every room.
+- **A test times out at 5 s**: a seat or server was left running, or a `setInterval` was started without a stop. Stop seats and servers in `finally`.
+- **`error TS…` in `tests/`**: `bun run lint` type-checks tests too; `bun test` alone does not.
+- **TLC fails or slows down**: see the `formal-verify-room` skill.
 
-Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks, the same ratio as `BEAT_MS` and `EXPIRY_MS`. The chat cap (500) and age limit (7 days) are scaled down to 3 messages and 2 ticks. The model keeps ages capped at the limit they are compared with, not timestamps, so the clock is finite without cutting off any behaviour.
+## Add a property
 
-## The rules
+1. Put it in a new or existing file under `tests/property/`. Drive the code through its public interface: `startRoom(now)` for the real server on a fake host, `openSeat` with an RPC that calls it (see `seat-races.test.ts`), or the pure functions.
+2. Write the expected value from the requirement. Write limits out (`15_000`, `500`), do not import them, so the test fails if someone changes the code. Use only documentation addresses (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `example.com`, `example.ts.net`) for public hosts, and private ranges only where classification needs them.
+3. Prove it can fail: break the code it guards with one small edit, run it, and keep the counterexample for the pull request. Then:
 
-| Rule                             | In plain words                                                                         | Harm if broken                                                              |
-| -------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `NoExpiredMemberShown`           | Nobody silent for 15 s or more is in a roster, presence event or snapshot.             | People see someone who has left.                                            |
-| `BeatingMemberStays`             | A connected client that beats on time stays in the roster.                             | People drop off while still there.                                          |
-| `ChatNeverReachesSession`        | Chat never enters the session's message list.                                          | Chat reaches the model and the shared transcript.                           |
-| `ChatWithinCap`                  | A snapshot's history has at most the cap and nothing past the age limit.               | Unbounded history; old chat shown.                                          |
-| `ChatOldestDroppedFirst`         | That history is exactly the newest messages slice 1 promises, oldest first.            | New messages lost instead of old ones.                                      |
-| `StoredChatWithinCap`            | Storage holds at most the cap per room, plus one per say still trimming.               | Storage grows without bound.                                                |
-| `MemberInOneRoom`                | A member id belongs to one room.                                                       | One seat shows in two sessions.                                             |
-| `OnlySecretHolderActs`           | Beat, say and leave work only with the member's own secret.                            | Anyone who reads the roster can talk as, keep alive or remove someone else. |
-| `SilentMemberRemoved` (liveness) | A member whose client stops beating is eventually removed, unless it reconnects first. | Ghosts stay in the roster forever.                                          |
+   ```sh
+   git checkout -- src
+   git diff --stat -- src   # must print nothing
+   ```
 
-## Reading a result
+   A property no small break can make fail is not worth keeping. Sharpen it or drop it.
+4. Run `bun run lint` and `bun test`, and add a row to the table above.
 
-- **Pass**: each run ends with `Model checking completed. No error has been found.` and `tla/check.sh` exits 0.
-- **Fail**: TLC prints `Invariant <Rule> is violated` or `Temporal properties were violated`, then the steps that lead there. Read the result with the `/statechart` skill: it shows a violation as its shortest path in plain words, and when the check passes it draws how the system moves between states.
+## Keeping this skill true
 
-Tell the counterexample as short steps in the code's words, for example: "c1 joins r1; the connection drops; 15 s pass with no beat; r1's roster still shows c1".
-
-## Real bug or modelling error
-
-Before you call it a bug, replay the path against the real code one step at a time: a `bun test` case with an injected `now` (see `test/presence.test.ts` and `test/server.test.ts`) reproduces most paths.
-
-- **Real bug**: the replay shows the same broken outcome. Report it with the path in the code's words. Do not weaken the rule or the model to make it pass. Fix the code only when asked.
-- **Modelling error**: the replay does not reproduce it. Common causes:
-  - a step that is one atomic step in the model but has an `await` in the middle in the code, or the other way round;
-  - a step the model allows that no caller makes, or a missing guard the code has;
-  - fairness that lets the model stop time (the clock waits for due beats, so `Tick` and `Beat` need strong fairness);
-  - a fairness condition on an action that is not in `Next`, which makes a liveness property pass for no reason.
-    Fix the model, rerun, and say in the pull request what was wrong.
-- **TLC crashes** with an evaluation error (exit 75 or more): the model compares values of different shapes, or reads a field that does not exist. That is a modelling error.
-- **A run takes much longer** after a change: the state space grew. Shrink the constants in the `.cfg` before raising any time limit; each run should stay under 2 minutes.
-
-## Changing the model on purpose
-
-1. Change `tla/Room.tla` to match the new behaviour. Keep step names, and note the code function each step follows in the coverage record below.
-2. Run `tla/check.sh`.
-3. Break the new behaviour on purpose in a scratch copy (drop a guard, reorder a step) and confirm TLC reports the rule. A rule you have never seen fail proves nothing.
-4. Update the coverage record and move the sync commit forward only after you confirm the model describes the code at the new commit.
-
-## Coverage record
-
-Synced with `src/` at commit `345fffd` (`main`). The server files `src/presence.ts`, `src/chat.ts`, `src/server.ts` and `src/rpc.ts` are unchanged there from `c992594`, the room server; `src/desktop.cjs` is the Desktop client added in `345fffd`.
-
-| TLA+                            | Code                                                                                                                                                                                                   |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Gone`, `Roster`, `Prune`       | `src/presence.ts` `gone`, `roster`, `prune`                                                                                                                                                            |
-| `Authenticate`, `LeaveAccepted` | `src/presence.ts` `authenticate` (with `sameSecret`), the check at the top of `leave`                                                                                                                  |
-| `Join(c, r)`                    | `src/server.ts` `join` handler: `presence.ts` `join` (prune, then seat a fresh member id and secret), `announce`, `snapshot` (which runs `history`); client side `src/desktop.cjs` `createRoom` `join` |
-| `Leave(c)`                      | `src/server.ts` `leave` handler, `presence.ts` `leave`; client side `createRoom` `stop`                                                                                                                |
-| `Beat(c)`                       | `src/server.ts` `beat` handler, `presence.ts` `beat`; client side `createRoom` `tick` (on `not_member`, join again)                                                                                    |
-| `Say(c)`, `DoSay`               | `src/server.ts` `say` handler up to `ctx.storage.set`: `authenticate`, then store the message                                                                                                          |
-| `SayTrim(a)`                    | `src/server.ts` `say` handler after `storage.set`: `history` (`chat.ts` `retain`, remove what it drops), then the `chat` event                                                                         |
-| `Retain`, `TooOld`, `History`   | `src/chat.ts` `retain`, `tooOld`; `src/server.ts` `history`                                                                                                                                            |
-| `Snapshot(c)`                   | reconnect: `createRoom` `tick` beats while offline, then `refresh` calls the `snapshot` handler; on `not_member` the client joins again                                                                |
-| `Disconnect(c)`                 | the client's calls stop reaching the host (`createRoom` sets status `offline`)                                                                                                                         |
-| `Crash(c)`                      | the client process ends without `stop`, so no `leave`                                                                                                                                                  |
-| `Prompt(c)`                     | a person prompting the model in the session; the only step that writes `session`                                                                                                                       |
-| `Intrude`                       | any caller of `beat`, `say` or `leave` with a member id read from a roster and a wrong secret                                                                                                          |
-| `Expire`                        | `src/server.ts` sweep interval calling `presence.ts` `expire`, then `announce` per changed room                                                                                                        |
-| `ChatSweep`                     | `src/server.ts` chat sweep interval removing `tooOld` messages in every room                                                                                                                           |
-| `Tick`                          | time passing; `BEAT_MS` and `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES` and `MAX_AGE_MS` in `src/chat.ts`                                                                                         |
-
-## What the model leaves out
-
-- It checks the model, not the TypeScript. A code change that the model does not mirror is not checked until someone updates the model, which is why the coverage record exists.
-- `history` scans, retains and removes across several `await`s; the model makes each `history` call one step. `join` and `snapshot` also run as one step each.
-- Member ids and secrets are fresh values, not random strings. Guessing a secret is out of scope.
-- Names, palette slots, text parsing, storage paging, the `globalThis` presence shared between plugin copies, and the invite flow are not modelled.
-- Bounds: 2 clients, 2 rooms, 2 joins per client, 1 message said with presence at full size, 4 messages in 1 room for chat. Bugs that need more than that are not covered.
-- A connected client always beats before the next tick. A client that beats late but within 15 s is not modelled.
+When a check, file or command above changes, change this skill in the same pull request. The TLA+ coverage record and state counts live in `formal-verify-room`.
