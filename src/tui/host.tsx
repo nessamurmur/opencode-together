@@ -65,9 +65,10 @@ export function registerHost(ctx: Plugin.Context) {
         }
         return
       }
+      const refuse = () => toast.show({ message: "Open a local session to host a room.", variant: "error" })
+      if (process.argv.some((arg) => arg === "--server" || arg.startsWith("--server="))) return refuse()
       const { urls } = await ctx.client.server.info()
-      if (urls.length && !urls.some((url) => classify(url) === "loopback"))
-        return toast.show({ message: "Open a local session to host a room.", variant: "error" })
+      if (urls.length && !urls.some((url) => classify(url) === "loopback")) return refuse()
       const network = await dialog.select({
         title: "Host a room",
         options: hostChoices().map((value) => ({

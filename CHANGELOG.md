@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- When you connect with `--server`, `/host` now asks you to open a local session before you can share a directory.
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
