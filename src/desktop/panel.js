@@ -1,3 +1,4 @@
+import { invite, LAN_WARNING } from "../tui/invite.ts"
 import { el } from "./dom.js"
 import { draftText, problemText, submitDraft } from "./draft.js"
 import { tabStrip } from "./tabs.js"
@@ -24,6 +25,16 @@ function statusText(state) {
   return state.unavailable ? waiting.unavailable : waiting[state.status]
 }
 
+export async function desktopInvite(session, confirm) {
+  const { client, url } = session.server
+  const [{ urls }, { code, expires_in }] = await Promise.all([client.server.info(), client.server.pair()])
+  const publicUrl = /^https:\/\//i.test(url) ? url : undefined
+  const input = { urls, publicUrl, code, expiresInSeconds: expires_in, sessionID: session.id }
+  const made = invite(input)
+  if (made.kind !== "lan") return made
+  return (await confirm()) ? invite({ ...input, insecure: true }) : undefined
+}
+
 function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
   const { room, drafts, key } = seat
   const mobile = panel.placement() === "mobile"
@@ -32,8 +43,36 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     "div",
     "empty",
     icon("speech-bubble"),
-    el("p", "", "Only you are here.", el("br"), "To bring someone in, run ", el("code", "", "/invite"), "."),
+    el("p", "", "Only you are here. Select Invite to share this room."),
   )
+  const share = el("button", "more", "Invite")
+  share.onclick = async () => {
+    const session = ctx.sessions.current()
+    if (session?.key !== key) return
+    share.disabled = true
+    try {
+      const made = await desktopInvite(session, () =>
+        ctx.dialogs.confirm({ title: "Do you trust this network?", description: LAN_WARNING, confirm: "Copy link" }),
+      )
+      if (!made || ctx.sessions.current()?.key !== key) return
+      if (made.kind !== "line") return ctx.toast.show({ title: made.message, variant: "error" })
+      await ctx.system.copy(made.line)
+      const terminal = await ctx.dialogs.confirm({
+        title: "Invite link copied",
+        description: made.summary,
+        cancel: "Done",
+        confirm: "Copy terminal command",
+      })
+      if (terminal) {
+        await ctx.system.copy(made.terminal)
+        ctx.toast.show({ title: "Terminal command copied", variant: "success" })
+      }
+    } catch {
+      ctx.toast.show({ title: "Could not copy an invite. Check the server and clipboard access.", variant: "error" })
+    } finally {
+      share.disabled = false
+    }
+  }
   const exit = el("button", "back", icon("arrow-left"), "Back to session")
   exit.ariaLabel = "Back to session"
   const close = el("button", "close", icon("chevron-right"))
@@ -73,7 +112,8 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     }
   }
   const { tabs, select } = tabStrip(pages, show)
-  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), tabs, ...Object.values(pages))
+  const header = el("header", "", el("b", "", "Room"), count, share, close)
+  root.replaceChildren(exit, note, header, tabs, ...Object.values(pages))
   const shortcut = (event) => {
     if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
       return
