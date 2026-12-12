@@ -8,6 +8,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
 
+- Set `OPENCODE_TOGETHER_BOT_HOST` on the server to save bot names and jobs on an SSH host with a pinned host key.
+
 - In `/bots`, press Enter to open a bot's page with Chat, Routines, Computer and Reports tabs. They show empty states for now.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.

@@ -86,10 +86,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ])
       }
 
+      const remote = process.env.OPENCODE_TOGETHER_BOT_HOST
+      const store =
+        remote === undefined ? undefined : (await import("./bots/ssh-store.ts")).sshBotStore(JSON.parse(remote))
+
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
-        ...(await import("./bots/server.ts")).botHandlers(),
+        ...(await import("./bots/server.ts")).botHandlers(store),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
