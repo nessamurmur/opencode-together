@@ -39,10 +39,12 @@ test("the terminal command redeems the Desktop code once and opens the same room
     },
   })
   const origin = server.url.origin
-  const { line, message } = made({ urls: [origin] })
+  const { line, message, terminal } = made({ urls: [origin] })
   expect(parseInvite(line)).toEqual({ origin, code: input.code, sessionID: input.sessionID })
   const command = message.split("\n").find((line) => line.startsWith("("))
   if (!command) throw new Error("No terminal command in the invite dialog")
+  expect(command).toBe(terminal)
+  expect(command).toContain(line)
 
   const dir = mkdtempSync(join(tmpdir(), "invite-"))
   try {

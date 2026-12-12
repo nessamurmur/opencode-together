@@ -15,6 +15,7 @@ test.each([
   const session = { id: "ses_room", server: { url, client: { server } } }
   const made = await desktopInvite(session, async () => false)
   expect(parseInvite(made.line)?.origin).toBe(origin)
+  expect(made.terminal).toContain(made.line)
 })
 
 test("a shared IPv4 range alone cannot prove a tailnet connection", async () => {
@@ -24,4 +25,5 @@ test("a shared IPv4 range alone cannot prove a tailnet connection", async () => 
   expect(await desktopInvite(session, async () => false)).toBeUndefined()
   const made = await desktopInvite(session, async () => true)
   expect(parseInvite(made.line)?.origin).toBe(url)
+  expect(made.terminal).toContain(made.line)
 })

@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. This replaces the shell command.
+- Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
 

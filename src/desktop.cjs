@@ -217,9 +217,20 @@ function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60));
   const scope = local ? " This link works only on this machine." : "";
   const summary = `Share privately. This link works once within ${minutes} minutes. The guest gets full server access, including files and commands.${scope}`;
-  return { kind: "line", line, summary, message: `${summary}
+  const terminal = [
+    `(link='${line}'; t=$(curl -qgfsS -H 'Accept: application/json' "\${link#*#}") &&`,
+    `t=$(printf '%s' "$t" | jq -er '.token | strings') && [ -n "$t" ] ||`,
+    `{ echo 'Pairing failed. Check curl and jq and ask for a new invite.' >&2; exit 1; };`,
+    `OPENCODE_PASSWORD="$t" opencode --server '${origin}' --session '${sessionID}')`
+  ].join(" ");
+  const message = `${summary}
 
-${line}` };
+Terminal (copy as one line)
+${terminal}
+
+Desktop link
+${line}`;
+  return { kind: "line", line, terminal, summary, message };
 }
 
 // src/desktop/tabs.js
@@ -317,7 +328,16 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
       if (made.kind !== "line")
         return ctx.toast.show({ title: made.message, variant: "error" });
       await ctx.system.copy(made.line);
-      ctx.toast.show({ title: "Invite link copied", description: made.summary, variant: "success" });
+      const terminal = await ctx.dialogs.confirm({
+        title: "Invite link copied",
+        description: made.summary,
+        cancel: "Done",
+        confirm: "Copy terminal command"
+      });
+      if (terminal) {
+        await ctx.system.copy(made.terminal);
+        ctx.toast.show({ title: "Terminal command copied", variant: "success" });
+      }
     } catch {
       ctx.toast.show({ title: "Could not copy an invite. Check the server and clipboard access.", variant: "error" });
     } finally {

@@ -15,7 +15,13 @@ export type InviteInput = {
 }
 
 export type Invite =
-  | { readonly kind: "line"; readonly line: string; readonly summary: string; readonly message: string }
+  | {
+      readonly kind: "line"
+      readonly line: string
+      readonly terminal: string
+      readonly summary: string
+      readonly message: string
+    }
   | { readonly kind: "refused" | "lan"; readonly message: string }
 
 export const LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN."
@@ -43,5 +49,13 @@ export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, ins
   const minutes = Math.max(1, Math.round(expiresInSeconds / 60))
   const scope = local ? " This link works only on this machine." : ""
   const summary = `Share privately. This link works once within ${minutes} minutes. The guest gets full server access, including files and commands.${scope}`
-  return { kind: "line", line, summary, message: `${summary}\n\n${line}` }
+  // The fragment is the pairing URL. Keep its reply in a subshell and check curl even when jq accepts empty input.
+  const terminal = [
+    `(link='${line}'; t=$(curl -qgfsS -H 'Accept: application/json' "\${link#*#}") &&`,
+    `t=$(printf '%s' "$t" | jq -er '.token | strings') && [ -n "$t" ] ||`,
+    `{ echo 'Pairing failed. Check curl and jq and ask for a new invite.' >&2; exit 1; };`,
+    `OPENCODE_PASSWORD="$t" opencode --server '${origin}' --session '${sessionID}')`,
+  ].join(" ")
+  const message = `${summary}\n\nTerminal (copy as one line)\n${terminal}\n\nDesktop link\n${line}`
+  return { kind: "line", line, terminal, summary, message }
 }

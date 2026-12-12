@@ -2,7 +2,7 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early.** A host can copy a room invite in the terminal or Desktop. A teammate can pair in Desktop. Both see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. The OpenCode Desktop app shows the roster and chat too. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
+**Status: early.** You can invite a teammate and join a room from the terminal or Desktop. You see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
 
 ## Install
 
@@ -34,7 +34,7 @@ You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the fold
 
 ### On a teammate's machine
 
-Install OpenCode Desktop and the same plugin in your own config.
+Install OpenCode CLI or Desktop and the same plugin in your own config. For the terminal, install `curl` and `jq` too.
 
 ```sh
 git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
@@ -46,16 +46,26 @@ Without it they can still connect, but they see no roster or chat.
 
 **Invite only someone you trust.** Guests get full server access. They can read and change files, run commands, and prompt the agent. The link works once within five minutes. Access continues after the link expires.
 
-1. Open the session you want to share. Run `/invite` in the terminal or select **Room** then **Invite** in Desktop.
-2. Send the copied link privately to one teammate. If your terminal blocks clipboard access, copy the link from the dialog.
-3. As the guest, copy everything after the first `#` in the link. The site does not open Desktop yet.
-4. In Desktop, open **Settings**, then **Server** or **Servers**. Choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session.
+Open the session you want to share. Run `/invite` in the terminal or select **Room** then **Invite** in Desktop. Send one invite privately.
 
-The part after `#` contains the server address and port, a one-time code, the session ID, and a checksum. OpenCode issues the guest credential when you pair. If the link expires or someone uses it first, ask for a new invite.
+- For a Desktop guest, send the copied link. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
+- For a terminal guest, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog. Send that command.
+
+The command contains the same link. Once a guest joins, neither works again. If the code expires or someone uses it first, ask for a new invite.
+
+### Join from the terminal
+
+Check that you trust the host and review the command. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
+
+### Join from Desktop
+
+Copy everything after the first `#` in the link. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session. The site does not open Desktop yet.
+
+### Choose a network
 
 Invites prefer Tailscale. To choose a specific network, bind the server to its address when you start it. A loopback link works only on the host machine.
 
-Plain HTTP exposes the pairing code to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
+Plain HTTP exposes the pairing code and guest credential to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
 
 ### Names, roster and chat
 

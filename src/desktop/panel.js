@@ -57,7 +57,16 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
       if (!made || ctx.sessions.current()?.key !== key) return
       if (made.kind !== "line") return ctx.toast.show({ title: made.message, variant: "error" })
       await ctx.system.copy(made.line)
-      ctx.toast.show({ title: "Invite link copied", description: made.summary, variant: "success" })
+      const terminal = await ctx.dialogs.confirm({
+        title: "Invite link copied",
+        description: made.summary,
+        cancel: "Done",
+        confirm: "Copy terminal command",
+      })
+      if (terminal) {
+        await ctx.system.copy(made.terminal)
+        ctx.toast.show({ title: "Terminal command copied", variant: "success" })
+      }
     } catch {
       ctx.toast.show({ title: "Could not copy an invite. Check the server and clipboard access.", variant: "error" })
     } finally {
