@@ -3,6 +3,19 @@ import { diff } from "../src/rpc.ts"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import { text, update, withDraft } from "./shared-text-fixture.ts"
 
+test("a delayed append stays after a teammate replaces the whole draft", async () => {
+  for (let i = 0; i < 32; i++) {
+    await withDraft(async (join) => {
+      const ada = await join()
+      const bo = await join()
+      await ada.edit("cat dog owl")
+      expect(await bo.edit("")).toBe("cat dog owl")
+      await ada.edit("fox dog bat")
+      expect(await bo.edit("cat dog owl!")).toBe("fox dog bat!")
+    })
+  }
+})
+
 test("the room returns a base64 Yjs update that recreates the text in a fresh document", () =>
   withDraft(async (join) => {
     const desktop = await join()

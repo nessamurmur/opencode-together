@@ -5,6 +5,26 @@ import { withDraft } from "../../test/shared-text-fixture.ts"
 
 const unicode = gs.oneOf(gs.text({ codec: "utf-8", maxSize: 40 }), gs.sampledFrom(["🦊", "🦁", "e\u0301", "日"]))
 
+test("a replacement and an append keep both edits in the same order on every delivery", () =>
+  hegel.testAsync(async (tc) => {
+    const base = `(${tc.draw(unicode, "base")})`
+    const replacement = `[${tc.draw(unicode, "replacement")}]`
+    const suffix = `!${tc.draw(unicode, "suffix")}`
+    for (const replaceFirst of [true, false]) {
+      await withDraft(async (join) => {
+        const ada = await join()
+        const bo = await join()
+        await ada.edit(base)
+        expect(await bo.edit("")).toBe(base)
+        const edits = [() => ada.edit(replacement), () => bo.edit(base + suffix)]
+        const [first, second] = replaceFirst ? edits : edits.reverse()
+        await first()
+        expect(await second()).toBe(replacement + suffix)
+        expect(await first()).toBe(replacement + suffix)
+      })
+    }
+  }))
+
 test("applying the diff from a to b to the server's Y.Text yields b", () =>
   hegel.testAsync(async (tc) => {
     const a = tc.draw(unicode, "a")
