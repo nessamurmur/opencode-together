@@ -86,7 +86,7 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
 
-In the terminal, select **Summary** and press Enter to ask the summary model for a draft. On Desktop, **Summary** points you to the terminal command. **Plan** and **Diff** do not show session data yet.
+Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** and **Diff** do not show session data yet.
 
 ### Send a chat summary to the agent
 
@@ -170,7 +170,7 @@ Each slice should be something two real people can use.
 ## Shipped beyond slice 1
 
 - **Docked room chat.** Chat beside the session on Desktop and in the terminal. On narrow screens, switch between chat and the session.
-- **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Not in the Desktop app yet.
+- **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Desktop shares the same draft.
 
 ## What it cannot do (today)
 
