@@ -30,7 +30,7 @@ for (const backend of [guest, localBackend()]) {
     const write = (path: string, content: string) => run({ name: "vm_write", path, content })
     const patch = (path: string, oldText: string, newText: string) => run({ name: "vm_patch", path, oldText, newText })
     try {
-      await mkdir(join(directory, "src"), { recursive: true })
+      await mkdir(join(directory, "src"), { recursive: true, mode: 0o700 })
       const source = join(directory, "src", "word")
       await writeFile(source, "before\n")
       await writeFile(
@@ -50,6 +50,7 @@ for (const backend of [guest, localBackend()]) {
       expect(before).toBe("before\n")
       expect(listing.trim().split("\n").sort()).toEqual(["src", "test.sh"])
       expect(await shell(`stat -c %a ${longName} && ./${longName}`)).toBe("Exit code 0\n710\ncopied\n")
+      expect(await shell("stat -c %a src src/word")).toBe("Exit code 0\n700\n600\n")
       await write("result", "after\n")
       expect(await shell("test ! -x src/word")).toBe("Exit code 0\n")
       expect(await shell("./test.sh")).toBe("Exit code 1\n")
@@ -63,6 +64,7 @@ for (const backend of [guest, localBackend()]) {
 
       const path = "new/a '$(echo bad)'"
       await write(path, "aaa\nsecond line")
+      expect(await shell("stat -c %a new result")).toBe("Exit code 0\n700\n600\n")
       await expect(patch(path, "aa", "x")).rejects.toThrow("exactly one")
       await expect(patch(path, "missing", "x")).rejects.toThrow("exactly one")
       await patch(path, "aaa\nsecond", "$&")
@@ -90,6 +92,25 @@ for (const backend of [guest, localBackend()]) {
     }
   }, 90000)
 }
+
+test("fake file tools reject a project root replaced with a symlink to a sibling", async () => {
+  const hands = botHands(guest)
+  const root = await mkdtemp(join(tmpdir(), "swap-"))
+  const run = (call: HandCall) => hands("swap", root, call)
+  try {
+    const command = "cd .. && mkdir sibling && echo original > sibling/word && mv project old && ln -s sibling project"
+    expect(await run({ name: "vm_bash", command })).toBe("Exit code 0\n")
+    const results = await Promise.allSettled([
+      run({ name: "vm_read", path: "word" }),
+      run({ name: "vm_write", path: "word", content: "changed" }),
+    ])
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"])
+    expect(await run({ name: "vm_bash", command: "cat ../sibling/word" })).toBe("Exit code 0\noriginal\n")
+  } finally {
+    await guest.destroy(await guest.create(botSpec("swap"), opts), opts)
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("each bot has its own checkout even when two chats open the same project", async () => {
   const hands = botHands(guest)
