@@ -55,7 +55,7 @@ If the host sent a shell command, review it first. Paste it into `bash` or `sh` 
 
 ### Join from Desktop
 
-On macOS, start OpenCode Desktop first. Open the invite link and choose **Copy and open Desktop**. Allow your browser to open OpenCode. Check the server address in Desktop before you select **Join room**. The shared session opens with the **Room** panel.
+Open the invite link and choose **Copy and open Desktop**, even if Desktop is closed. Allow your browser to open OpenCode. Check the server address in Desktop before you select **Join room**. The shared session opens with the **Room** panel.
 
 This connection lasts until you close the Desktop window. To reconnect after that, ask the host for a new invite.
 
