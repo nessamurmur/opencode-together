@@ -11,7 +11,7 @@ if (beats.map((row) => row[3].trim()).join(" ") !== script.split("## Narration (
   throw Error("Narration differs from the beats")
 }
 const fps = 30
-const duration = 66
+const duration = 74
 mkdirSync("out", { recursive: true })
 const browser = await chromium.launch({ channel: "chrome", args: ["--allow-file-access-from-files"] })
 try {

@@ -5,16 +5,16 @@ The threads follow the site's three person colours. The faces, large type and mo
 | Beat | Start   | Picture and transition                                                                                                                       |
 | ---- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1    | 00:00.0 | The fox asks the opening question. An underline sweeps under the last two words as the turtle arrives.                                       |
-| 2    | 00:04.8 | The pair glides together. The owl joins above the title. Hold the client names for the poster.                                               |
-| 3    | 00:12.0 | Desktop search appears beside the command name. Step through `pal5`, `pal6`, `pal7`, `pal9`, then `host`. Reveal the terminal command below. |
-| 4    | 00:18.0 | Enlarge the redacted confirmation in `hosted`. Slide it out and give the access warning the whole frame.                                     |
-| 5    | 00:25.8 | Type the command between the faces. The link placeholder arrives in mint. Hold on the reminder to check the address.                         |
-| 6    | 00:33.0 | Show the roster in `desktop`. Move the pair above the picture and zoom in on Sam's question.                                                 |
-| 7    | 00:39.6 | Cut to the terminal Chat tab in `reply`. The answer sits directly below Sam's question.                                                      |
-| 8    | 00:45.0 | Shrink the command to the left. Bring up `ask` beside it so viewers can read who sees the chat.                                              |
-| 9    | 00:53.4 | Centre the terminal editor. Step through `edit0` to `edit4` as the teammate adds the condition for clearing a draft.                         |
-| 10   | 00:57.6 | Cut to `sent`. Hold the actual message in the coding session.                                                                                |
-| 11   | 01:01.8 | Return to the three faces and title. Hold the invitation to install until 01:06.                                                             |
+| 2    | 00:04.6 | The pair glides together. The owl joins above the title. Take the poster at 7.4 seconds, before the client names appear.                     |
+| 3    | 00:12.6 | Desktop search appears beside the command name. Step through `pal5`, `pal6`, `pal7`, `pal9`, then `host`. Reveal the terminal command below. |
+| 4    | 00:18.2 | Enlarge the redacted confirmation in `hosted`. Slide it out and give the access warning the whole frame.                                     |
+| 5    | 00:28.3 | Type the command between the faces. The link placeholder arrives in mint. Hold on the reminder to check the address.                         |
+| 6    | 00:36.9 | Show the roster in `desktop`. Move the pair above the picture and zoom in on Sam's question.                                                 |
+| 7    | 00:43.6 | Cut to the terminal Chat tab in `reply`. The answer sits directly below Sam's question.                                                      |
+| 8    | 00:50.0 | Shrink the command to the left. Bring up `ask` beside it so viewers can read who sees the chat.                                              |
+| 9    | 00:58.4 | Centre the terminal editor. Step through `edit0` to `edit4` as the teammate adds the condition for clearing a draft.                         |
+| 10   | 01:03.7 | Cut to `sent`. Hold the actual message in the coding session.                                                                                |
+| 11   | 01:08.8 | Return to the three faces and title. Hold the invitation to install until 01:14.                                                             |
 
 ## Sources
 

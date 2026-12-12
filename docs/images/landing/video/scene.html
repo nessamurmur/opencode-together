@@ -178,16 +178,16 @@ const scenes = [
     face(1, 1390, 717, 198, 3.05)
   },
   () => {
-    const p = smooth((age - 3.4) / 0.62)
+    const p = smooth((age - 6.2) / 0.62)
     group(-100 * p, 0, 1, 1 - p, () => {
       line("One use.", 567, 353, 120)
       line("Five minutes.", 1240, 353, 120, mint, 0.58)
-      still("hosted", 960, 632, 1400 + 60 * smooth(age / 3.6), 0.1)
+      still("hosted", 960, 632, 1400 + 60 * smooth(age / 6.4), 0.1)
     })
     group(0, 0, 1, p, () => {
-      face(0, 960, 299, 215, 3.55)
-      line("Guests get", 960, 583, 137, ink, 3.7)
-      line("full server access.", 960, 746, 145, fox, 3.9)
+      face(0, 960, 299, 215, 6.35)
+      line("Guests get", 960, 583, 137, ink, 6.5)
+      line("full server access.", 960, 746, 145, fox, 6.7)
     })
   },
   () => {
@@ -199,7 +199,7 @@ const scenes = [
     line("<link>", 960, 575, 128, mint, 2.58, mono, "left")
     const p = smooth((age - 2.45) / 1.3)
     if (p > 0 && p < 1) dot(310 + 1300 * p, 515 + 145 * sin(PI * p), 14, fox)
-    line("Check the server address.", 960, 787, 76, mint, 3.85)
+    line("Check the server address.", 960, 787, 76, mint, 4.85)
   },
   () => {
     const p = smooth((age - 2) / 1.1)
@@ -233,7 +233,7 @@ const scenes = [
   },
   () => {
     line("Edit the summary.", 960, 243, 98, mint)
-    still(`edit${Math.floor(4 * clamp((age - 1.25) / 1.65))}`, 960, 597, 1320)
+    still(`edit${Math.floor(4 * clamp((age - 1.65) / 2.1))}`, 960, 597, 1320)
   },
   () => {
     line("What the agent gets", 960, 344, 115, mint)

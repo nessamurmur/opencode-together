@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Watch the 74-second video on the landing page to see how to host a room, invite a teammate, join, chat, and share an edited summary. It has narration, music, and captions.
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
 
 - In Desktop's **Side tabs** layout, you can create, view, and delete the same bots you see in `/bots`.
