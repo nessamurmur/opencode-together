@@ -7,7 +7,7 @@ const { prepareStackTrace, stackTraceLimit } = Error
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
-test("Chat shows the bot's saved conversation, streams text and sends only to that bot", async () => {
+test("Chat streams saved turns and refuses sends after deletion", async () => {
   let listen!: (event: unknown) => void
   const messages: unknown[] = [{ type: "user", id: "question", text: "Check this link" }]
   const synced: string[] = []
@@ -22,6 +22,7 @@ test("Chat shows the bot's saved conversation, streams text and sends only to th
       },
     },
     client: {
+      model: { default: async () => ({ data: { id: "train" } }) },
       message: {
         async list({ sessionID }: { sessionID: string }) {
           synced.push(sessionID)
@@ -42,11 +43,24 @@ test("Chat shows the bot's saved conversation, streams text and sends only to th
       },
     },
   } as unknown as Plugin.Context
+  let deleted = false
   const bot = { id: "one", name: "Scout", job: "Check links" }
-  await using screen = await testRender(() => BotView({ ctx, bot, openChat: async () => "shared", back() {} }), {
-    width: 64,
-    height: 16,
-  })
+  await using screen = await testRender(
+    () =>
+      BotView({
+        ctx,
+        bot,
+        openChat: async () => {
+          if (deleted) throw new Error("Bot deleted.")
+          return { id: "shared", location: { directory: "here" } }
+        },
+        back() {},
+      }),
+    {
+      width: 64,
+      height: 16,
+    },
+  )
   await screen.flush()
   expect(synced).toEqual(["shared"])
   expect(screen.captureCharFrame()).toContain("Check this link")
@@ -95,4 +109,11 @@ test("Chat shows the bot's saved conversation, streams text and sends only to th
   await screen.flush()
   expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?" }])
   expect(screen.captureCharFrame()).not.toContain("Any more?")
+  deleted = true
+  await screen.mockInput.typeText("Still there?")
+  screen.mockInput.pressEnter()
+  await screen.flush()
+  expect(prompts).toHaveLength(1)
+  expect(screen.captureCharFrame()).toContain("Bot deleted.")
+  expect(screen.captureCharFrame()).toContain("Still there?")
 })

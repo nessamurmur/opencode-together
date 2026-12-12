@@ -29,7 +29,7 @@ export function parseBot(text: string): Bot | undefined {
   if (validID(id) && validText(name) && validText(job)) return { id, name, job }
 }
 
-export const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
+const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
 
 export function localBotStore(dir = join(data, "opencode", "together", "bots")): BotStore {
   const ensureDir = () => mkdir(dir, { recursive: true, mode: 0o700 })

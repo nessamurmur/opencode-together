@@ -1,4 +1,4 @@
-import type { SessionMessageInfo } from "@opencode/client"
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
@@ -22,7 +22,7 @@ export function BotView({
 }: {
   ctx: Plugin.Context
   bot: Bot
-  openChat: () => Promise<string>
+  openChat: () => Promise<Pick<SessionInfo, "id" | "location" | "model">>
   back: () => void
 }) {
   const [tab, select] = createSignal(0)
@@ -49,7 +49,13 @@ export function BotView({
     }
   }
 
-  onMount(() => void openChat().then(setSessionID, (cause) => setError(rpcMessage(cause))))
+  onMount(async () => {
+    try {
+      setSessionID((await openChat()).id)
+    } catch (cause) {
+      setError(rpcMessage(cause))
+    }
+  })
   createEffect(
     on(sessionID, (watching) => {
       if (!watching) return
@@ -84,7 +90,10 @@ export function BotView({
     sending = true
     setError("")
     try {
-      await ctx.client.session.prompt({ sessionID: id, text: value.trim() })
+      const session = await openChat()
+      if (!session.model && !(await ctx.client.model.default({ location: session.location })).data)
+        throw new Error("Choose a model for this project before sending.")
+      await ctx.client.session.prompt({ sessionID: session.id, text: value.trim() })
       if (!field.isDestroyed && field.value === value) field.clear()
     } catch (cause) {
       setError(rpcMessage(cause))

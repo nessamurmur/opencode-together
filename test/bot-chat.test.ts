@@ -17,7 +17,7 @@ test("Chat refuses a saved session that grants a native tool", async () => {
 })
 
 if (Bun.which("opencode")) {
-  test("OpenCode sends no tools to the bot model and restores the chat after restart", async () => {
+  test("Bot chat uses a project-only provider without tools and survives a restart", async () => {
     await import("../scripts/bot-chat.ts")
   }, 30000)
 }

@@ -44,7 +44,7 @@ export function botChatServer(delay = 100) {
     models: { train: { name: "Train" } },
   }
   writeFileSync(
-    join(config, "opencode.json"),
+    join(project, "opencode.json"),
     JSON.stringify({ enabled_providers: ["timetable"], model: "timetable/train", provider: { timetable } }),
   )
   const password = crypto.randomUUID()
@@ -71,7 +71,14 @@ export function botChatServer(delay = 100) {
       try {
         for await (const line of child.stdout.pipeThrough(new TextDecoderStream())) {
           const baseUrl = line.match(/listening on (http:\/\/\S+)/)?.[1]
-          if (baseUrl) return { client: OpenCode.make({ baseUrl, headers }), baseUrl, env, project }
+          if (baseUrl)
+            return {
+              client: OpenCode.make({ baseUrl, headers }),
+              peer: OpenCode.make({ baseUrl, headers }),
+              baseUrl,
+              env,
+              project,
+            }
         }
         assert.fail("OpenCode did not start")
       } finally {
