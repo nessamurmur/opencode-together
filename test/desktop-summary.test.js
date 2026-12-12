@@ -237,13 +237,14 @@ test("a pending Desktop insertion stays beside unchanged words between two remot
   })
 })
 
-test("a pending Desktop insertion stays before it when send becomes part of resend", async () => {
+test.each([" Next", " "])("a pending Desktop insertion avoids resend while saving %j", async (first) => {
   await together(async ({ input, type, editor, rpc, ada }) => {
     editor.change("send it now.")
     await Bun.sleep(0)
     const update = rpc.update
     rpc.update = async (request) => {
       rpc.update = update
+      if (first === " ") type("send it now. Next")
       type("send all of it now. Next")
       const { draftID, version } = request
       const next = await update({
@@ -255,7 +256,7 @@ test("a pending Desktop insertion stays before it when send becomes part of rese
       await update({ ...ada, draftID, version: next.version, diff: { start: 0, remove: 5, insert: "review " } })
       return update(request)
     }
-    type("send it now. Next")
+    type("send it now." + first)
     await Bun.sleep(0)
     expect((await rpc.snapshot(ada)).summary.text).toBe("review all of it and resend later. Next")
     expect(input.value).toBe("review all of it and resend later. Next")
