@@ -1,11 +1,12 @@
 import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
-import type { BoxRenderable, InputRenderable } from "@opentui/core"
+import type { BoxRenderable, InputRenderable, TextareaRenderable } from "@opentui/core"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { invite } from "./invite.ts"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
+import { summarize } from "./summarize.ts"
 import { chatLayout, pickName, rosterOrder, type View } from "./view.ts"
 
 const PANEL = "together.chat"
@@ -128,6 +129,62 @@ export default Plugin.define({
       }
     }
 
+    const editSummary = (draft: string) =>
+      new Promise<string | undefined>((done) => {
+        let field: TextareaRenderable | undefined
+        let settled = false
+        const finish = (text: string | undefined) => {
+          if (settled) return
+          settled = true
+          done(text)
+        }
+        ctx.ui.dialog.show(
+          () => (
+            <SummaryEditor
+              ctx={ctx}
+              draft={draft}
+              field={(value) => (field = value)}
+              submit={() => {
+                finish(field?.plainText ?? "")
+                ctx.ui.dialog.clear()
+              }}
+            />
+          ),
+          () => finish(undefined),
+        )
+        ctx.ui.dialog.set({ size: "large" })
+      })
+
+    const sendSummary = async () => {
+      const current = view()
+      const route = ctx.ui.router.current()
+      if (current.status !== "joined" || route.type !== "session" || route.sessionID !== current.room)
+        return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
+      if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
+      try {
+        const where = await location(current.room)
+        if (!where) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
+        const picked = ctx.ui.model.current()
+        ctx.ui.toast.show({ message: "Writing a summary of the room chat…" })
+        const outcome = await summarize({
+          client: ctx.client,
+          sessionID: current.room,
+          location: where,
+          from: current.members.find((member) => member.memberID === current.me)?.name ?? name() ?? "someone",
+          lines: current.messages.map((message) => ({ name: message.from.name, text: message.text })),
+          option: ctx.options.summaryModel,
+          sessionModel:
+            ctx.data.session.get(current.room)?.model ??
+            (picked && { providerID: picked.providerID, id: picked.modelID }),
+          edit: editSummary,
+        })
+        if (outcome.kind === "failed")
+          ctx.ui.toast.show({ message: `Could not write a summary: ${outcome.reason}`, variant: "error" })
+      } catch (error) {
+        ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
+      }
+    }
+
     ctx.ui.slot({
       append: "app",
       render: () => {
@@ -187,6 +244,15 @@ export default Plugin.define({
               palette: true,
               slash: { name: "invite", arguments: true },
               run: (input) => void sendInvite(input?.trim() === "--insecure"),
+            },
+            {
+              id: "together.summary",
+              title: "Room summary",
+              description: "Edit a summary of the room chat, then send only that to the agent",
+              group: "Room",
+              palette: true,
+              slash: { name: "summary" },
+              run: () => void sendSummary(),
             },
           ],
         }))
@@ -347,6 +413,37 @@ function Chat(props: {
           }}
         />
       </Show>
+    </box>
+  )
+}
+
+function SummaryEditor(props: {
+  ctx: Plugin.Context
+  draft: string
+  field: (value: TextareaRenderable) => void
+  submit: () => void
+}) {
+  const theme = props.ctx.theme
+  return (
+    <box gap={1} paddingLeft={2} paddingRight={2} paddingBottom={1}>
+      <text fg={theme.text.base}>
+        <b>Room summary</b>
+      </text>
+      <text fg={theme.text.muted}>Only this text goes to the agent. Enter sends it, Esc sends nothing.</text>
+      <textarea
+        ref={(value: TextareaRenderable) => {
+          props.field(value)
+          setTimeout(() => value.focus(), 1)
+        }}
+        initialValue={props.draft}
+        height={12}
+        wrapMode="word"
+        keyBindings={[
+          { name: "return", action: "submit" },
+          { name: "return", shift: true, action: "newline" },
+        ]}
+        onSubmit={props.submit}
+      />
     </box>
   )
 }
