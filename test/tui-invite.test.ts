@@ -333,8 +333,16 @@ test.each([
 
 test("the bad public URL error names the setting and what it needs", () => {
   expect(BAD_PUBLIC_URL).toContain("OPENCODE_TOGETHER_PUBLIC_URL")
-  expect(BAD_PUBLIC_URL).toContain("http:// or https://")
+  expect(BAD_PUBLIC_URL).toContain("http or https scheme")
   expect(BAD_PUBLIC_URL).toContain("no user name, password, path, query or #fragment")
+  expect(BAD_PUBLIC_URL.split("\n")).toHaveLength(3)
+})
+
+test("the bad public URL error never echoes the value", () => {
+  const publicUrl = "https://user:hunter2@opencode.example.com/secret-path"
+  const result = viaProxy(publicUrl, false, ["https://pair.example.com"])
+  expect(result.message).not.toContain("hunter2")
+  expect(result.message).not.toContain("secret-path")
 })
 
 const SERVER_URLS = [
