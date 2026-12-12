@@ -1,6 +1,8 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { createInterface } from "node:readline"
-import { PassThrough, Readable } from "node:stream"
-import type { ExecResult, Vm, VmBackend, VmSpec, VmStatus } from "./index.ts"
+import type { PassThrough } from "node:stream"
+import { type VmBackend, vmBackend } from "./index.ts"
 
 type Host = {
   host: string
@@ -120,44 +122,39 @@ export function remoteCommand(workDir: string) {
   return `python3 -IBu -c ${quote(supervisor)} ${quote(workDir)}`
 }
 
-function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Host, spec?: VmSpec) {
-  const child = Bun.spawn(
-    [
-      "ssh",
-      "-F",
-      "none",
-      "-T",
-      "-oBatchMode=yes",
-      "-oIdentitiesOnly=yes",
-      "-oIdentityAgent=none",
-      "-oStrictHostKeyChecking=yes",
-      "-oGlobalKnownHostsFile=none",
-      `-oUserKnownHostsFile="${knownHostsPath}"`,
-      "-oUpdateHostKeys=no",
-      "-p",
-      String(port),
-      "-i",
-      keyPath,
-      "-l",
-      user,
-      "--",
-      host,
-      remoteCommand(workDir),
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-  )
-  const logs = new PassThrough({ objectMode: true })
-  const lines = createInterface({ input: Readable.from(child.stdout) })[Symbol.asyncIterator]()
-  const exited = child.exited
-  const diagnostics = (async () => {
-    let mismatch = false
-    for await (const line of createInterface({ input: Readable.from(child.stderr) })) {
-      if (line === "Bot guest booted") logs.write(line)
-      if (/host key verification failed|host identification has changed/i.test(line)) mismatch = true
-    }
-    return mismatch
-  })()
-  const result = exited.then(async (code) => {
+function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Host, logs?: PassThrough) {
+  const child = spawn("ssh", [
+    "-F",
+    "none",
+    "-T",
+    "-oBatchMode=yes",
+    "-oIdentitiesOnly=yes",
+    "-oIdentityAgent=none",
+    "-oStrictHostKeyChecking=yes",
+    "-oGlobalKnownHostsFile=none",
+    `-oUserKnownHostsFile="${knownHostsPath}"`,
+    "-oUpdateHostKeys=no",
+    "-p",
+    String(port),
+    "-i",
+    keyPath,
+    "-l",
+    user,
+    "--",
+    host,
+    remoteCommand(workDir),
+  ])
+  let mismatch = false
+  const diagnostics = createInterface({ input: child.stderr })
+  const drained = once(diagnostics, "close")
+  diagnostics.on("line", (line) => {
+    if (line === "Bot guest booted") logs?.write(line)
+    if (/host key verification failed|host identification has changed/i.test(line)) mismatch = true
+  })
+  child.stdin.on("error", () => child.kill("SIGKILL"))
+  const exited = once(child, "exit").catch(() => [-1])
+  const result = exited.then(async ([code]) => {
+    if (code === -1) return "SSH unavailable"
     if (code === 0) return ""
     if (code === 42) return "remote host has no KVM"
     if (code === 43) return "remote VM image unavailable"
@@ -165,151 +162,70 @@ function connect({ host, user, keyPath, knownHostsPath, port = 22, workDir }: Ho
     if (code === 45) return "Guest disconnected"
     if (code === 46) return "remote work directory not writable"
     if (code === 47) return "SSH connection lost"
-    if (code === 255) return (await diagnostics) ? "host key mismatch" : "remote host unreachable"
+    if (code === 255) {
+      await drained
+      return mismatch ? "host key mismatch" : "remote host unreachable"
+    }
     return "Remote VM failed"
   })
-  const heartbeat = spec ? setInterval(() => child.stdin.write("\0"), 5000) : undefined
-  exited.then(() => clearInterval(heartbeat))
-  let closing = false
-  function end() {
-    if (closing) return
-    closing = true
-    clearInterval(heartbeat)
-    child.stdin.end()
-    const timer = setTimeout(() => child.kill("SIGKILL"), 3000)
-    exited.then(() => clearTimeout(timer))
-  }
-
-  if (spec) child.stdin.write(`${JSON.stringify(spec)}\n`)
-  else child.stdin.end()
-  return {
-    logs,
-    exited,
-    result,
-    kill: () => child.kill("SIGKILL"),
-    end,
-    async next(cmd?: string[], stdin?: string) {
-      if (cmd) child.stdin.write(`${JSON.stringify({ cmd, stdin, lang: "C" })}\n`)
-      const line = await lines.next()
-      if (line.done) throw new Error((await result) || "Guest disconnected")
-      return line.value
-    },
-  }
+  return { child, result }
 }
-
-function check(ms: number) {
-  if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) throw new Error("Invalid timeout")
-}
-
-async function wait<T>(ms: number, task: Promise<T>, timeout: () => void): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error("VM timeout"))
-      timeout()
-    }, ms)
-  })
-  try {
-    return await Promise.race([task, deadline])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function reply(line: string): ExecResult {
-  if (line.length > 1048576) throw new Error("Invalid guest response")
-  const { code, stdout, stderr, error } = JSON.parse(line)
-  if (error === "output limit") throw new Error(error)
-  if (!Number.isInteger(code) || typeof stdout !== "string" || typeof stderr !== "string")
-    throw new Error("Invalid guest response")
-  if (Buffer.byteLength(stdout) > 65536 || Buffer.byteLength(stderr) > 65536) throw new Error("output limit")
-  return { code, stdout, stderr }
-}
-
-type Machine = { state: VmStatus; ssh: ReturnType<typeof connect> }
 
 export function sshBackend(host: Host): VmBackend {
   const options = { ...host }
   const { knownHostsPath } = options
   if (!knownHostsPath.startsWith("/") || /["\\%$\r\n]/.test(knownHostsPath)) throw new Error("Invalid SSH path")
-  const machines = new Map<string, Machine>()
 
-  async function stop({ id }: Vm, { timeoutMs }: { timeoutMs: number }) {
-    check(timeoutMs)
-    const vm = machines.get(id)
-    if (!vm) return
-    vm.state = "stopped"
-    vm.ssh.end()
-    await wait(timeoutMs, vm.ssh.exited, vm.ssh.kill)
-  }
-
-  return {
-    kind: "ssh",
-    async probe({ timeoutMs }) {
-      check(timeoutMs)
-      const ssh = connect(options)
-      const reason = await wait(timeoutMs, ssh.result, ssh.kill)
-      return reason ? { ok: false, reason } : { ok: true }
-    },
-    async create(spec, { timeoutMs }) {
-      check(timeoutMs)
+  const backend = vmBackend(
+    "ssh",
+    async () => ({ ok: true }),
+    async (spec, logs, signal) => {
       if (spec.network !== "off" || spec.env.LANG !== "C") throw new Error("Unsupported guest policy")
-      const ssh = connect(options, spec)
-      if ((await wait(timeoutMs, ssh.next(), ssh.kill)) !== "ready") {
-        ssh.kill()
-        throw new Error("Invalid guest response")
+      const { child, result } = connect(options, logs)
+      const { stdout: input, stdin: output } = child
+      const kill = () => child.kill("SIGKILL")
+      signal.addEventListener("abort", kill, { once: true })
+      output.write(`${JSON.stringify(spec)}\n`)
+      const heartbeat = setInterval(() => output.write("\0"), 5000)
+      result.then(() => clearInterval(heartbeat))
+      async function close() {
+        clearInterval(heartbeat)
+        output.end()
+        const timer = setTimeout(kill, 3000)
+        try {
+          if (!(await result)) logs.write("Guest stopped cleanly")
+        } finally {
+          clearTimeout(timer)
+        }
       }
-      const id = crypto.randomUUID()
-      const vm: Machine = { state: "ready", ssh }
-      machines.set(id, vm)
-      ssh.logs.write("Guest agent ready")
-      ssh.result.then((reason) => {
-        if (vm.state === "ready") vm.state = { failed: reason || "Guest disconnected" }
-        if (!reason) ssh.logs.write("Guest stopped cleanly")
-        ssh.logs.end()
-      })
-      return { id }
+
+      let ready = ""
+      for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+        ready += chunk.toString()
+        if (ready === "ready\n") return { input, output, close }
+        if (!"ready\n".startsWith(ready)) {
+          kill()
+          throw new Error("Invalid guest response")
+        }
+      }
+      throw new Error((await result) || "Guest disconnected")
     },
-    async status({ id }, { timeoutMs }) {
-      check(timeoutMs)
-      return machines.get(id)?.state ?? "stopped"
-    },
-    async *logs({ id }, { timeoutMs }) {
-      check(timeoutMs)
-      const logs = machines.get(id)?.ssh.logs
-      if (!logs) throw new Error("VM unavailable")
-      const timer = setTimeout(() => logs.destroy(new Error("VM timeout")), timeoutMs)
+  )
+  return {
+    ...backend,
+    async probe({ timeoutMs }) {
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)
+        throw new Error("Invalid timeout")
+      const { child, result } = connect(options)
+      child.stdin.end()
+      const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs)
       try {
-        yield* logs
+        const reason = await result
+        if (child.killed) throw new Error("VM timeout")
+        return reason ? { ok: false, reason } : { ok: true }
       } finally {
         clearTimeout(timer)
       }
-    },
-    async exec({ id }, cmd, { timeoutMs, stdin = "" }) {
-      check(timeoutMs)
-      const vm = machines.get(id)
-      if (vm?.state !== "ready") throw new Error("VM unavailable")
-      if (!cmd.length) throw new Error("Invalid command")
-      vm.state = "running"
-      vm.ssh.logs.write("Running command")
-      try {
-        const result = reply(await wait(timeoutMs, vm.ssh.next(cmd, stdin), vm.ssh.end))
-        if (vm.state !== "running") throw new Error("VM stopped")
-        vm.ssh.logs.write(`Guest exit code ${result.code}`)
-        vm.state = "ready"
-        return result
-      } catch (error) {
-        if (vm.state === "running") {
-          vm.state = { failed: error instanceof Error ? error.message : "Guest failed" }
-          vm.ssh.end()
-        }
-        throw error
-      }
-    },
-    stop,
-    async destroy(vm, opts) {
-      await stop(vm, opts)
-      machines.delete(vm.id)
     },
   }
 }

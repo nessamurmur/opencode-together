@@ -1,15 +1,15 @@
 import { afterAll, expect, test } from "bun:test"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { networkInterfaces, tmpdir, userInfo } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { botSpec } from "../src/vm/index.ts"
 import { remoteCommand, sshBackend } from "../src/vm/ssh.ts"
-import { contract } from "./vm/contract.ts"
+import { collect, contract } from "./vm/contract.ts"
 
 const real = process.env.REQUIRE_SSH_KVM === "1"
 const host = Object.values(networkInterfaces())
@@ -68,11 +68,15 @@ os.execl("/bin/sh", "sh", "-c", command)
 `,
   )
   config.push(`ForceCommand python3 ${dir}/host.py`)
+  for (const source of ["scripts/guest/archive.go", "scripts/guest/agent.go", "test/vm/guest.go"]) {
+    await copyFile(source, join(dir, basename(source)))
+  }
+  execFileSync("go", ["build", "-o", "guest", "guest.go", "archive.go", "agent.go"], { cwd: dir })
   const fake = join(workDir, "firecracker")
   await writeFile(
     fake,
     `#!/usr/bin/env python3
-import json, os, socket, sys, time
+import json, os, socket, sys
 with open(sys.argv[sys.argv.index("--config-file") + 1]) as f:
     config = json.load(f)
 for key in ["kernel_image_path", "initrd_path"]:
@@ -80,20 +84,9 @@ for key in ["kernel_image_path", "initrd_path"]:
 with socket.socket(socket.AF_UNIX) as sock:
     sock.connect(config["vsock"]["uds_path"] + "_52")
     print("Bot guest booted", flush=True)
-    for line in sock.makefile():
-        request = json.loads(line)
-        cmd = request["cmd"]
-        output = ""
-        if cmd[0] == "sleep":
-            time.sleep(float(cmd[1]))
-        elif cmd[0] == "cat":
-            output = request["stdin"]
-        elif cmd[0] == "echo":
-            output = " ".join(cmd[1:]) + "\\n"
-        else:
-            assert cmd == ["false"]
-        result = dict(code=int(cmd == ["false"]), stdout=output, stderr="")
-        sock.sendall((json.dumps(result) + "\\n").encode())
+    os.dup2(sock.fileno(), 0)
+    os.dup2(sock.fileno(), 1)
+    os.execv(${JSON.stringify(join(dir, "guest"))}, sys.argv)
 `,
   )
   await chmod(fake, 0o700)
@@ -109,7 +102,8 @@ const [message] = await once(server.stderr, "data")
 if (!message.toString().includes("Server listening")) throw new Error(message.toString())
 server.stderr.resume()
 
-await contract(backend, true)
+// The contract chooses the guest shell and kernel checks by kind.
+await contract(real ? { ...backend, kind: "firecracker" } : backend, true)
 
 test("SSH refuses changed and unknown host keys before running a command", async () => {
   const wrong = join(dir, "wrong")
@@ -177,7 +171,9 @@ test("the remote host reaps a silent session while an idle SSH VM stays usable",
     silent.stdin.write(`${JSON.stringify(botSpec())}\n`)
     const [ready] = await Promise.race([once(silent.stdout, "data"), exited])
     expect(ready.toString().trim()).toBe("ready")
-    silent.stdin.write(`${JSON.stringify({ cmd: ["sleep", "60"] })}\n`)
+    const cmd = ["sleep", "60"]
+    if (!real && Bun.which("setpriv")) cmd.unshift("setpriv", "--pdeathsig", "KILL")
+    silent.stdin.write(`${JSON.stringify({ cmd })}\n`)
     const work = (await readdir(workDir)).find((name) => !before.includes(name))
     if (!work) throw new Error("Missing VM directory")
     const started = firecrackerPids().filter((pid) => !running.includes(pid))
@@ -187,7 +183,7 @@ test("the remote host reaps a silent session while an idle SSH VM stays usable",
     expect((await exited)[0]).toBe(47)
     expect(() => process.kill(pid, 0)).toThrow()
     expect((await readdir(workDir)).sort()).toEqual(before.sort())
-    expect((await backend.exec(idle, ["cat"], { ...opts, stdin: "still here" })).stdout).toBe("still here")
+    expect((await collect(backend.exec(idle, ["cat"], { ...opts, stdin: "still here" }))).stdout).toBe("still here")
   } finally {
     silent.kill()
     await backend.destroy(idle, opts)
@@ -223,15 +219,11 @@ test("SSH passes arguments literally and removes the VM directory after stop", a
   const vm = await backend.create(botSpec(), { timeoutMs: 30000 })
   const trace = Array.fromAsync(backend.logs(vm, opts))
   try {
-    if (real) {
-      expect((await backend.exec(vm, ["uname", "-r"], opts)).stdout.trim()).toMatch(/^6\.1\.188[\w.+-]*$/)
-      expect((await backend.exec(vm, ["env"], opts)).stdout.trim()).toBe("LANG=C")
-    }
     await hegel.testAsync(async (tc) => {
       const args = tc.draw(gs.arrays(gs.text({ codec: "utf-8", maxSize: 32 }), { maxSize: 5 }), "args")
       const values = ["' $(false); echo injected", ...args.map((arg) => arg.replaceAll("\0", ""))]
-      const result = await backend.exec(vm, ["echo", ...values], opts)
-      expect(result.stdout).toBe(`${values.join(" ")}\n`)
+      const result = await collect(backend.exec(vm, ["echo", ...values], opts))
+      expect(result).toEqual({ stdout: `${values.join(" ")}\n`, stderr: "", code: 0 })
     })
   } finally {
     await backend.destroy(vm, opts)
