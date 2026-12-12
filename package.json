@@ -20,7 +20,6 @@
     "@opentui/core": "0.9.13",
     "@opentui/solid": "0.9.13",
     "@types/bun": "1.4.4",
-    "fast-check": "4.11.0",
     "solid-js": "1.9.17",
     "typescript": "7.0.2"
   }
