@@ -41,6 +41,6 @@ export function parseModel(value: unknown): ModelRef | undefined {
 export function pickModel(option: unknown, small: ModelRef | undefined, session: ModelRef | undefined) {
   if (option === undefined) return small ?? session
   const model = parseModel(option)
-  if (!model) throw new Error('summaryModel should look like "provider/model"')
+  if (!model) throw new Error("Set summaryModel as provider/model, for example ollama/llama3.2.")
   return model
 }

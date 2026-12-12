@@ -58,7 +58,7 @@ async function write({ client, location, lines, option, sessionModel }: SummaryO
   const model = pickModel(option, await smallModel(client, location), sessionModel)
   const scratch = await client.session.create({
     location: { directory: location.directory },
-    title: "Room summary",
+    title: "Room summary (temporary)",
     permissions: [{ action: "*", resource: "*", effect: "deny" }],
     ...(model ? { model } : {}),
   })
@@ -67,12 +67,16 @@ async function write({ client, location, lines, option, sessionModel }: SummaryO
     await client.experimental.session.wait({ sessionID: scratch.id })
     const { data } = await client.message.list({ sessionID: scratch.id, type: "assistant", order: "desc", limit: 1 })
     const reply = data[0]
-    if (reply?.type !== "assistant") throw new Error("The model wrote no summary")
+    if (reply?.type !== "assistant")
+      throw new Error("The model sent back no summary. Try again, or set a different summaryModel.")
     const text = reply.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("")
       .trim()
-    if (!text) throw new Error(reply.error?.message ?? "The model wrote no summary")
+    if (!text)
+      throw new Error(
+        reply.error?.message ?? "The model sent back an empty summary. Try again, or set a different summaryModel.",
+      )
     return text
   } finally {
     await client.session.remove({ sessionID: scratch.id }).catch(() => undefined)
