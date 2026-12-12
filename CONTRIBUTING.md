@@ -17,3 +17,13 @@ A pull request is ready when all of these are true:
 ## Keep it public
 
 Everything in this repo is public. Do not commit secrets, local paths, hostnames, email addresses or links to private trackers or chats.
+
+## Test the micro-VM
+
+From the repo root, run `bun install --frozen-lockfile`.
+For a real guest, use x86-64 Linux with read and write access to `/dev/kvm`, Python 3 and Go 1.24 or newer.
+Run `python3 scripts/vm-image.py` to verify the pinned Firecracker, Linux and BusyBox downloads with SHA-256 and build the image.
+Use only trusted guest code. Firecracker runs without a jailer.
+
+Run `bun test test/vm.test.ts tests/property/vm.test.ts`.
+A `no KVM` skip means the device is missing or inaccessible. The fake backend still runs. CI requires a real boot.
