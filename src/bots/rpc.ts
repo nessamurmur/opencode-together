@@ -1,3 +1,9 @@
+import type { SessionCreateInput } from "@opencode/client"
+import type { Bot } from "./store.ts"
+
+export type BotListRequest = { chatFor?: string }
+export type BotList = { bots: Bot[]; chat?: SessionCreateInput }
+
 const object = { type: "object" } as const
 const text = { type: "string", minLength: 1 } as const
 
