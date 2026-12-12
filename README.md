@@ -75,9 +75,15 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 
 Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
+### Switch room tabs
+
+In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
+
+In the terminal, select **Summary** and press Enter to ask the summary model for a draft. On Desktop, **Summary** points you to the terminal command. **Plan** and **Diff** do not show session data yet.
+
 ### Send a chat summary to the agent
 
-In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in a box where you can change anything. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc, or an empty box, sends nothing.
+In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in the **Summary** tab. Edit it there. Shift+Enter starts a new line. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc cancels the draft. An empty draft sends nothing.
 
 The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
 

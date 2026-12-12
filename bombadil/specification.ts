@@ -30,6 +30,8 @@ type Screen = {
   dialog: boolean
   /** The chat panel is open. */
   chatOpen: boolean
+  tab: string | null
+  inChat: boolean
   errorToast: boolean
   crash: string | null
   /** What the action that led to this screen typed. */
@@ -41,6 +43,7 @@ type Screen = {
 // What the prompt will show once the terminal UI has caught up with every key typed so far. The screen trails the
 // keys by an action or two, so the next command waits until it shows this. Updated once per screen, in order.
 let expected = ""
+let pendingTab: string | undefined
 const afterKeys = (prompt: string, keys: string) =>
   keys === ENTER ? "" : keys.startsWith(CLEAR) ? keys.slice(CLEAR.length) : keys === ESCAPE ? prompt : prompt + keys
 
@@ -68,7 +71,11 @@ const screen = extract((state): Screen => {
   const cursor = state.cursor.position.row
   const action = state.lastAction
   const typed = action && "TypeText" in action ? action.TypeText : null
-  if (typed !== null) expected = afterKeys(expected, typed)
+  const tab = side.match(/\[(Chat|Summary|Plan|Diff)\]/)?.[1] ?? null
+  if (typed?.startsWith(ESCAPE) && typed.length === 2)
+    pendingTab = ["Chat", "Summary", "Plan", "Diff"][Number(typed[1]) - 1]
+  else if (typed !== null) expected = afterKeys(expected, typed)
+  if (tab === pendingTab || !side.includes("Room · ")) pendingTab = undefined
   const input = bottom >= 0 && inPrompt(cursor) ? text(rows[cursor], 3, width).trim() : ""
   return {
     prompt,
@@ -83,13 +90,15 @@ const screen = extract((state): Screen => {
     ready: prompt.includes("No provider selected"),
     dialog,
     chatOpen: side.includes("Room · "),
+    inChat: width > 0 && state.cursor.position.column >= width,
+    tab,
     errorToast: hasErrorToast(state),
     crash:
       all.find(
         (line, row) => !inPrompt(row) && /\b(TypeError|ReferenceError|Uncaught|Unhandled|fatal)\b/i.test(line),
       ) ?? null,
     typed,
-    settled: input === expected.trim(),
+    settled: !pendingTab && input === expected.trim(),
   }
 })
 
@@ -108,8 +117,9 @@ function readRoom(rows: string[][], from: number): string[] | null {
       const panel = heading.startsWith("Room · ")
       if (row[column - 1] !== " " || (!panel && heading !== "Room")) continue
       const lines: string[] = []
-      for (const below of rows.slice(index + (panel ? 2 : 1))) {
+      for (const below of rows.slice(index + 1)) {
         const line = segment(below, column)
+        if (panel && !lines.length && (!line || line.startsWith("─") || line.trimStart().startsWith("[Chat]"))) continue
         if (!line || line.startsWith("─")) break
         lines.push(line)
       }
@@ -138,18 +148,35 @@ const meInRoom = () => screen.current.room?.includes(ME) ?? false
 const typedChat = () => CHAT.exec(screen.current.input)?.[1] ?? null
 const pressedEnter = () => screen.current.typed === ENTER
 
+const otherTab = () => screen.current.tab !== null && screen.current.tab !== "Chat"
+
+export const tabsInOrder = always(
+  () =>
+    !screen.current.chatOpen ||
+    screen.current.dialog ||
+    (screen.current.tab !== null && /Chat\]? +\[?Summary\]? +\[?Plan\]? +\[?Diff/.test(screen.current.side)),
+)
+export const selectedTabShowsItsContent = always(() => {
+  const { tab, side, dialog } = screen.current
+  if (dialog || !otherTab()) return true
+  return (
+    side.includes(tab === "Summary" ? "Summarize chat" : tab === "Plan" ? "No plan to show" : "No changes to show") &&
+    !side.includes("Message the room")
+  )
+})
+
 // Properties
 
 /** Whenever the room has joined, the local person is in its roster with their initial, name and "(you)". */
 export const localPersonAlwaysInRoster = always(() => {
   const room = screen.current.room
-  return room === null || room[0] === CONNECTING || room.includes(ME)
+  return otherTab() || room === null || room[0] === CONNECTING || room.includes(ME)
 })
 
 /** While the room loads it says it is connecting; after that it lists people. It never shows an error instead. */
 export const roomShowsConnectingOrPeople = always(() => {
   const room = screen.current.room
-  return room === null || (room.length > 0 && (room[0] === CONNECTING || isMember(room[0])))
+  return otherTab() || room === null || (room.length > 0 && (room[0] === CONNECTING || isMember(room[0])))
 })
 
 /** Once OpenCode is ready, the room is in the sidebar or the chat panel unless a dialog covers it. */
@@ -181,7 +208,7 @@ export const sentChatShowsInChatPanel = always(() => {
  */
 export const openChatPanelKeepsMeAndInputOnScreen = always(() => {
   const { chatOpen, dialog, room, side } = screen.current
-  if (!chatOpen || dialog || room?.[0] === CONNECTING) return true
+  if (!chatOpen || otherTab() || dialog || room?.[0] === CONNECTING) return true
   return (room?.includes(ME) ?? false) && side.includes("Message the room")
 })
 
@@ -214,10 +241,14 @@ export const noErrorOrCrashScreen = always(() => !screen.current.errorToast && s
 // Actions. Each command is typed in one action and sent with Enter in a later one, once the screen shows it:
 // the terminal UI can take Enter before keys typed just ahead of it. Until the screen catches up, Bombadil waits.
 
-const typing = () => screen.current.ready && screen.current.settled && !screen.current.dialog
+const typing = () =>
+  !otherTab() && !screen.current.inChat && screen.current.ready && screen.current.settled && !screen.current.dialog
 const type = (pattern: string) => actions(() => [{ TypeText: { Regexp: pattern } }])
 
 export const explore = weighted([
+  [2, type(`${ESCAPE}[234]`).when(() => typing() && !expected && screen.current.tab === "Chat" && meInRoom())],
+  [8, type(`${ESCAPE}1`).when(() => otherTab() && !pendingTab)],
+  [4, type(ESCAPE).when(() => screen.current.tab === "Chat" && screen.current.inChat)],
   [4, type(`${CLEAR}/chat bmb[a-z0-9]{6}`).when(() => typing() && screen.current.chatOpen && meInRoom())],
   [2, type(`${CLEAR}/chat `).when(typing)],
   [1, type(`${CLEAR}/room `).when(typing)],

@@ -20,6 +20,7 @@ function openChat(draft = { text: "" }, send = async () => true) {
   let failOnce = false
   const errors: string[] = []
   const [width, drag] = createSignal(67)
+  const [tab, select] = createSignal<"Chat" | "Summary" | "Plan" | "Diff">("Chat")
   const [fullscreen, takeover] = createSignal(false)
   const [members, setMembers] = createSignal([me, ...peers])
   const messages = [me, ...peers].map((from, i) => ({ from, at: i, id: String(i), text: "Hello" }))
@@ -29,7 +30,11 @@ function openChat(draft = { text: "" }, send = async () => true) {
       renderer,
       themeMode: "dark",
       theme: {
-        text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
+        text: {
+          base: "#ffffff",
+          muted: "#aaaaaa",
+          action: { primary: { base: "#ffffff" } },
+        },
         background: { base: "#000000", raised: { high: "#333333" } },
         border: { base: "#444444" },
       },
@@ -58,6 +63,10 @@ function openChat(draft = { text: "" }, send = async () => true) {
     panel.add(
       Chat({
         ctx,
+        tab,
+        select,
+        writing: false,
+        summarize() {},
         sessionID,
         view: () => ({
           status: "joined",
@@ -84,6 +93,7 @@ function openChat(draft = { text: "" }, send = async () => true) {
   }
   return {
     render,
+    select,
     drag,
     fullscreen,
     errors,
@@ -222,4 +232,23 @@ test("a send that finishes after another edit keeps the newer draft", async () =
   await using reopened = await testRender(chat.render, dimensions)
   await reopened.flush()
   expect(reopened.captureCharFrame()).toContain("> ab")
+})
+
+test("changing tabs keeps a chat draft out of the summary and visible on return", async () => {
+  const chat = openChat({ text: "Keep this in chat" })
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(/\[Chat\] +Summary +Plan +Diff/)
+  for (const name of ["Plan", "Diff", "Summary"] as const) {
+    chat.select(name)
+    await screen.flush()
+    const frame = screen.captureCharFrame()
+    expect(frame).toContain(`[${name}]`)
+    expect(frame).not.toContain("Keep this in chat")
+    expect(frame).not.toContain("Hello")
+  }
+  expect(screen.captureCharFrame()).toContain("Summarize chat")
+  chat.select("Chat")
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("> Keep this in chat")
 })

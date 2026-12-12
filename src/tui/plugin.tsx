@@ -10,6 +10,10 @@ import { openSeat, rpcMessage, type Seat } from "./seat.ts"
 import { summarize } from "./summarize.ts"
 import { chatLayout, pickName, roster, rosterOrder, senderLabels, terminalLayout, unread, type View } from "./view.ts"
 
+const selected = { dark: "#79c0ff", light: "#0550ae" }
+const tabs = ["Chat", "Summary", "Plan", "Diff"] as const
+type RoomTab = (typeof tabs)[number]
+type Draft = { text: string; finish: (value?: string) => void }
 const PANEL = "together.chat"
 const CONNECTING = "Connecting to the room…"
 const NO_ROOM = "Open a session to join its room."
@@ -19,6 +23,9 @@ export default Plugin.define({
   setup(ctx) {
     const rpc = ctx.client.rpc(Together)
     const [view, setView] = createSignal<View>({ status: "idle" })
+    const [tab, select] = createSignal<RoomTab>("Chat")
+    const [draft, setDraft] = createSignal<Draft>()
+    const [writing, setWriting] = createSignal(false)
     const [count, setCount] = createSignal(0)
     const [first, setFirst] = createSignal<string>()
     let log: ScrollBoxRenderable | undefined
@@ -40,6 +47,8 @@ export default Plugin.define({
     const follow = async (id: RoomKey | undefined) => {
       if (id === room) return
       room = id
+      draft()?.finish()
+      select("Chat")
       setCount(0)
       setFirst(undefined)
       const previous = seat
@@ -59,7 +68,7 @@ export default Plugin.define({
         const seen = new Set(last.messages.map((m) => m.id))
         for (const m of next.messages) {
           if (seen.has(m.id)) continue
-          const n = unread(count(), m.from.memberID === next.me, !!log && atBottom(log))
+          const n = unread(count(), m.from.memberID === next.me, tab() === "Chat" && !!log && atBottom(log))
           if (n && !count()) setFirst(m.id)
           setCount(n)
         }
@@ -96,6 +105,7 @@ export default Plugin.define({
 
     const openChat = (compose = false) => {
       if (!compose && ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
+      select("Chat")
       if (!ctx.ui.panel.open(PANEL)) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
       // The host focuses its pane on mount. Restore the prompt unless the caller asked to type here.
       setTimeout(() => (compose ? field?.focus() : ctx.keymap.dispatch("pane.focus.left")))
@@ -142,30 +152,15 @@ export default Plugin.define({
       }
     }
 
-    const editSummary = (draft: string) =>
+    const editSummary = (text: string) =>
       new Promise<string | undefined>((done) => {
-        let field: TextareaRenderable | undefined
-        let settled = false
-        const finish = (text: string | undefined) => {
-          if (settled) return
-          settled = true
-          done(text)
-        }
-        ctx.ui.dialog.show(
-          () => (
-            <SummaryEditor
-              ctx={ctx}
-              draft={draft}
-              field={(value) => (field = value)}
-              submit={() => {
-                finish(field?.plainText ?? "")
-                ctx.ui.dialog.clear()
-              }}
-            />
-          ),
-          () => finish(undefined),
-        )
-        ctx.ui.dialog.set({ size: "large" })
+        setDraft({
+          text,
+          finish(value) {
+            setDraft(undefined)
+            done(value)
+          },
+        })
       })
 
     const sendSummary = async () => {
@@ -173,12 +168,17 @@ export default Plugin.define({
       const route = ctx.ui.router.current()
       if (current.status !== "joined" || route.type !== "session" || route.sessionID !== current.room)
         return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
+      select("Summary")
+      if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
+      setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
+      if (draft() || writing()) return
       if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
       try {
+        setWriting(true)
+        const owner = seat
         const where = await location(current.room)
         if (!where) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
         const picked = ctx.ui.model.current()
-        ctx.ui.toast.show({ message: "Writing a summary of the room chat…" })
         const outcome = await summarize({
           client: ctx.client,
           sessionID: current.room,
@@ -189,7 +189,7 @@ export default Plugin.define({
           sessionModel:
             ctx.data.session.get(current.room)?.model ??
             (picked && { providerID: picked.providerID, id: picked.modelID }),
-          edit: editSummary,
+          edit: (text) => (owner === seat ? editSummary(text) : Promise.resolve(undefined)),
         })
         if (outcome.kind === "failed")
           ctx.ui.toast.show({
@@ -198,6 +198,8 @@ export default Plugin.define({
           })
       } catch (error) {
         ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
+      } finally {
+        setWriting(false)
       }
     }
 
@@ -230,6 +232,16 @@ export default Plugin.define({
             void seat?.resync()
           }),
         )
+        ctx.keymap.layer(() => ({
+          enabled: ctx.ui.panel.current()?.name === PANEL,
+          commands: tabs.map((name, i) => ({
+            bind: `alt+${i + 1}`,
+            run: () => {
+              select(name)
+              ctx.keymap.dispatch("pane.focus.right")
+            },
+          })),
+        }))
         ctx.keymap.layer(() => ({
           mode: "global",
           commands: [
@@ -300,7 +312,14 @@ export default Plugin.define({
         }
         return (
           <Show when={status()}>
-            <text fg={accent(ctx)} ref={press(() => (log ? log.scrollTo(Infinity) : openChat()))}>
+            <text
+              fg={accent(ctx)}
+              ref={press(() => {
+                select("Chat")
+                if (log) log.scrollTo(Infinity)
+                else openChat()
+              })}
+            >
               <b>{status()}</b>
             </text>
           </Show>
@@ -314,6 +333,14 @@ export default Plugin.define({
         <Show when={input.name === PANEL}>
           <Chat
             ctx={ctx}
+            tab={tab}
+            select={(name) => {
+              select(name)
+              input.focus()
+            }}
+            draft={draft()}
+            writing={writing()}
+            summarize={sendSummary}
             view={view}
             sessionID={input.sessionID}
             fullscreen={input.presentation === "fullscreen"}
@@ -335,6 +362,7 @@ export default Plugin.define({
     })
 
     return async () => {
+      draft()?.finish()
       const last = seat
       seat = undefined
       room = undefined
@@ -397,6 +425,11 @@ const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.heig
 const drafts = new Map<string, string>()
 
 export function Chat(props: {
+  tab: Accessor<RoomTab>
+  select: (tab: RoomTab) => void
+  draft?: Draft
+  writing: boolean
+  summarize: () => void
   ctx: Plugin.Context
   view: Accessor<View>
   sessionID: string
@@ -410,7 +443,7 @@ export function Chat(props: {
   mount: (log?: ScrollBoxRenderable, field?: TextareaRenderable) => void
   send: (text: string) => Promise<boolean>
 }) {
-  const { ctx, sessionID } = props
+  const { ctx, sessionID, tab } = props
   const theme = ctx.theme
   const muted = () => (plain || ctx.themeMode === "light" ? theme.text.base : theme.text.muted)
   const tint = () => (plain ? theme.background.base : theme.background.raised.high)
@@ -437,7 +470,7 @@ export function Chat(props: {
   const rule = () => <text fg={plain ? theme.text.base : theme.border.base}>{"─".padEnd(props.width - 2, "─")}</text>
   let field: TextareaRenderable
   let log: ScrollBoxRenderable
-  const read = () => atBottom(log) && props.read()
+  const read = () => tab() === "Chat" && atBottom(log) && props.read()
   // Disk writes can finish out of order when a whole line arrives in one keystroke burst.
   let saved = Promise.resolve()
   const persist = (text: string, previous?: string) => {
@@ -484,32 +517,38 @@ export function Chat(props: {
     }
   })
   createEffect(() => {
-    if (props.focused) queueMicrotask(() => !field.isDestroyed && props.focused && field.focus())
+    if (tab() !== "Chat") return field.blur()
+    if (props.focused) queueMicrotask(() => !field.isDestroyed && props.focused && tab() === "Chat" && field.focus())
   })
+  createEffect(
+    on(
+      tab,
+      (name) => {
+        if (name === "Chat") log.afterLayout(read)
+      },
+      { defer: true },
+    ),
+  )
   ctx.keymap.layer(() => ({
     enabled: props.focused,
     commands: [
-      { bind: "escape", run: () => (props.fullscreen ? props.close() : ctx.keymap.dispatch("pane.focus.left")) },
-      { bind: "pageup", run: () => log.scrollBy(-1, "viewport") },
-      { bind: "pagedown", run: () => log.scrollBy(1, "viewport") },
+      {
+        bind: "escape",
+        run: () => {
+          if (tab() === "Summary") props.draft?.finish()
+          if (props.fullscreen) props.close()
+          else ctx.keymap.dispatch("pane.focus.left")
+        },
+      },
+      { bind: "pageup", enabled: tab() === "Chat", run: () => log.scrollBy(-1, "viewport") },
+      { bind: "pagedown", enabled: tab() === "Chat", run: () => log.scrollBy(1, "viewport") },
+      { bind: "return", enabled: tab() === "Summary" && !props.draft, run: props.summarize },
     ],
   }))
   onCleanup(() => props.mount())
 
-  return (
-    <box flexGrow={1} minHeight={0} paddingX={1} backgroundColor={plain ? theme.background.base : undefined}>
-      <box flexDirection="row">
-        <text flexGrow={1} fg={accent(ctx)}>
-          <b>Room · {total() === 1 ? "Just you" : `${total()} in the room`}</b>
-        </text>
-        <Show when={props.fullscreen}>
-          <text fg={accent(ctx)} ref={press(props.close)} content="[Back to session]" />
-        </Show>
-      </box>
-      {rule()}
-      <Show when={props.fullscreen && rows() >= 18}>
-        <text fg={muted()} marginBottom={1} content="The window is narrow, so chat opens on its own screen." />
-      </Show>
+  const conversation = (
+    <box visible={tab() === "Chat"} flexGrow={1} minHeight={0}>
       <scrollbox height={rosterRows()} flexShrink={0} scrollbarOptions={{ visible: false }}>
         <For each={members().people}>
           {(member) => (
@@ -624,35 +663,116 @@ export function Chat(props: {
       </Show>
     </box>
   )
+  return (
+    <box flexGrow={1} minHeight={0} paddingX={1} backgroundColor={plain ? theme.background.base : undefined}>
+      <box flexDirection="row">
+        <text flexGrow={1} fg={accent(ctx)}>
+          <b>Room · {total() === 1 ? "Just you" : `${total()} in the room`}</b>
+        </text>
+        <Show when={props.fullscreen}>
+          <text fg={accent(ctx)} ref={press(props.close)} content="[Back to session]" />
+        </Show>
+      </box>
+      <box
+        flexDirection="row"
+        gap={props.width >= 40 ? 2 : 1}
+        flexShrink={0}
+        marginTop={rows() >= 22 ? 1 : 0}
+        flexWrap="wrap"
+      >
+        <For each={tabs}>
+          {(name) => (
+            <text
+              fg={tab() === name && !plain ? selected[ctx.themeMode] : theme.text.base}
+              ref={press(() => props.select(name))}
+              wrapMode="none"
+            >
+              {tab() === name ? <b>[{name}]</b> : props.width >= 33 ? ` ${name} ` : name}
+            </text>
+          )}
+        </For>
+        <Show when={props.width >= 52}>
+          <text flexGrow={1} />
+          <text fg={muted()} content="Alt+1–4" />
+        </Show>
+      </box>
+      <Show when={props.fullscreen && rows() >= 18}>
+        <text fg={muted()} marginBottom={1} content="The window is narrow, so Room opens on its own screen." />
+      </Show>
+      <Show when={rows() >= 16}>{rule()}</Show>
+      {conversation}
+      <Show when={tab() !== "Chat"}>
+        <Show
+          when={tab() === "Summary"}
+          fallback={
+            <box paddingY={1}>
+              <text fg={theme.text.base}>
+                <b>{tab() === "Plan" ? "No plan to show" : "No changes to show"}</b>
+              </text>
+              <text fg={muted()}>
+                {tab() === "Plan"
+                  ? "Session tasks aren't available here yet."
+                  : "Session changes aren't available here yet."}
+              </text>
+            </box>
+          }
+        >
+          <Show
+            when={props.draft}
+            keyed
+            fallback={
+              <box paddingY={1} gap={1}>
+                <text fg={theme.text.base}>
+                  Review the decisions and next step before sending anything to the agent.
+                </text>
+                <text fg={muted()}>A separate model reads the room chat to write a draft.</text>
+                <text fg={accent(ctx)} ref={press(props.summarize)}>
+                  <b>{props.writing ? "Writing a summary…" : "[Summarize chat · Enter]"}</b>
+                </text>
+              </box>
+            }
+          >
+            {(draft: Draft) => <SummaryEditor ctx={ctx} draft={draft} focused={props.focused} />}
+          </Show>
+        </Show>
+      </Show>
+    </box>
+  )
 }
 
-function SummaryEditor(props: {
-  ctx: Plugin.Context
-  draft: string
-  field: (value: TextareaRenderable) => void
-  submit: () => void
-}) {
-  const theme = props.ctx.theme
+function SummaryEditor(props: { ctx: Plugin.Context; draft: Draft; focused: boolean }) {
+  const { ctx, draft } = props
+  let editor: TextareaRenderable
+  createEffect(() => {
+    if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
+  })
   return (
-    <box gap={1} paddingLeft={2} paddingRight={2} paddingBottom={1}>
-      <text fg={theme.text.base}>
-        <b>Room summary</b>
+    <box gap={1} paddingY={1} flexGrow={1} minHeight={0}>
+      <text fg={ctx.theme.text.base}>
+        <b>Review your draft</b> · Only this text goes to the agent.
       </text>
-      <text fg={theme.text.muted}>Only this text goes to the agent. Enter sends it, Esc sends nothing.</text>
       <textarea
         ref={(value: TextareaRenderable) => {
-          props.field(value)
-          setTimeout(() => value.focus(), 1)
+          editor = value
         }}
-        initialValue={props.draft}
-        height={12}
+        backgroundColor={ctx.theme.background.raised.high}
+        focusedBackgroundColor={ctx.theme.background.raised.high}
+        initialValue={draft.text}
+        onContentChange={() => {
+          draft.text = editor.plainText
+        }}
+        textColor={ctx.theme.text.base}
+        focusedTextColor={ctx.theme.text.base}
+        flexGrow={1}
+        minHeight={1}
         wrapMode="word"
         keyBindings={[
           { name: "return", action: "submit" },
           { name: "return", shift: true, action: "newline" },
         ]}
-        onSubmit={props.submit}
+        onSubmit={() => draft.finish(editor.plainText)}
       />
+      <text fg={accent(ctx)}>Enter sends · Shift+Enter new line · Esc cancels</text>
     </box>
   )
 }

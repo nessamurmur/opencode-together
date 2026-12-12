@@ -361,7 +361,7 @@ exports.default = {
           const restore = prompt?.focused()
           ctx.layout.open(key, current())
           requestAnimationFrame(() => {
-            if (id === "message") active()?.view?.input.focus()
+            if (id === "message") active()?.view?.compose()
             else if (restore) prompt.focus()
           })
         },
@@ -401,6 +401,13 @@ const css = `
  & .note{background:var(--tint);padding:8px 16px;font-size:12px}
  &:not(.single) :is(.back,.note),&.single .close{display:none}
  & header{padding:12px 16px 8px}
+ & .views{display:flex;flex:none;gap:4px;border-bottom:var(--line);padding:0 12px}
+ & .views button{flex:1;padding:6px 4px 8px;border-radius:4px 4px 0 0;border-bottom:2px solid transparent}
+ & .views [aria-selected=true]{color:var(--accent);border-color:currentColor;font-weight:600}
+ & .page:not([hidden]){display:flex;flex:1;min-height:0;flex-direction:column}
+ & .page[hidden]{display:none}
+ & .page ul{padding-top:12px}
+ & .page .notice{padding:20px 16px;display:grid;gap:6px}
  & .close{width:24px;margin-left:auto;font-size:18px}
  & ul{padding:0 16px 12px;overflow:auto;max-height:min(216px,32%);border-bottom:var(--line)}
  & li{padding:2px 0}
@@ -434,6 +441,51 @@ function el(tag, cls = "", ...children) {
   return node
 }
 
+function tabStrip(pages, onSelect) {
+  const tabs = el("div", "views")
+  tabs.role = "tablist"
+  tabs.ariaLabel = "Room views"
+  const buttons = Object.keys(pages).map((name, index) => {
+    const button = el("button", "", name)
+    button.role = "tab"
+    button.title = `${name} · Alt+${index + 1}`
+    button.setAttribute("aria-keyshortcuts", `Alt+${index + 1}`)
+    button.id = `view-${crypto.randomUUID()}`
+    const page = pages[name]
+    page.role = "tabpanel"
+    page.id = `${button.id}-page`
+    page.tabIndex = 0
+    button.setAttribute("aria-controls", page.id)
+    page.setAttribute("aria-labelledby", button.id)
+    button.onclick = () => select(index)
+    button.onkeydown = (event) => {
+      const last = buttons.length - 1
+      const next = {
+        ArrowLeft: index ? index - 1 : last,
+        ArrowRight: index === last ? 0 : index + 1,
+        Home: 0,
+        End: last,
+      }[event.key]
+      if (next === undefined) return
+      event.preventDefault()
+      event.stopPropagation()
+      select(next)
+    }
+    tabs.append(button)
+    return button
+  })
+  function select(index, focus = true) {
+    buttons.forEach((button, i) => {
+      button.ariaSelected = String(i === index)
+      button.tabIndex = i === index ? 0 : -1
+      Object.values(pages)[i].hidden = i !== index
+    })
+    if (focus) buttons[index].focus()
+    onSelect(index)
+  }
+  return { tabs, select }
+}
+
 function createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup }) {
   const { room, drafts, key } = seat
   const mobile = panel.placement() === "mobile"
@@ -449,7 +501,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   const close = el("button", "close", icon("chevron-right"))
   close.title = close.ariaLabel = "Collapse room chat"
   close.onclick = exit.onclick = back
-  const note = el("p", "note", "The window is narrow, so chat opens on its own screen.")
+  const note = el("p", "note", "The window is narrow, so Room opens on its own screen.")
   const count = el("small")
   const list = el("ul")
   list.ariaLabel = "People in the room"
@@ -466,10 +518,35 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
   const help = el("p", "", "Only people in this room see this. The agent doesn't.")
   input.ariaDescribedByElements = [hint, help]
   const footer = el("footer", "", error, el("div", "field", input, send), hint, help)
-  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), list, log, footer)
-
+  const chat = el("div", "page", list, log, footer)
+  const notice = (title, body) => el("div", "page", el("div", "notice", el("b", "", title), el("p", "", body)))
+  const pages = {
+    Chat: chat,
+    Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
+    Plan: notice("No plan to show", "Session tasks aren't available here yet."),
+    Diff: notice("No changes to show", "Session changes aren't available here yet."),
+  }
   let expanded = false
   let pinned = true
+  const show = () => {
+    if (panel.visible() && !chat.hidden && pinned) {
+      setCount(0)
+      requestAnimationFrame(bottom)
+    }
+  }
+  const { tabs, select } = tabStrip(pages, show)
+  root.replaceChildren(exit, note, el("header", "", el("b", "", "Room"), count, close), tabs, ...Object.values(pages))
+  const shortcut = (event) => {
+    if (!panel.visible() || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing)
+      return
+    const index = ["Digit1", "Digit2", "Digit3", "Digit4"].indexOf(event.code)
+    if (index < 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    select(index)
+  }
+  window.addEventListener("keydown", shortcut, true)
+  onCleanup(() => window.removeEventListener("keydown", shortcut, true))
   function sync() {
     const n = Array.from(draftText(input.value)).length
     send.disabled = !n || n > 2000 || room.state.status !== "joined"
@@ -520,10 +597,11 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     log.scrollTop = log.scrollHeight
   }
   log.onscroll = () => {
-    if (!panel.visible()) return
+    if (!panel.visible() || chat.hidden) return
     pinned = log.scrollTop + log.clientHeight >= log.scrollHeight - 4
     if (pinned) setCount(0)
   }
+  select(0, false)
   const observer = new ResizeObserver(() => {
     if (pinned) bottom()
   })
@@ -600,13 +678,11 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     onCleanup(() => sizes.disconnect())
   })
   return {
-    input,
-    reading: () => pinned,
-    show() {
-      if (pinned) {
-        setCount(0)
-        requestAnimationFrame(bottom)
-      }
+    reading: () => !chat.hidden && pinned,
+    show,
+    compose() {
+      select(0, false)
+      input.focus()
     },
   }
 }
