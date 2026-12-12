@@ -20,6 +20,8 @@ for (const reason of ["rename", "expiry"]) {
     let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
     const stop = await createPlugin({ now: () => now }).setup({
       storage: { scan: async () => ({ entries: [] }), set: async () => {} },
+      tool: { transform: async () => {} },
+      session: { hook: async () => {} },
       rpc: {
         register: async (_: unknown, methods: typeof handlers) => {
           handlers = methods
