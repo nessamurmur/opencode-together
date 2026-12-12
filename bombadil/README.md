@@ -11,6 +11,7 @@ The rules are the exported properties in [`specification.ts`](specification.ts):
 | `roomAlwaysOnScreen`                    | Once OpenCode is ready, the room is in the sidebar or chat panel unless a dialog covers it.               |
 | `roomJoinsWithin45Seconds`              | The plugin loads and you join the room.                                                                   |
 | `sentChatShowsInChatPanel`              | A message you send shows in the chat panel within 10 seconds.                                             |
+| `openChatPanelKeepsMeAndInputOnScreen`  | An open chat panel lists you and shows where to write, however many people are in the room.               |
 | `chatReachesThePanelWithin60Seconds`    | The run opens the chat panel and a message reaches it, so the chat checks are not met by sending nothing. |
 | `sentChatStaysOutOfPromptAndTranscript` | Sent chat text leaves the prompt box and never shows in the agent transcript.                             |
 | `seededTranscriptLineShows`             | The transcript line the launcher seeds is on screen, so the check above reads the real transcript.        |
@@ -26,7 +27,10 @@ bun install
 (cd bombadil && bun install)
 bombadil/check.sh                # explores for 2 minutes
 TIME_LIMIT=30s bombadil/check.sh # shorter
+ROWS=12 OTHERS=7 TIME_LIMIT=1m bombadil/check.sh # 8 people in a 12-row terminal
 ```
+
+`ROWS` sets the terminal height (45 by default). `OTHERS` seats that many more people in the room before the UI opens, so the chat panel starts crowded. CI runs both: the default terminal, then the short crowded one.
 
 [`launch.ts`](launch.ts) is the program Bombadil drives. It starts a throwaway `opencode serve` on 127.0.0.1 with a random password, temporary home and config folders, this checkout installed as the config plugin `together`, and no model provider, so nothing typed can reach a model. It creates a session, then opens the terminal UI on it as "Bombadil". Everything is stopped and deleted when the run ends. It does not use your own OpenCode config or background service.
 

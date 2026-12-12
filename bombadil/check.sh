@@ -8,10 +8,12 @@
 # Usage: bombadil/check.sh [bombadil terminal test options...]
 #   TIME_LIMIT=2m    how long to explore
 #   OUT=dir          where the trace and log go (default bombadil/output)
+#   ROWS=12          terminal height (default 45)
+#   OTHERS=7         seat this many more people in the room before the UI opens (default 0)
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${OUT:-$here/output}
-rows=45
+rows=${ROWS:-45}
 bombadil=$here/node_modules/.bin/bombadil
 mkdir -p "$out"
 

@@ -31,8 +31,15 @@ jobs:
         run: bombadil/check.sh
         env:
           TIME_LIMIT: 2m
+      - name: Bombadil explores a short terminal with 8 people in the room
+        run: bombadil/check.sh
+        env:
+          TIME_LIMIT: 1m
+          ROWS: 12
+          OTHERS: 7
+          OUT: bombadil/output-crowded
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bombadil-output
-          path: bombadil/output
+          path: bombadil/output*

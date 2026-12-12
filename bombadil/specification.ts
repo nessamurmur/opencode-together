@@ -10,6 +10,7 @@ export { exitSuccess, noReplacementChars } from "@antithesishq/bombadil/terminal
 const NAME = "Bombadil"
 const ME = PALETTE.map((entry) => `${entry.icon} ${NAME[0]} ${NAME} (you)`)
 const CONNECTING = "Connecting to the room…"
+const SEND_HINT = "Send with /chat <message>"
 const CLEAR = "\u0015"
 const ENTER = "\r"
 const ESCAPE = "\u001b"
@@ -30,6 +31,7 @@ type Screen = {
   /** OpenCode has loaded its config. Keys typed before then are queued and replayed later in one burst. */
   ready: boolean
   dialog: boolean
+  /** The chat panel is open. It takes a wide share of the screen where the narrow sidebar is. */
   chatOpen: boolean
   errorToast: boolean
   crash: string | null
@@ -83,7 +85,7 @@ const screen = extract((state): Screen => {
     // launch.ts enables no model provider, and the prompt box says so once the config has loaded.
     ready: prompt.includes("No provider selected"),
     dialog,
-    chatOpen: side.includes("Send with /chat <message>"),
+    chatOpen: bottom >= 0 && state.grid.size.columns - width > state.grid.size.columns / 3,
     errorToast: hasErrorToast(state),
     crash:
       all.find(
@@ -167,6 +169,20 @@ export const sentChatShowsInChatPanel = always(() => {
     next(
       () => !pressedEnter() || eventually(() => screen.current.side.includes(`${NAME}: ${text}`)).within(10, "seconds"),
     )
+  )
+})
+
+/**
+ * However many people are in the room, an open chat panel still lists the local person and shows where to write
+ * (the hint under the messages, or the input that takes its place in a full-screen panel). Needs a short terminal and
+ * a crowded room to bite: see OTHERS and ROWS in check.sh.
+ */
+export const openChatPanelKeepsMeAndInputOnScreen = always(() => {
+  const { chatOpen, dialog, room, side } = screen.current
+  if (!chatOpen || dialog || room?.[0] === CONNECTING) return true
+  return (
+    (room?.some((line) => ME.includes(line)) ?? false) &&
+    (side.includes(SEND_HINT) || side.includes("Message the room"))
   )
 })
 
