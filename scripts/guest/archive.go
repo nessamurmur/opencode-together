@@ -52,16 +52,19 @@ func put(dir string, data []byte) error {
 		size += h.Size
 		name := path.Join(stage, h.Name)
 		if h.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(name, 0755); err != nil {
+			if err := os.MkdirAll(name, 0700); err != nil {
 				return err
 			}
 			continue
 		}
-		if h.Typeflag != tar.TypeReg || os.MkdirAll(path.Dir(name), 0755) != nil {
+		if h.Typeflag != tar.TypeReg || os.MkdirAll(path.Dir(name), 0700) != nil {
 			return invalidTar
 		}
 		content, err := io.ReadAll(tr)
-		if err != nil || os.WriteFile(name, content, 0600|os.FileMode(h.Mode)&0111) != nil {
+		if err != nil || os.WriteFile(name, content, 0600) != nil {
+			return invalidTar
+		}
+		if err := os.Chmod(name, 0600|os.FileMode(h.Mode)&0111); err != nil {
 			return invalidTar
 		}
 	}

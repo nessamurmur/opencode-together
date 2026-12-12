@@ -81,9 +81,10 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
 
 export async function setupBots(
   ctx: Plugin.Context,
-  post: PostCard,
+  post?: PostCard,
   canPrompt: (grant: BotGrant) => boolean = () => false,
 ) {
-  const handlers = await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST))
-  return withReports(ctx, await withRoutines(ctx, handlers), post, canPrompt)
+  const handlers = await withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST)))
+  await (await import("./hands.ts")).registerHands(ctx, handlers)
+  return post ? withReports(ctx, handlers, post, canPrompt) : handlers
 }

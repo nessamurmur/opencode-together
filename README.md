@@ -233,6 +233,10 @@ Each slice should be something two real people can use.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+With OpenCode 2.5.1 installed, run `bun test test/hands-opencode.test.ts` to try the four VM tools on a project copy. The test grants VM access explicitly and uses a fake backend if Firecracker is unavailable. Regular bot chat has memory and routine tools. A room prompt also enables reports. VM tools require a separate grant.
+
+The copy keeps file execute bits and makes directories private. It skips files and directories whose names contain a colon or backslash. The first successful tool result tells the bot if that happened. `vm_patch` rejects files that aren't valid UTF-8 and leaves them unchanged.
+
 ## Licence
 
 [MIT](LICENSE)

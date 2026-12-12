@@ -35,5 +35,10 @@ jobs:
       - run: python3 scripts/vm-image.py
       - name: Boot Firecracker, check project transfers and read a bot home after restart
         run: bun test test/vm.test.ts test/vm-disk.test.ts tests/property/vm.test.ts
+      - name: Run bot tools on a project copy and check the host files
+        run: |
+          npm install --global @opencode/cli@2.5.1
+          bun test test/bot-chat.test.ts test/hands-opencode.test.ts test/hands-vm.test.ts tests/property/hands.test.ts
+          (umask 077; bun test test/hands-vm.test.ts)
       - name: Check guest HTTPS access to a named host, an unnamed host and a raw IP
         run: bun test tests/property/egress-firecracker.test.ts
