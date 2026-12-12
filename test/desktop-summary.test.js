@@ -6,6 +6,8 @@ import { createDraft } from "../src/tui/summary-diff.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
 
 class Element {
+  selectionStart = 0
+  selectionEnd = 0
   value = ""
   style = {}
   append(...children) {
@@ -14,8 +16,9 @@ class Element {
   replaceChildren(...children) {
     this.children = children
   }
-  setRangeText(insert, start, end) {
-    this.value = this.value.slice(0, start) + insert + this.value.slice(end)
+  setSelectionRange(start, end) {
+    this.selectionStart = start
+    this.selectionEnd = end
   }
   focus() {}
   click() {
@@ -167,5 +170,43 @@ test("Desktop carries typing that missed a terminal send to the next draft", asy
     expect(note.textContent).toContain("new draft")
     expect(input.value).toBe(" afternoon")
     expect((await rpc.snapshot(ada)).summary.text).toBe(" afternoon")
+  })
+})
+
+test("a pending Desktop insertion stays beside unchanged words between two remote edits", async () => {
+  await together(async ({ input, type, editor, rpc, ada }) => {
+    editor.change("cat dog owl")
+    await Bun.sleep(0)
+    const update = rpc.update
+    const started = Promise.withResolvers()
+    const resume = Promise.withResolvers()
+    rpc.update = async (request) => {
+      rpc.update = update
+      await update(request)
+      started.resolve()
+      await resume.promise
+      return (await rpc.snapshot(ada)).summary
+    }
+    type("cat dog owl!")
+    await started.promise
+    type("cat big dog owl!")
+    const { draftID, version } = (await rpc.snapshot(ada)).summary
+    await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 11, insert: "fox dog bat" } })
+    resume.resolve()
+    await Bun.sleep(0)
+    expect(input.value).toBe("fox big dog bat!")
+    expect((await rpc.snapshot(ada)).summary.text).toBe("fox big dog bat!")
+  })
+})
+
+test("remote edits on both sides of the Desktop caret keep it collapsed", async () => {
+  await together(async ({ input, editor }) => {
+    editor.change("cat dog owl")
+    await Bun.sleep(0)
+    input.setSelectionRange(4, 4)
+    editor.change("little fox dog bat")
+    await Bun.sleep(0)
+    expect(input.value).toBe("little fox dog bat")
+    expect([input.selectionStart, input.selectionEnd]).toEqual([11, 11])
   })
 })
