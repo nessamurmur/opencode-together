@@ -79,6 +79,7 @@ Each slice should be something two real people can use.
 2. **Typing and attention.** "Sam is typing…" and who is looking at which session.
 3. **Guest links.** A browser page with no install and no password: roster, chat and a read-only live view. The host can revoke a link.
 4. **Guest drivers.** Guests the host approves can send prompts, and the host approves risky actions.
+5. **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent.
 
 ## What it cannot do (today)
 
