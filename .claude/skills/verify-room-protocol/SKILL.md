@@ -87,11 +87,13 @@ Turn it into a sentence in the code's words ("`classify('http://a.ts.net.:4096')
 
 1. Put it in a new or existing file under `tests/property/`. Drive the code through its public interface: `startRoom(now)` for the real server on a fake host, `openSeat` with an RPC that calls it (see `seat-races.test.ts`), or the pure functions.
 2. Write the expected value from the requirement. Write limits out (`15_000`, `500`), do not import them, so the test fails if someone changes the code. Use only documentation addresses (`192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `example.com`, `example.ts.net`) for public hosts, and private ranges only where classification needs them.
-3. Prove it can fail: break the code it guards with one small edit, run it, and keep the counterexample for the pull request. Then:
+3. Prove it can fail: break the code it guards with one small edit, run it, and keep the counterexample for the pull request. Make the break in a scratch copy of your working tree, so cleanup cannot throw away source edits you have not committed:
 
    ```sh
-   git checkout -- src
-   git diff --stat -- src   # must print nothing
+   scratch=$(mktemp -d)
+   git ls-files -z --cached --others --exclude-standard | xargs -0 cp --parents -t "$scratch"
+   # Make the break and run the property inside "$scratch". Your working tree stays as it is.
+   rm -rf "$scratch"
    ```
 
    A property no small break can make fail is not worth keeping. Sharpen it or drop it.
