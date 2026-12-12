@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { parseInvite } from "../src/invite-link.ts"
 import { BAD_PUBLIC_URL, type InviteInput, invite, LAN_WARNING, REFUSED } from "../src/tui/invite.ts"
 
@@ -22,6 +25,46 @@ test("the clipboard line and the manual copy in the dialog are the same one-use 
   expect(message).toContain("once within 5 minutes")
   expect(message).toContain("full server access")
   expect(line).not.toMatch(/\s/)
+})
+
+test("the terminal command redeems the Desktop code once and opens the same room", async () => {
+  let attempts = 0
+  await using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname !== `/auth/connect/${input.code}`) return new Response(null, { status: 404 })
+      if (++attempts > 1) return new Response(null, { status: 401 })
+      return Response.json({ token: "fixture" })
+    },
+  })
+  const origin = server.url.origin
+  const { line, message } = made({ urls: [origin] })
+  expect(parseInvite(line)).toEqual({ origin, code: input.code, sessionID: input.sessionID })
+  const command = message.split("\n").find((line) => line.startsWith("("))
+  if (!command) throw new Error("No terminal command in the invite dialog")
+
+  const dir = mkdtempSync(join(tmpdir(), "invite-"))
+  try {
+    writeFileSync(
+      join(dir, "opencode"),
+      `#!/bin/sh
+echo opened
+[ "$OPENCODE_PASSWORD" = fixture ] && [ "$*" = "--server ${origin} --session ${input.sessionID}" ]`,
+      { mode: 0o700 },
+    )
+    const run = async () => {
+      const child = Bun.spawn(["sh", "-c", command], { env: { PATH: `${dir}:${process.env.PATH}` }, stderr: "ignore" })
+      return { exit: await child.exited, output: await child.stdout.text() }
+    }
+    expect(await run()).toEqual({ exit: 0, output: "opened\n" })
+    const reuse = await run()
+    expect(reuse.exit).not.toBe(0)
+    expect(reuse.output).toBe("")
+    expect(attempts).toBe(2)
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
 })
 
 test("a session, valid pairing code and usable server address are required", () => {
