@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -76,6 +77,49 @@ test("failed first use leaves the bot free to retry", async () => {
   expect(await backend.status(vm, opts)).toBe("ready")
   await backend.destroy(vm, opts)
 })
+
+if (process.platform === "linux" && process.arch === "x64") {
+  for (const phase of ["launch", "a quiet command"]) {
+    test(`a host crash during ${phase} frees the same bot disk`, async () => {
+      const data = await mkdtemp(join(tmpdir(), "launcher-"))
+      const dir = join(data, "opencode-together", "vm")
+      const disk = join(dir, `${createHash("sha256").update("a").digest("hex")}.ext4`)
+      try {
+        await mkdir(dir, { recursive: true })
+        await writeFile(disk, "saved")
+        await writeFile(join(dir, "firecracker"), "#!/bin/sh\necho running >&3\nexec sleep 5\n", { mode: 0o700 })
+        const host = Bun.spawn([process.execPath, "test/vm/fake-home.ts"], {
+          env: { ...process.env, XDG_DATA_HOME: data, XDG_CACHE_HOME: data, TMPDIR: data },
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "inherit",
+        })
+        const reader = host.stdout.getReader()
+        const next = async () => new TextDecoder().decode((await reader.read()).value)
+        try {
+          expect(await next()).toBe("waiting\n")
+          if (phase === "a quiet command") {
+            host.stdin.write("go\n")
+            await host.stdin.flush()
+            expect(await next()).toBe("running\n")
+            expect(Bun.spawnSync(["flock", "-n", disk, "true"]).exitCode).toBe(1)
+          }
+        } finally {
+          host.kill("SIGKILL")
+          await host.exited
+          host.stdin.end()
+        }
+        expect(host.signalCode).toBe("SIGKILL")
+        if (phase === "launch") expect(await next()).toBe("")
+        const restart = Bun.spawnSync(["flock", "-w", "1", disk, "cat", disk])
+        expect(restart.exitCode).toBe(0)
+        expect(restart.stdout.toString()).toBe("saved")
+      } finally {
+        await rm(data, { recursive: true, force: true })
+      }
+    })
+  }
+}
 
 const probe = await localBackend().probe(opts)
 if (!probe.ok && process.env.REQUIRE_KVM === "1") throw new Error(probe.reason)
