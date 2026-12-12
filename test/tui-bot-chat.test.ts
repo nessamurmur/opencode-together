@@ -68,6 +68,15 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   listen({ details: { type: "session.inbox.delivered", data: { sessionID: "shared" } } })
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("And this one?")
+  messages.unshift({
+    id: "tool",
+    type: "assistant",
+    time: { completed: 1 },
+    content: [{ type: "tool", name: "routine_list", state: { status: "completed" } }],
+  })
+  listen({ details: { type: "session.step.ended", data: { sessionID: "shared" } } })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("[routine_list]")
   const delta = (sessionID: string, delta: string) =>
     listen({ details: { type: "session.text.delta", data: { sessionID, assistantMessageID: "reply", delta } } })
   delta("other", "private")
@@ -91,7 +100,9 @@ test("Chat streams saved turns and refuses sends after deletion", async () => {
   await screen.flush()
   const saved = screen.captureCharFrame()
   expect(saved.match(/Looks good/g)).toHaveLength(1)
-  expect(saved).toMatch(/Check this link\s+Member {2}And this one\?\s+Scout {2}Looks good\./)
+  expect(saved).toMatch(
+    /Check this link\s+Member {2}And this one\?\s+Scout {2}\[routine_list\]\s+Scout {2}Looks good\./,
+  )
   expect(saved).not.toContain("private")
   await screen.mockInput.typeText("Any more?")
   keys.get("tab")?.()

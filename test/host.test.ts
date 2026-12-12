@@ -17,11 +17,11 @@ test("a public address or wildcard cannot start a host", async () => {
   }
 })
 
-async function hostFrom(url: string) {
+async function hostFrom(...urls: string[]) {
   let run!: () => Promise<void>
   const events: string[] = []
   const ctx = {
-    client: { server: { info: () => ({ urls: [url] }) } },
+    client: { server: { info: () => ({ urls }) } },
     keymap: {
       layer(factory: () => { commands: { run: typeof run }[] }) {
         run = factory().commands[0].run
@@ -29,7 +29,10 @@ async function hostFrom(url: string) {
     },
     ui: {
       dialog: {
-        select: () => ({ kind: "LAN", address: "192.168.1.1" }),
+        select() {
+          events.push("picker")
+          return { kind: "LAN", address: "192.168.1.1" }
+        },
         confirm({ message }: { message: string }) {
           events.push(message)
           return false
@@ -52,8 +55,25 @@ test("a remote session cannot choose a local directory to host", async () => {
   expect(await hostFrom("http://100.64.0.1:4096")).toEqual(["Open a local session to host a room."])
 })
 
+const loopback = "http://127.0.0.1:4096"
+const proxy = "https://example.com"
+test.each([
+  ["only loopback", ["--server", proxy], [loopback]],
+  ["mixed URLs", [`--server=${proxy}`], [loopback, proxy]],
+  ["no URLs", ["--server", proxy], []],
+] as const)("a remote session advertising %s refuses before the picker", async (_, args, urls) => {
+  const argv = process.argv
+  try {
+    process.argv = [...argv, ...args]
+    expect(await hostFrom(...urls)).toEqual(["Open a local session to host a room."])
+  } finally {
+    process.argv = argv
+  }
+})
+
 test("declining the LAN warning returns without hosting or copying anything", async () => {
-  expect(await hostFrom("http://127.0.0.1:4096")).toEqual([
+  expect(await hostFrom(loopback)).toEqual([
+    "picker",
     expect.stringMatching(/trusted LAN.*unencrypted.*full server access/),
   ])
 })
