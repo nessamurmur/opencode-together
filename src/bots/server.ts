@@ -1,11 +1,11 @@
 import { sshBotStore } from "./ssh-store.ts"
 import { type Bot, type BotStore, localBotStore } from "./store.ts"
 
-export function botHandlers(remote?: string) {
+export function botHandlers(source: BotStore | string = localBotStore()) {
   function store(): BotStore {
-    if (remote === undefined) return localBotStore()
+    if (typeof source !== "string") return source
     try {
-      return sshBotStore(JSON.parse(remote))
+      return sshBotStore(JSON.parse(source))
     } catch {
       throw new Error("Invalid OPENCODE_TOGETHER_BOT_HOST setting.")
     }
