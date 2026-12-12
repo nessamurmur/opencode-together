@@ -20,7 +20,7 @@ if (Bun.which("opencode")) {
       { name: "vm_read", args: { path: "value" } },
       { name: "vm_patch", args: { path: "value", oldText: "before", newText: "after" } },
       { name: "vm_write", args: { path: "result", content: "tests passed\n" } },
-      { name: "vm_bash", args: { command: "sh test.sh" } },
+      { name: "vm_bash", args: { command: "./test.sh" } },
     ]
     await using server = botChatServer(
       1,
@@ -42,7 +42,7 @@ if (Bun.which("opencode")) {
     const { id: sessionID } = await openBotChat(client, bot, location)
     await client.session.update({ sessionID, permissions: handPermissions })
     writeFileSync(join(project, "value"), "before\n")
-    writeFileSync(join(project, "test.sh"), '[ "$(cat value)" = after ] && cat result')
+    writeFileSync(join(project, "test.sh"), '#!/bin/sh\n[ "$(cat value)" = after ] && cat result', { mode: 0o755 })
     const text = "Check the project, edit the value and run its tests."
     await client.session.prompt({ sessionID, text })
     await client.experimental.session.wait({ sessionID })

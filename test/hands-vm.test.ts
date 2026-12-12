@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { botHands, type HandCall } from "../src/bots/hands-vm.ts"
@@ -17,7 +17,7 @@ for (const backend of [guest, localBackend()]) {
     continue
   }
 
-  test(`${backend.kind} bot edits a project snapshot, runs its tests and leaves the host untouched`, async () => {
+  test(`${backend.kind} bot runs an executable script on its edited copy and leaves the host untouched`, async () => {
     const root = await mkdtemp(join(tmpdir(), "hands-"))
     const directory = join(root, "project")
     const previous = process.env.XDG_DATA_HOME
@@ -35,8 +35,12 @@ for (const backend of [guest, localBackend()]) {
       await writeFile(source, "before\n")
       await writeFile(
         join(directory, "test.sh"),
-        'read -r word < src/word && read -r expected < result && [ "$word" = "$expected" ] && echo "PASS: $word"\n',
+        '#!/bin/sh\nread -r word < src/word && read -r expected < result && [ "$word" = "$expected" ] && echo "PASS: $word"\n',
+        { mode: 0o755 },
       )
+      const longName = `src/${"a".repeat(110)}`
+      await writeFile(join(directory, longName), "#!/bin/sh\necho copied\n")
+      await chmod(join(directory, longName), 0o750)
       for (const name of [".git", ".env", ".env.local", "node_modules"]) await writeFile(join(directory, name), "omit")
       await writeFile(join(root, "outside"), "omit")
       await symlink(join(root, "outside"), join(directory, "link"))
@@ -45,12 +49,14 @@ for (const backend of [guest, localBackend()]) {
       const [before, listing] = await Promise.all([read("src/word"), read(".")])
       expect(before).toBe("before\n")
       expect(listing.trim().split("\n").sort()).toEqual(["src", "test.sh"])
+      expect(await shell(`stat -c %a ${longName} && ./${longName}`)).toBe("Exit code 0\n710\ncopied\n")
       await write("result", "after\n")
-      expect(await shell("sh test.sh")).toBe("Exit code 1\n")
+      expect(await shell("test ! -x src/word")).toBe("Exit code 0\n")
+      expect(await shell("./test.sh")).toBe("Exit code 1\n")
       await patch("src/word", "before", "after")
-      const output = await shell("sh test.sh")
+      const output = await shell("./test.sh")
       expect(output).toBe("Exit code 0\nPASS: after\n")
-      console.log(backend.kind, "sh test.sh", output.trim())
+      console.log(backend.kind, "./test.sh", output.trim())
       expect(await readFile(source, "utf8")).toBe("before\n")
       expect(await readdir(directory)).not.toContain("result")
       console.log(backend.kind, "Host still reads before. No result file on host.")

@@ -11,9 +11,23 @@ export type HandCall =
 const opts = { timeoutMs: 30_000 }
 const maxBytes = 8 << 20
 
+// Bun.Archive writes every buffer as 0644. Keep each file with its own header, including any long-path record.
+async function tarEntry(name: string, content: Buffer, mode: number) {
+  const tar = Buffer.from(await new Bun.Archive({ [name]: content }).bytes())
+  const padded = (size: number) => Math.ceil(size / 512) * 512
+  let start = 0
+  if (tar.toString("ascii", 156, 157) === "x") start = 512 + padded(Number.parseInt(tar.toString("ascii", 124, 136), 8))
+  const header = tar.subarray(start, start + 512)
+  header.write(`${(0o600 | (mode & 0o111)).toString(8).padStart(7, "0")}\0`, 100)
+  header.fill(32, 148, 156)
+  const sum = header.reduce((n, byte) => n + byte, 0)
+  header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148)
+  return tar.subarray(0, start + 512 + padded(content.length))
+}
+
 async function snapshot(directory: string) {
-  const files: Record<string, Buffer> = Object.create(null)
-  let bytes = 0
+  const files: Buffer[] = []
+  let bytes = 1024
   let entries = 0
   async function visit(dir: string, prefix: string) {
     // Anchor each lookup to the open directory even if the checkout changes during the copy.
@@ -32,15 +46,15 @@ async function snapshot(directory: string) {
       await using file = await open(path, constants.O_NOFOLLOW | constants.O_NONBLOCK)
       const info = await file.stat()
       if (!info.isFile() || info.nlink !== 1) continue
-      bytes += info.size
-      if (bytes > maxBytes) throw new Error("Project exceeds 8 MiB")
-      files[prefix + name] = await file.readFile()
+      if (bytes + info.size > maxBytes) throw new Error("Project exceeds 8 MiB")
+      const entry = await tarEntry(prefix + name, await file.readFile(), info.mode)
+      bytes += entry.length
+      if (bytes > maxBytes) throw new Error("Project archive exceeds 8 MiB")
+      files.push(entry)
     }
   }
   await visit(directory, "")
-  const archive = await new Bun.Archive(files).bytes()
-  if (archive.length > maxBytes) throw new Error("Project archive exceeds 8 MiB")
-  return archive
+  return Buffer.concat([...files, Buffer.alloc(1024)])
 }
 
 function components(path: string) {
