@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- If the terminal closes while writing a room summary, the next summary in that directory removes the leftover temporary session.
+- If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
