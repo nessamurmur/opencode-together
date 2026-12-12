@@ -18,6 +18,11 @@ MUTANTS=(
   "RoomMutantGiveBack.cfg StoppedClientHoldsNoSeat"
   "RoomMutantRepeats.cfg ChatShownOnce"
   "RoomMutantOrder.cfg ChatShownInSendOrder"
+  "SummaryMutantSend.cfg AtMostOneSendPerDraft"
+  "SummaryMutantText.cfg SentTextHasEveryAckedEdit"
+  "SummaryMutantSender.cfg SenderShownToEveryClient"
+  "SummaryMutantLate.cfg NoEditLostSilently"
+  "SummaryMutantOpen.cfg OneLiveDraftPerRoom"
 )
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
@@ -53,10 +58,12 @@ tlc() {
 }
 
 check_spec() {
-  local cfg
-  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg; do
-    echo "== Room.tla with $cfg"
-    tlc Room.tla "$cfg" || {
+  local cfg module
+  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg; do
+    module=Room.tla
+    if [[ $cfg == Summary.cfg ]]; then module=Summary.tla; fi
+    echo "== $module with $cfg"
+    tlc "$module" "$cfg" || {
       echo "FAIL: TLC found a room rule broken with $cfg. The trace above is the shortest path to it." >&2
       echo "Read .claude/skills/verify-room-protocol/SKILL.md to tell a real bug from a modelling error." >&2
       exit 1
@@ -65,12 +72,13 @@ check_spec() {
 }
 
 check_mutant() {
-  local mutant cfg rule out status
+  local mutant cfg rule out status module
   for mutant in "${MUTANTS[@]}"; do
     read -r cfg rule <<<"$mutant"
-    echo "== Mutant: RoomMutant.tla with $cfg, expecting $rule violated"
+    module=${cfg%%Mutant*}Mutant.tla
+    echo "== Mutant: $module with $cfg, expecting $rule violated"
     status=0
-    out=$(tlc RoomMutant.tla "$cfg" 2>&1) || status=$?
+    out=$(tlc "$module" "$cfg" 2>&1) || status=$?
     echo "$out"
     # TLC exits 12 when an invariant is violated.
     if [ "$status" -eq 12 ] && grep -q "Invariant $rule is violated" <<<"$out"; then
