@@ -169,3 +169,57 @@ test("Desktop carries typing that missed a terminal send to the next draft", asy
     expect((await rpc.snapshot(ada)).summary.text).toBe(" afternoon")
   })
 })
+
+test("Desktop summarizes only on request and never replaces a teammate's edit", async () => {
+  await together(async ({ page, note, prompts, editor, rpc, session, input }) => {
+    const write = page.children.find((child) => child.children[0] === "Summarize chat · Enter")
+    await write.click()
+    expect(note.textContent).toBe("No room chat to summarize yet.")
+    const snapshot = rpc.snapshot
+    rpc.snapshot = async (seat) => ({
+      ...(await snapshot(seat)),
+      messages: [{ from: { name: "Ada" }, text: "Talk tomorrow?" }],
+    })
+    const sent = []
+    const removed = []
+    const waiting = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    session.server.data = { session: { get: () => ({}) } }
+    Object.assign(session.server.client, {
+      config: { get: async () => [] },
+      session: {
+        async create(options) {
+          expect(options.permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }])
+          return { id: "temporary" }
+        },
+        async prompt(request) {
+          sent.push(request)
+        },
+        async remove({ sessionID }) {
+          removed.push(sessionID)
+        },
+      },
+      experimental: {
+        session: {
+          wait: () => {
+            started.resolve()
+            return waiting.promise
+          },
+        },
+      },
+      message: {
+        list: async () => ({ data: [{ type: "assistant", content: [{ type: "text", text: "Tomorrow." }] }] }),
+      },
+    })
+    const writing = write.click()
+    await started.promise
+    editor.change("Today")
+    await Bun.sleep(0)
+    waiting.resolve()
+    await writing
+    expect(input.value).toBe("Today")
+    expect(sent).toEqual([{ sessionID: "temporary", text: expect.stringContaining("Ada: Talk tomorrow?") }])
+    expect(removed).toEqual(["temporary"])
+    expect(prompts).toEqual([])
+  })
+})
