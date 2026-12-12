@@ -6,6 +6,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - New and existing invite links open **Join a room**. Choose **Copy and open Desktop** and confirm the server address to open the shared session. The page also explains how to install Desktop and paste the invite.
 
+- In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Both apps show who sent it.
+
 - If a Tailscale Funnel invite expires or a guest uses it, open `/host` or Desktop's **Host a room** and choose **New guest invite** to keep the same session.
 
 - In `/host` or Desktop's **Host a room**, choose **Share beyond my network** to invite a guest over Tailscale Funnel. Funnel stays off until you confirm.

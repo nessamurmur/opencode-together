@@ -1022,6 +1022,8 @@ function tabStrip(pages, onSelect) {
     });
     if (focus)
       buttons[index].focus();
+    if (!pages.Summary.hidden)
+      pages.Summary.dispatchEvent(new Event("together-summary", { bubbles: true }));
     onSelect(index);
   }
   return { tabs, select };
@@ -1361,6 +1363,203 @@ var css = `
 }
 `;
 
+// src/desktop/summary.js
+init_dom();
+init_room();
+function diff(before, after) {
+  const a = [...before];
+  const b = [...after];
+  let left = 0;
+  let right = 0;
+  while (left < a.length && a[left] === b[left])
+    left++;
+  while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right))
+    right++;
+  const middle = (chars) => chars.slice(left, chars.length - right).join("");
+  return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
+}
+function move(before, { start, remove, insert }, offset) {
+  if (offset <= start)
+    return offset;
+  if (offset >= start + remove)
+    return offset + insert.length - remove;
+  for (let size = Math.min(32, remove);size; size--) {
+    for (const from of [offset - size, offset]) {
+      if (from < start || from + size > start + remove)
+        continue;
+      const anchor = before.slice(from, from + size);
+      const at = insert.indexOf(anchor);
+      if (at >= 0 && at === insert.lastIndexOf(anchor))
+        return start + at + offset - from;
+    }
+  }
+  return start + insert.length;
+}
+function merge(input, before, after) {
+  if (before === after)
+    return;
+  const local = input.value;
+  if (before !== local) {
+    const { start, remove, insert } = diff(before, local);
+    const remote = diff(before, after);
+    const at = move(before, remote, start);
+    const end = remove ? Math.max(at, move(before, remote, start + remove)) : at;
+    after = after.slice(0, at) + insert + after.slice(end);
+  }
+  const change = diff(local, after);
+  const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset));
+  input.value = after;
+  input.setSelectionRange(...selection);
+}
+function summaryRoom(session) {
+  const { id: room, location } = session;
+  const method = Together.methods.say;
+  const client = session.server.client.rpc({
+    ...Together,
+    methods: { ...Together.methods, open: method, update: method, send: method },
+    events: { ...Together.events, summary: Together.events.chat }
+  });
+  const heading = el("b", "", "Opening summary…");
+  const note = el("p");
+  note.role = "status";
+  const input = Object.assign(el("textarea"), { ariaLabel: "Room summary", placeholder: "Type together" });
+  input.style.maxHeight = "none";
+  const send = el("button", "send", "Send");
+  const hint = el("div", "hint");
+  let seat, draft, receipt, sending, opening, refresh;
+  let pending = Promise.resolve();
+  const call = (name, data) => client[name]({ ...seat, ...data }, { location });
+  function draw() {
+    const sender = draft?.sentBy;
+    if (draft)
+      heading.textContent = sender ? `Sent by ${sender.name}` : `Editing · ${draft.editors.map((m) => m.name).join(", ")}`;
+    note.hidden = !note.textContent;
+    input.readOnly = !draft || !!sender || sending;
+    send.hidden = !input.value || !!sender;
+    send.disabled = input.readOnly || !input.value.trim();
+    hint.textContent = sender ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
+  }
+  async function sync() {
+    while (seat) {
+      const { draftID, version, text } = draft ?? {};
+      const target = opening && draft && !draft.sentBy ? text : input.value;
+      let next;
+      try {
+        if (opening) {
+          opening = false;
+          next = await call("open");
+        } else if (!draft || draft.sentBy)
+          break;
+        else if (receipt)
+          next = receipt;
+        else if (target !== text)
+          next = await call("update", { draftID, version, diff: diff(text, target) });
+        else if (refresh) {
+          refresh = false;
+          next = (await call("snapshot")).summary;
+          if (receipt || input.value !== target)
+            continue;
+        } else if (sending) {
+          next = await call("send", { draftID, expectedVersion: version });
+          sending = false;
+          if (!next.sentBy)
+            note.textContent = "The draft changed. Review it before sending.";
+        } else
+          break;
+      } catch (error) {
+        if (error.type !== "draft_sent")
+          throw error;
+        next = receipt ?? (await call("snapshot")).summary;
+      }
+      if (sending && (next.text !== target || next.sentBy || next.draftID !== draftID)) {
+        sending = false;
+        note.textContent = "The draft changed. Review it before sending.";
+      }
+      if (draft && !draft.sentBy && (next.sentBy || next.draftID !== draftID) && input.value !== text) {
+        next = await call("open");
+        const edit = diff(text, input.value);
+        input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join(`
+`);
+        note.textContent = "Your edit moved to a new draft.";
+        refresh = true;
+      } else
+        merge(input, target, next.text);
+      draft = next;
+      if (draft.sentBy || draftID !== next.draftID)
+        receipt = undefined;
+      if (draft.sentBy)
+        note.textContent = "";
+      draw();
+    }
+  }
+  function flush() {
+    refresh = true;
+    draw();
+    pending = pending.then(sync).catch(() => {
+      sending = false;
+      note.textContent = "Could not sync the summary. Select Summary to retry.";
+      draw();
+    });
+  }
+  input.oninput = () => {
+    note.textContent = "";
+    flush();
+  };
+  send.onclick = () => {
+    sending = true;
+    flush();
+  };
+  input.onkeydown = (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || input.readOnly)
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    send.click();
+  };
+  const off = client.events.on("summary", ({ data }) => {
+    if (data.room !== room || data.summary.draftID !== draft?.draftID || draft.sentBy)
+      return;
+    if (data.summary.sentBy)
+      receipt = data.summary;
+    flush();
+  });
+  return {
+    rpc: {
+      ...client,
+      async join(...args) {
+        const joined = await client.join(...args);
+        seat = { room, memberID: joined.memberID, secret: joined.secret };
+        if (draft && !draft.sentBy)
+          opening = true;
+        if (opening)
+          flush();
+        return joined;
+      },
+      snapshot(...args) {
+        flush();
+        return client.snapshot(...args);
+      }
+    },
+    visible: () => input.parentElement?.hidden === false,
+    visit(page) {
+      if (!input.parentElement || input.parentElement === page) {
+        opening = !draft || !!draft.sentBy;
+        note.textContent = "";
+      }
+      page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
+      page.replaceChildren(heading, note, input, hint, send);
+      flush();
+      if (!document.activeElement?.matches(":focus-visible"))
+        input.focus();
+    },
+    async stop() {
+      off();
+      await pending;
+      seat = undefined;
+    }
+  };
+}
+
 // src/desktop/plugin.js
 function unread(count, mine, visibleAtBottom) {
   return visibleAtBottom ? 0 : count + Number(!mine);
@@ -1391,8 +1590,9 @@ var plugin = withHost({
     };
     createKeyed(current, (session) => {
       const server = session.server;
-      const room = createRoom({ rpc: server.client.rpc(Together), room: session.id, location: session.location });
-      const seat = { room, drafts, key: session.key };
+      const summary = summaryRoom(session);
+      const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } });
+      const seat = { room, summary, drafts, key: session.key };
       let history;
       setCount(0);
       room.subscribe(({ messages, members, status }) => {
@@ -1423,7 +1623,7 @@ var plugin = withHost({
       onCleanup(() => {
         clearInterval(watch);
         setActive(undefined);
-        room.stop();
+        summary.stop().then(room.stop);
       });
     }, { equals: (a, b) => a.key === b.key });
     const tab = {
@@ -1453,8 +1653,11 @@ var plugin = withHost({
         const panel = usePanel();
         const root = el("aside", "together-room");
         root.ariaLabel = "Room chat";
+        root.addEventListener("together-summary", (event) => active()?.summary.visit(event.target));
         createKeyed(active, (seat) => {
           const view = createView({ ctx, seat, root, panel, back, divider, setCount, createEffect, onCleanup });
+          if (seat.summary.visible())
+            root.querySelector('[aria-keyshortcuts="Alt+2"]').click();
           createKeyed(panel.visible, () => {
             seat.view = view;
             view.show();
