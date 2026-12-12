@@ -8,7 +8,6 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { PassThrough } from "node:stream"
-import { stripVTControlCharacters } from "node:util"
 
 export type VmSpec = {
   image: string
@@ -49,18 +48,7 @@ export function botSpec(): VmSpec {
   }
 }
 
-const count = 'length && !n["s"$0]++ { row[++size]=$0 } END { for (i=1; i<=size; i++) print n["s"row[i]] " × " row[i] }'
-
-const plain = (text: string) => stripVTControlCharacters(text).replace(/(?![\n\t])[\p{Cc}\p{Bidi_Control}]/gu, "")
-
-export async function runRoutine(vm: Vm, input: string) {
-  if (Buffer.byteLength(input) > 65536) throw new Error("Invalid command")
-  const result = await vm.exec(["awk", count], { stdin: plain(input), timeoutMs: 5000 })
-  if (result.code !== 0) throw new Error("Could not count observations")
-  return plain(result.stdout).replace(/\n$/, "")
-}
-
-async function deadline<T>(p: Promise<T>, ms: number) {
+async function deadline<T>(p: T | Promise<T>, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("VM timeout")), ms)
@@ -68,7 +56,7 @@ async function deadline<T>(p: Promise<T>, ms: number) {
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
 }
 
-type Send = (cmd: string[], stdin: string) => Promise<ExecResult>
+type Send = (cmd: string[], stdin: string) => ExecResult | Promise<ExecResult>
 function machine(send: Send, close: () => Promise<void>, logs = new PassThrough({ objectMode: true })): Vm {
   let state: VmStatus = "ready"
   let stopping: Promise<void> | undefined
@@ -86,13 +74,14 @@ function machine(send: Send, close: () => Promise<void>, logs = new PassThrough(
     destroy: stop,
     async exec(cmd, { timeoutMs, stdin = "" }) {
       if (state !== "ready") throw new Error("VM unavailable")
-      if (!cmd.length || Buffer.byteLength(stdin) > 65536 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
-        throw new Error("Invalid command")
+      if (!cmd.length || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error("Invalid command")
       state = "running"
       logs.write("Running command")
       try {
         const result = await deadline(send(cmd, stdin), timeoutMs)
         if (stopping) throw new Error("VM stopped")
+        if (Buffer.byteLength(result.stdout) > 65536 || Buffer.byteLength(result.stderr) > 65536)
+          throw new Error("output limit")
         logs.write(`Guest exit code ${result.code}`)
         state = "ready"
         return result
@@ -107,25 +96,11 @@ function machine(send: Send, close: () => Promise<void>, logs = new PassThrough(
   }
 }
 
-export function fakeBackend(): VmBackend {
+export function fakeBackend(handler: Send): VmBackend {
   return {
     kind: "fake",
     probe: async () => ({ ok: true }),
-    create: async () =>
-      machine(
-        async ([app, arg], stdin) => {
-          let stdout = stdin
-          if (app === "awk" && arg === count) {
-            const rows = new Map<string, number>()
-            for (const line of stdin.split("\n")) if (line) rows.set(line, (rows.get(line) ?? 0) + 1)
-            stdout = Array.from(rows, ([line, n]) => `${n} × ${line}\n`).join("")
-          } else if (app === "sleep") await Bun.sleep(Number(arg) * 1000)
-          else if (app !== "cat") return { code: 1, stderr: "", stdout: "" }
-          if (Buffer.byteLength(stdout) > 65536) throw new Error("output limit")
-          return { code: 0, stderr: "", stdout }
-        },
-        async () => {},
-      ),
+    create: async () => machine(handler, async () => {}),
   }
 }
 
@@ -152,18 +127,11 @@ async function firecracker(spec: VmSpec, api: string, socket: string) {
 }
 
 function reply(line: string): ExecResult {
-  const data = JSON.parse(line) as Partial<ExecResult> & { error?: string }
-  if (data?.error === "output limit") throw new Error("output limit")
-  if (
-    typeof data?.code !== "number" ||
-    !Number.isInteger(data.code) ||
-    typeof data.stdout !== "string" ||
-    typeof data.stderr !== "string" ||
-    Buffer.byteLength(data.stdout) > 65536 ||
-    Buffer.byteLength(data.stderr) > 65536
-  )
+  const { code, stdout, stderr, error } = JSON.parse(line)
+  if (error === "output limit") throw new Error(error)
+  if (!Number.isInteger(code) || typeof stdout !== "string" || typeof stderr !== "string")
     throw new Error("Invalid guest response")
-  return { code: data.code, stdout: data.stdout, stderr: data.stderr }
+  return { code, stdout, stderr }
 }
 
 export function localBackend(): VmBackend {
@@ -201,15 +169,13 @@ export function localBackend(): VmBackend {
       createInterface({ input: proc.stdout }).on("line", (line) => {
         if (line === "Bot guest booted") logs.write(line)
       })
-      const exited = once(proc, "close")
-        .then(([code]) => code)
-        .catch(() => -1)
+      const exited = once(proc, "close").catch(() => [-1])
       let socket: Socket | undefined
       async function close() {
         server.close()
         socket?.end()
         if (!socket) proc.kill("SIGKILL")
-        const code = await deadline(exited, 2000).catch(() => {
+        const [code] = await deadline(exited, 2000).catch(() => {
           proc.kill("SIGKILL")
           return exited
         })
@@ -230,44 +196,21 @@ export function localBackend(): VmBackend {
         socket.setEncoding("utf8")
         socket.on("error", () => socket?.destroy())
         const guest = socket
-        return machine(
-          async (cmd, stdin) => {
-            guest.write(`${JSON.stringify({ cmd, stdin, lang: spec.env.LANG })}\n`)
-            let line = ""
-            for await (const data of guest.iterator({ destroyOnReturn: false })) {
-              line += data
-              if (line.length > 1048576) throw new Error("Invalid guest response")
-              if (line.endsWith("\n")) return reply(line)
-            }
-            throw new Error("Guest disconnected")
-          },
-          close,
-          logs,
-        )
+        const send: Send = async (cmd, stdin) => {
+          guest.write(`${JSON.stringify({ cmd, stdin, lang: spec.env.LANG })}\n`)
+          let line = ""
+          for await (const data of guest.iterator({ destroyOnReturn: false })) {
+            line += data
+            if (line.length > 1048576) throw new Error("Invalid guest response")
+            if (line.endsWith("\n")) return reply(line)
+          }
+          throw new Error("Guest disconnected")
+        }
+        return machine(send, close, logs)
       } catch (error) {
         await close()
         throw error
       }
     },
-  }
-}
-
-if (import.meta.main) {
-  const backend = localBackend()
-  const probe = await backend.probe()
-  if (!probe.ok) {
-    console.error(probe.reason)
-    process.exit(1)
-  }
-  const input = await Bun.stdin.slice(0, 65537).text()
-  const vm = await backend.create(botSpec())
-  const trace = (async () => {
-    for await (const line of vm.logs()) console.error(line)
-  })()
-  try {
-    console.log(await runRoutine(vm, input))
-  } finally {
-    await vm.destroy()
-    await trace
   }
 }

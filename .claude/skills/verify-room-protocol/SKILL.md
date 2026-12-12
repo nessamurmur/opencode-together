@@ -55,9 +55,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
-| `vm.test.ts`                       | On each available VM backend, count every nonempty line and keep first-seen order.                                                                                                                |
-
-Run `bun test test/vm.test.ts tests/property/vm.test.ts` for guest changes. The real guest checks skip with the probe reason on unsupported hosts. The micro-VM workflow requires KVM.
+| `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
 ## Known bugs (skipped tests)
 

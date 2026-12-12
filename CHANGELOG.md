@@ -4,8 +4,6 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Count repeated feedback in a local Firecracker guest on x86-64 Linux with KVM.
-
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.

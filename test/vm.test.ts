@@ -1,24 +1,18 @@
 import { expect, test } from "bun:test"
-import { fakeBackend, localBackend } from "../src/vm/index.ts"
-import { contract } from "./vm/contract.ts"
+import { botSpec, fakeBackend, localBackend } from "../src/vm/index.ts"
+import { contract, guest } from "./vm/contract.ts"
 
-await contract(fakeBackend(), true)
+await contract(fakeBackend(guest), true)
 await contract(localBackend(), process.env.REQUIRE_KVM === "1")
 
-if ((await localBackend().probe()).ok) {
-  test("redirecting the feedback command saves only the counts", async () => {
-    const child = Bun.spawn([process.execPath, "src/vm/index.ts"], {
-      stdin: new Blob(["\r\nExport failed\r\n\x1b[31mExport failed\x1b[0m\n"]),
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [out, err, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
-    expect(code).toBe(0)
-    expect(out).toBe("2 × Export failed\n")
-    expect(err).toContain("Guest agent ready")
-  }, 40000)
-}
+test("the fake runs the supplied handler with the full command and stdin", async () => {
+  const backend = fakeBackend((cmd, stdin) => ({ code: 7, stdout: cmd.join(" "), stderr: stdin }))
+  const vm = await backend.create(botSpec())
+  try {
+    const stdin = "a\r\nb\n\x1b[31m"
+    const result = await vm.exec(["custom", "arg"], { stdin, timeoutMs: 5000 })
+    expect(result).toEqual({ code: 7, stdout: "custom arg", stderr: stdin })
+  } finally {
+    await vm.destroy()
+  }
+})

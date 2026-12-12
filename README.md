@@ -137,19 +137,6 @@ With `tailscale serve 4096` instead of Caddy, set it to your machine's tailnet n
 
 The value is a scheme, a host and an optional port, such as `https://opencode.example.com:8443`, with no path, user name, password, query or `#fragment`. An `https://` address gets a line with no warning. A plain `http://` address goes through the same checks as the server's own addresses above. If the value is not a valid address, `/invite` says so and makes no line.
 
-## Count feedback in a local micro-VM
-
-On x86-64 Linux, use a host with read and write access to KVM. Install Bun, Python 3 and Go 1.24 or newer. Run these commands from the plugin folder.
-
-```sh
-python3 scripts/vm-image.py
-printf 'Export failed\nBlank receipt\nExport failed\n' | bun src/vm/index.ts
-```
-
-The setup script checks SHA-256 digests and caches Firecracker, Linux and BusyBox. It builds a small RAM disk with a guest agent. The second command boots one VM, counts matching lines in the guest and shuts it down. Expect `2 × Export failed` followed by `1 × Blank receipt`. If you see `no KVM`, check device access on the host.
-
-Use redacted feedback only. The command treats LF and CRLF alike and removes terminal controls. Redirect stdout to save the counts. Status messages go to stderr. Input and each output stream have a 64 KiB limit. The guest gets no network interface, SSH keys or host environment. Optional disk images attach read-only. Run only trusted guest code. This setup runs Firecracker without a jailer.
-
 ## What it will do
 
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.

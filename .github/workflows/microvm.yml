@@ -33,5 +33,5 @@ jobs:
           ls -l /dev/kvm
       - run: bun install --frozen-lockfile
       - run: python3 scripts/vm-image.py
-      - name: Boot Firecracker and count feedback inside the guest
+      - name: Boot Firecracker and run guest commands
         run: bun test test/vm.test.ts tests/property/vm.test.ts

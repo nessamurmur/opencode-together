@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test"
-import { botSpec, runRoutine, type VmBackend } from "../../src/vm/index.ts"
+import { botSpec, type ExecResult, type VmBackend } from "../../src/vm/index.ts"
+
+export async function guest([command, arg]: string[], stdin: string): Promise<ExecResult> {
+  if (command === "cat") return { code: 0, stdout: stdin, stderr: "" }
+  if (command === "false") return { code: 1, stdout: "", stderr: "" }
+  if (command === "sleep") {
+    await Bun.sleep(Number(arg) * 1000)
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  throw new Error(`Unexpected command ${command}`)
+}
 
 export async function contract(backend: VmBackend, required = false) {
   const { kind } = backend
@@ -13,9 +23,8 @@ export async function contract(backend: VmBackend, required = false) {
     return
   }
 
-  test(`${kind} counts feedback in its own VM without logging observations`, async () => {
-    const spec = botSpec()
-    const vm = await backend.create(JSON.parse(JSON.stringify(spec)))
+  test(`${kind} runs commands without logging stdin and stops idempotently`, async () => {
+    const vm = await backend.create(botSpec())
     const logs: string[] = []
     const trace = (async () => {
       for await (const line of vm.logs()) {
@@ -27,27 +36,23 @@ export async function contract(backend: VmBackend, required = false) {
       expect(vm.id).toBeTruthy()
       expect(vm.status()).toBe("ready")
       const opts = { timeoutMs: 5000 }
-      const stdin = "Résumé missing\nExport is blank\nRésumé missing\n"
+      const stdin = "Hello from stdin\n"
       const echo = vm.exec(["cat"], { ...opts, stdin })
       expect(vm.status()).toBe("running")
       await expect(vm.exec(["cat"], opts)).rejects.toThrow("unavailable")
-      expect(await echo).toEqual({ code: 0, stderr: "", stdout: stdin })
+      const result = await echo
+      expect(result).toEqual({ code: 0, stderr: "", stdout: stdin })
       expect(vm.status()).toBe("ready")
-      expect((await vm.exec(["false"], opts)).code).not.toBe(0)
+      expect(await vm.exec(["false"], opts)).toEqual({ code: 1, stdout: "", stderr: "" })
       if (kind === "firecracker") {
+        console.log("Guest cat:", result.stdout.trim())
         const kernel = await vm.exec(["uname", "-r"], opts)
-        expect(kernel.stdout).toStartWith("6.1.188")
+        expect(kernel.code).toBe(0)
+        expect(kernel.stdout.trim()).toMatch(/^6\.1\.188[\w.+-]*$/)
         console.log("Guest kernel", kernel.stdout.trim())
         const env = await vm.exec(["env"], opts)
         expect(env.stdout.trim()).toBe("LANG=C")
       }
-      const mixed = "\r\nExport failed\r\nExport failed\n"
-      expect(await runRoutine(vm, mixed)).toBe("2 × Export failed")
-      const controls = "\u001b[31mExport\u001b[0m\u0000 \u202efailed\nExport failed"
-      expect(await runRoutine(vm, controls)).toBe("2 × Export failed")
-      const result = await runRoutine(vm, stdin)
-      expect(result).toBe("2 × Résumé missing\n1 × Export is blank")
-      if (kind === "firecracker") console.log(`Feedback routine\n${result}`)
       await vm.stop()
       await vm.stop()
       expect(vm.status()).toBe("stopped")
@@ -58,21 +63,20 @@ export async function contract(backend: VmBackend, required = false) {
     }
     expect(logs).toContain("Guest agent ready")
     expect(logs).toContain("Guest exit code 0")
-    expect(logs.join("\n")).not.toContain("Résumé")
+    expect(logs.join("\n")).not.toContain("Hello from stdin")
     if (kind === "firecracker") {
       expect(logs).toContain("Bot guest booted")
       expect(logs).toContain("Guest stopped cleanly")
     }
   }, 40000)
 
-  test(`${kind} refuses oversized input and caps returned output`, async () => {
+  test(`${kind} caps output at 64 KiB per stream`, async () => {
     const vm = await backend.create(botSpec())
     try {
-      await expect(runRoutine(vm, "é".repeat(32769))).rejects.toThrow("Invalid command")
-      await expect(runRoutine(vm, "\r\n".repeat(32769))).rejects.toThrow("Invalid command")
-      const stdin = "x".repeat(65536)
-      expect((await vm.exec(["cat"], { stdin, timeoutMs: 5000 })).stdout).toEqual(stdin)
-      await expect(runRoutine(vm, stdin)).rejects.toThrow("output limit")
+      const stdin = "é".repeat(32768)
+      const cat = (input: string) => vm.exec(["cat"], { stdin: input, timeoutMs: 5000 })
+      expect((await cat(stdin)).stdout).toBe(stdin)
+      await expect(cat(`${stdin}x`)).rejects.toThrow("output limit")
       expect(vm.status()).toEqual({ failed: "output limit" })
     } finally {
       await vm.destroy()
