@@ -101,7 +101,7 @@ export default Plugin.define({
       })
     }
 
-    const sendInvite = async () => {
+    const sendInvite = async (insecure: boolean) => {
       const route = ctx.ui.router.current()
       try {
         const [info, pairing] = await Promise.all([ctx.client.server.info(), ctx.client.server.pair()])
@@ -110,10 +110,10 @@ export default Plugin.define({
           code: pairing.code,
           expiresInSeconds: pairing.expires_in,
           sessionID: route.type === "session" ? route.sessionID : undefined,
+          insecure,
         })
-        if (!made) return ctx.ui.toast.show({ message: "This server has no address to invite to.", variant: "error" })
         // The line wraps in the dialog, and a wrapped copy can paste as several commands.
-        const copied = ctx.renderer.copyToClipboardOSC52(made.line)
+        const copied = made.kind === "line" && ctx.renderer.copyToClipboardOSC52(made.line)
         const closed = ctx.ui.dialog.alert({
           title: "Invite a teammate",
           message: copied
@@ -184,8 +184,8 @@ export default Plugin.define({
               description: "One line a teammate pastes to join this room with no password",
               group: "Room",
               palette: true,
-              slash: { name: "invite" },
-              run: () => void sendInvite(),
+              slash: { name: "invite", arguments: true },
+              run: (input) => void sendInvite(input?.trim() === "--insecure"),
             },
           ],
         }))
