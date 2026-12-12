@@ -25,7 +25,7 @@ const { client, project, peer } = await server.start()
 const room = await client.session.create({ location: { directory: project } })
 const { location } = room
 const rpc = client.rpc(Together)
-const input = { name: "Scout", job: "Answer train timetable questions." }
+const input = { name: "🦊".repeat(24), job: "Answer train timetable questions." }
 const bot = (await retryUnavailable(() => rpc.createBot(input, { location }))) as Bot
 const [{ id: sessionID }, other] = await Promise.all([
   openBotChat(client, bot, location),
@@ -131,6 +131,16 @@ await client.experimental.session.wait({ sessionID })
 assert(!server.requests.at(-1)?.tools?.some((tool) => tool.function.name === "report_post"))
 const fact = "The last train leaves at 21:37."
 assert.equal(await invoke(client, "memory_write", { text: fact }), "Saved.")
+const authorErrors: string[] = []
+for (const length of [25, 70_000]) {
+  const author = (await rpc.createBot({ ...input, name: "x".repeat(length) }, { location })) as Bot
+  const chat = await openBotChat(client, author, location)
+  await promptBot(client, chat, "Post departures", room.id, firstSeat)
+  await client.experimental.session.wait({ sessionID: chat.id })
+  const result = server.requests.at(-1)?.messages.at(-1)
+  assert.equal(result?.role, "tool")
+  authorErrors.push(result.content)
+}
 const { client: restarted, peer: member } = await server.start()
 assert.equal((await openBotChat(restarted, bot, location)).id, sessionID)
 const { data } = await restarted.message.list({ sessionID, order: "asc" })
@@ -142,12 +152,15 @@ for (const [id, expected] of [
   [second.id, next],
 ] as const) {
   const { messages } = (await member.rpc(Together).snapshot({ room: id }, { location })) as Snapshot
-  assert.equal(messages.length, 1)
+  const lengths = messages.map((m) => [...m.from.name].length)
+  console.log("Stored author lengths after restart", lengths)
+  assert.deepEqual(lengths, [24])
   assert.equal(messages[0].from.name, bot.name)
   assert.equal(reportTitle(messages[0]), expected.title)
   assert.equal(messages[0].text, expected.body.split("\n")[0])
   assert.equal((await member.message.list({ sessionID: id })).data.length, 0)
 }
+for (const error of authorErrors) assert.match(error, /24 characters/)
 console.log("PASS: Both reports survived restart. Each room got only its own card and no coding messages.")
 const reply = data.find((m) => m.type === "assistant")
 assert.equal(reply?.agent, session.agent)

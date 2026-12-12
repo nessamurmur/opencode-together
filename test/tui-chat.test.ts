@@ -132,20 +132,26 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
 
 const dimensions = { width: 160, height: 32 }
 
-test("the terminal distinguishes reports from same-name bots", async () => {
-  const chat = openChat()
-  for (const id of ["a", "b"]) {
-    const from = { ...me, name: "Scout", memberID: `ses_bot_${id.repeat(8)}-0000-4000-8000-${id.repeat(12)}` }
-    const card = { from, at: 10, id, reportTitle: "Departures", text: "On time" }
-    chat.messages.push(card)
-  }
-  await using screen = await testRender(chat.render, dimensions)
-  await screen.flush()
-  expect(screen.captureCharFrame().match(/Report by .*?Scout/g)).toEqual([
-    "Report by #aaaaaaaa Scout",
-    "Report by #bbbbbbbb Scout",
-  ])
-})
+for (const [width, name] of [
+  [24, "Scout"],
+  [34, "Station Announcer"],
+] as const) {
+  test(`the terminal distinguishes reports from same-name bots at ${width} columns`, async () => {
+    const chat = openChat()
+    for (const id of ["a", "b"]) {
+      const from = { ...me, name, memberID: `ses_bot_${id.repeat(8)}-0000-4000-8000-${id.repeat(12)}` }
+      const card = { from, at: 10, id, reportTitle: "Departures", text: "On time" }
+      chat.messages.push(card)
+    }
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain(`Report by #aaaaaaaa ${name}`)
+    expect(screen.captureCharFrame()).toContain(`Report by #bbbbbbbb ${name}`)
+    chat.drag(width)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toMatch(/#aaaaaaaa.*#bbbbbbbb/s)
+  })
+}
 
 test("two reports from one bot each show the author, title and first line", async () => {
   const chat = openChat()
