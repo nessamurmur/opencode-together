@@ -87,16 +87,19 @@ test("Desktop distinguishes reports from same-name bots", () => {
   }
 })
 
-test("Desktop shows the store in order and opens and deletes the selected bot even with duplicate names", async () => {
+test("Desktop checks skill support, shows store order and opens and deletes bots with duplicate names", async () => {
   const dir = await mkdtemp(join(tmpdir(), "desktop-bots-"))
   const store = localBotStore(dir)
   const previous = globalThis.document
   globalThis.document = { body: new Element(), createElement: () => new Element() }
   try {
     const answers = [" Finch ", " Review changes "]
-    let question
+    let question, alert
     const dialogs = {
       prompt: () => answers.shift(),
+      alert: (options) => {
+        alert = options
+      },
       confirm: (options) => {
         question = options
         return true
@@ -104,7 +107,6 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     }
     const rpc = botHandlers(store)
     const listBots = rpc.listBots
-    rpc.listBots = (query) => (query.chatFor ? { bots: [{ id: query.chatFor }] } : listBots(query))
     const sessions = { current: () => ({ server: {} }) }
     const { section, refresh } = botSection({ dialogs, sessions }, rpc, { directory: dir })
     const [header, , , list] = section.children
@@ -123,7 +125,21 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     const before = await saved()
     expect(rows()).toEqual(before)
     const index = before.findIndex(([, job]) => job === "Check links")
-    const [view, remove] = list.children[index].children
+    const [view, skills, remove] = list.children[index].children
+    const selected = (await store.list())[index]
+    await skills.onclick()
+    expect(alert.description).toBe("This server does not support bot skills.")
+    rpc.listBots = () => ({ skills: "" })
+    await skills.onclick()
+    expect(alert.description).toBe("No skills yet.")
+    rpc.listBots = (query) =>
+      query.skillsFor === selected.id
+        ? { skills: "links · Review links" }
+        : query.chatFor
+          ? { bots: [selected] }
+          : listBots(query)
+    await skills.onclick()
+    expect(alert).toEqual({ title: "Finch skills", description: "links · Review links" })
     view.onclick()
     const [opened] = document.body.children
     expect(opened.ariaLabel).toBe("Finch")
@@ -188,7 +204,9 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
       metadata: { botID: bot.id },
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
-        ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
+        ...memoryTools
+          .filter((name) => name !== "skill_write" && name !== "report_post")
+          .map((action) => ({ action, resource: "*", effect: "allow" })),
       ],
     }
     const prompts = []
@@ -256,6 +274,8 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     await press("Enter")
     expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link", ...botGrant }])
     expect(field.value).toBe("")
+    chat.permissions.push({ action: "skill_write", resource: "*", effect: "allow" })
+    chat.permissions.push({ action: "report_post", resource: "*", effect: "allow" })
     const event = (type, delta, sessionID = "shared") =>
       listener({ details: { type, data: { sessionID, assistantMessageID: "reply", delta } } })
     messages.unshift({ type: "user", id: "first", text: "Check this link" })

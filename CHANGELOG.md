@@ -56,6 +56,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - Bots can post report cards in the room that requested them. Report cards accept bot names up to 24 characters long. The short ID stays visible even in a narrow terminal pane. Read the full reports on the bot's **Reports** tab in the terminal or Desktop.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
+
+- Ask a bot to save or revise a skill for its next run. **Chat** shows each `skill_write` call. Duplicate YAML keys leave the saved skill intact. The terminal and Desktop show the bot's skills or tell you if the server lacks skill support.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
 - Project started. Nothing is released yet.
 - The plugin's server part keeps a room per OpenCode session: people can join, see a roster with name, colour and icon, and chat. Chat never reaches the model. There is no UI yet.

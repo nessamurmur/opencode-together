@@ -238,6 +238,11 @@ var init_room = __esm(() => {
 });
 
 // src/bots/rpc.ts
+function skillText(skills) {
+  if (skills === undefined)
+    return "This server does not support bot skills.";
+  return skills || "No skills yet.";
+}
 var object, text, botMethods, memoryTools;
 var init_rpc = __esm(() => {
   object = { type: "object" };
@@ -266,6 +271,7 @@ var init_rpc = __esm(() => {
     "routine_list",
     "routine_pause",
     "routine_delete",
+    "skill_write",
     "report_post"
   ];
 });
@@ -290,12 +296,10 @@ function validPermissions(rules) {
     return false;
   if (rules.length === 1)
     return true;
-  const grants = rules.slice(1);
-  const beforeReports = memoryTools.indexOf("report_post");
-  return (grants.length === memoryTools.length || grants.length === beforeReports) && grants.every((rule, i) => {
-    const name = memoryTools[i];
+  return toolSets.some((names) => rules.length === names.length + 1 && names.every((name, i) => {
+    const rule = rules[i + 1];
     return rule.action === name && rule.effect === "allow" && rule.resource === "*";
-  });
+  }));
 }
 async function openBotChat(client, bot, location, rpc = client.rpc({ id: "together", methods: botMethods, events: {} })) {
   const request = { chatFor: bot.id };
@@ -312,6 +316,7 @@ async function openBotChat(client, bot, location, rpc = client.rpc({ id: "togeth
     throw new Error("This session no longer matches the bot or its permissions.");
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions });
+    session.permissions = [...chat.permissions];
   }
   if (!session.time.archived)
     await client.session.update({ sessionID: session.id, archived: true });
@@ -342,8 +347,15 @@ async function promptBot(client, session, text, room, snapshot) {
   const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
   await rpc.promptBot({ ...grant, sessionID: session.id, text }, { location: session.location });
 }
+var toolSets;
 var init_chat = __esm(() => {
   init_rpc();
+  toolSets = [
+    memoryTools,
+    memoryTools.filter((name) => name !== "report_post"),
+    memoryTools.filter((name) => name !== "skill_write"),
+    memoryTools.filter((name) => name !== "skill_write" && name !== "report_post")
+  ];
 });
 
 // src/desktop/bot-chat.js
@@ -579,7 +591,17 @@ function botSection(ctx, rpc, location) {
     const del = el("button", "", "Delete");
     del.ariaLabel = `Delete ${bot.name}`;
     del.onclick = () => remove(bot);
-    return el("li", "", view, del);
+    const skills = el("button", "", "Skills");
+    skills.ariaLabel = `Skills for ${bot.name}`;
+    skills.onclick = async () => {
+      try {
+        const result = await rpc.listBots({ skillsFor: bot.id }, { location });
+        await dialogs.alert({ title: `${bot.name} skills`, description: skillText(result.skills) });
+      } catch (error) {
+        message.textContent = error?.message ?? String(error);
+      }
+    };
+    return el("li", "", view, skills, del);
   }
   const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
   const focus = (index) => (list.children[index]?.children[0] ?? add).focus();

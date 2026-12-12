@@ -7,6 +7,7 @@ import { withMemory } from "./memory-tools.ts"
 import { type PostCard, withReports } from "./reports-tool.ts"
 import { withRoutines } from "./routines-tools.ts"
 import type { BotGrant, BotList, BotListRequest } from "./rpc.ts"
+import { withSkills } from "./skills-tools.ts"
 import { sshBotStore } from "./ssh-store.ts"
 import { type Bot, type BotStore, localBotStore } from "./store.ts"
 
@@ -86,5 +87,6 @@ export async function setupBots(
 ) {
   const handlers = await withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST)))
   await (await import("./hands.ts")).registerHands(ctx, handlers)
-  return post ? withReports(ctx, handlers, post, canPrompt) : handlers
+  const skills = await withSkills(ctx, handlers)
+  return post ? withReports(ctx, skills, post, canPrompt) : skills
 }

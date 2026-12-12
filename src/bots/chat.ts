@@ -10,17 +10,23 @@ import type { Snapshot } from "../rpc.ts"
 import { type BotGrant, type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
+const toolSets = [
+  memoryTools,
+  memoryTools.filter((name) => name !== "report_post"),
+  memoryTools.filter((name) => name !== "skill_write"),
+  memoryTools.filter((name) => name !== "skill_write" && name !== "report_post"),
+]
+
 function validPermissions(rules: SessionCreateInput["permissions"]) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
   if (rules.length === 1) return true
-  const grants = rules.slice(1)
-  const beforeReports = memoryTools.indexOf("report_post")
-  return (
-    (grants.length === memoryTools.length || grants.length === beforeReports) &&
-    grants.every((rule, i) => {
-      const name = memoryTools[i]
-      return rule.action === name && rule.effect === "allow" && rule.resource === "*"
-    })
+  return toolSets.some(
+    (names) =>
+      rules.length === names.length + 1 &&
+      names.every((name, i) => {
+        const rule = rules[i + 1]
+        return rule.action === name && rule.effect === "allow" && rule.resource === "*"
+      }),
   )
 }
 
@@ -42,6 +48,7 @@ export async function openBotChat(
     throw new Error("This session no longer matches the bot or its permissions.")
   if (rules && chat.permissions && chat.permissions.length > rules.length) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })
+    session.permissions = [...chat.permissions]
   }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
   for (let attempt = 0; ; attempt++) {

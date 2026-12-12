@@ -42,6 +42,12 @@ assert.deepEqual(session.permissions, [
   ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
 ])
 console.log("PASS: Two concurrent opens found one bot session with only bot tool grants.")
+await client.session.update({ sessionID, permissions: session.permissions.slice(0, -2) })
+const upgraded = await openBotChat(client, bot, location)
+const stored = await client.session.get({ sessionID })
+assert.deepEqual(stored.permissions, session.permissions)
+assert.deepEqual(upgraded.permissions, stored.permissions)
+console.log("PASS: Reopening a seven-tool chat returns the same nine grants as the stored session.")
 async function join(client: OpenCodeClient, room: string) {
   const rpc = client.rpc(Together)
   const { location } = await client.session.get({ sessionID: room })
