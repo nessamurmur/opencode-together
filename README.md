@@ -34,7 +34,7 @@ You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the fold
 
 ### On a teammate's machine
 
-Install OpenCode CLI or Desktop and the same plugin in your own config. For the terminal, install `curl` and `jq` too.
+Install OpenCode CLI or Desktop and the same plugin in your own config. Only the shell command needs `curl` and `jq`.
 
 ```sh
 git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
@@ -48,14 +48,16 @@ Without it they can still connect, but they see no roster or chat.
 
 Open the session you want to share. Run `/invite` in the terminal or select **Room** then **Invite** in Desktop. Send one invite privately.
 
-- For a Desktop guest, send the copied link. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
-- For a terminal guest, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog. Send that command.
+- Send the copied link to a terminal or Desktop guest. If your terminal blocks clipboard access, copy the **Desktop link** from the dialog.
+- If a guest prefers a shell command, choose **Copy terminal command** in Desktop or copy the **Terminal** command as one line from the terminal dialog.
 
 The command contains the same link. Once a guest joins, neither works again. If the code expires or someone uses it first, ask for a new invite.
 
 ### Join from the terminal
 
-Check that you trust the host and review the command. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
+In OpenCode, run `/join <link>` with the full invite link. OpenCode saves the command in your local prompt history. Check the server address before you confirm. Run `/exit` to return to your original terminal UI.
+
+If the host sent a shell command, review it first. Paste it into `bash` or `sh` and press Enter. It pairs with the server and opens the host's session in OpenCode. Only OpenCode receives the guest credential in `OPENCODE_PASSWORD`.
 
 ### Join from Desktop
 
