@@ -86,7 +86,9 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
 
-Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** and **Diff** do not show session data yet.
+Open **Summary** in Desktop or the terminal to edit one draft together, see who is editing, and send it to the agent. **Plan** does not show session data yet.
+
+Open **Diff** to see each file the session changed and how many lines it added or removed. The list updates as the agent works.
 
 ### Send a chat summary to the agent
 

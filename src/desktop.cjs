@@ -830,6 +830,73 @@ ${line}`;
   return { kind: "line", line, terminal, summary, message };
 }
 
+// src/diff-files.ts
+function diffRows(files) {
+  return files.map(({ file, additions, deletions }) => `+${additions} -${deletions}  ${file}`);
+}
+function watchDiff(client, sessionID, show) {
+  const controller = new AbortController;
+  const { signal } = controller;
+  let latest = 0;
+  const failed = "Could not load changes.";
+  const endpoint = async (order) => {
+    const { data } = await client.message.list({ sessionID, type: "user", limit: 1, order }, { signal });
+    return data[0]?.id;
+  };
+  async function refresh() {
+    const request = ++latest;
+    let text;
+    try {
+      const [from, to] = await Promise.all([endpoint("asc"), endpoint("desc")]);
+      if (signal.aborted || request !== latest)
+        return;
+      const files = from && to ? await client.session.diff({ sessionID, from, to, context: 0 }, { signal }) : [];
+      text = diffRows(files).join(`
+`) || "No changes to show";
+    } catch {
+      text = failed;
+    }
+    if (!signal.aborted && request === latest)
+      show(text);
+  }
+  async function listen() {
+    const events = client.event.subscribe({ types: ["session.step.ended", "session.execution.succeeded"], signal });
+    for await (const event of events) {
+      if (event.type !== "server.connected" && event.data.sessionID === sessionID)
+        refresh();
+    }
+  }
+  show("Loading changes…");
+  listen().catch(() => {
+    if (!signal.aborted)
+      show(failed);
+  });
+  refresh();
+  return () => controller.abort();
+}
+
+// src/desktop/diff.js
+init_dom();
+function diffPage(session, onCleanup) {
+  const page = el("div", "page log");
+  page.style.whiteSpace = "pre-wrap";
+  page.style.overflowWrap = "anywhere";
+  page.style.fontFamily = "monospace";
+  let stop;
+  page.addEventListener("together-diff", () => {
+    if (page.hidden) {
+      stop?.();
+      stop = undefined;
+    } else {
+      stop ??= watchDiff(session.server.client, session.id, (text) => {
+        page.textContent = text;
+      });
+    }
+  });
+  onCleanup(() => stop?.());
+  return page;
+}
+
 // src/desktop/panel.js
 init_dom();
 
@@ -879,6 +946,7 @@ function tabStrip(pages, onSelect) {
       buttons[index].focus();
     if (!pages.Summary.hidden)
       pages.Summary.dispatchEvent(new Event("together-summary", { bubbles: true }));
+    pages.Diff.dispatchEvent(new Event("together-diff"));
     onSelect(index);
   }
   return { tabs, select };
@@ -975,7 +1043,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     Chat: chat,
     Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
     Plan: notice("No plan to show", "Session tasks aren't available here yet."),
-    Diff: notice("No changes to show", "Session changes aren't available here yet.")
+    Diff: diffPage(seat.session, onCleanup)
   };
   let expanded = false;
   let pinned = true;
@@ -1447,7 +1515,7 @@ var plugin_default = withHost({
       const server = session.server;
       const summary = summaryRoom(session);
       const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } });
-      const seat = { room, summary, drafts, key: session.key };
+      const seat = { room, session, summary, drafts, key: session.key };
       let history;
       setCount(0);
       room.subscribe(({ messages, members, status }) => {

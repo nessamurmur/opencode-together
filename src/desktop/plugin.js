@@ -42,7 +42,7 @@ export default withHost({
         const server = session.server
         const summary = summaryRoom(session)
         const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } })
-        const seat = { room, summary, drafts, key: session.key }
+        const seat = { room, session, summary, drafts, key: session.key }
         let history
         setCount(0)
         room.subscribe(({ messages, members, status }) => {
