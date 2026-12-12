@@ -89,8 +89,9 @@ export async function setupBots(
   post?: PostCard,
   canPrompt: (grant: BotGrant) => boolean = () => false,
 ) {
-  const handlers = await withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST)))
+  const handlers = await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST))
   await (await import("./hands.ts")).registerHands(ctx, handlers)
   const skills = await withSkills(ctx, handlers)
-  return post ? withReports(ctx, skills, post, canPrompt) : skills
+  const reports = post ? await withReports(ctx, skills, post, canPrompt) : skills
+  return withRoutines(ctx, reports)
 }
