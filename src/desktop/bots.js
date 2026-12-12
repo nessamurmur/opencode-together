@@ -1,4 +1,5 @@
 import { botMethods } from "../bots/rpc.ts"
+import { botChat } from "./bot-chat.js"
 import { el } from "./dom.js"
 import { retryUnavailable } from "./room.js"
 
@@ -16,6 +17,21 @@ const css = `
   & .bot{flex:1;text-align:left;min-width:0}
   & .bot span{display:block}
   & footer{white-space:pre-wrap}
+}
+.together-bot-chat[open]{
+  width:min(660px,92vw);height:580px;max-height:90vh;margin:auto;padding:22px;gap:12px;
+  background:var(--background-base);border-radius:14px;font-size:14px;line-height:1.5;
+  &::backdrop{background:#0006}
+  & strong{font-size:18px}
+  & strong,& .job{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & button{padding-inline:10px}
+  & [aria-pressed=true]{font-weight:600;box-shadow:inset 0 -2px currentColor}
+  & :focus-visible{outline:2px solid currentColor}
+  & .chat:not([hidden]){display:flex;flex-direction:column;gap:12px;min-height:0;flex:1}
+  & .log,& .empty{flex:1;overflow:auto}
+  & .log p{white-space:pre-wrap;margin-bottom:10px}
+  & input{width:100%;padding:9px;border-radius:6px;border:1px solid currentColor;margin-top:6px}
+  & footer,& .job{color:var(--text-base)}
 }
 `
 
@@ -36,8 +52,10 @@ export function botSection(ctx, rpc, location) {
   )
   section.ariaLabel = "Bots"
   const { dialogs } = ctx
+  const { client, data } = ctx.sessions.current().server
   let bots = []
   let busy = false
+  let dialog
 
   async function create() {
     const name = (await dialogs.prompt({ title: "Bot name" }))?.trim()
@@ -57,7 +75,9 @@ export function botSection(ctx, rpc, location) {
 
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job))
-    view.onclick = () => dialogs.alert({ title: bot.name, description: bot.job })
+    view.onclick = () => {
+      dialog = botChat({ client, data, rpc, location, bot })
+    }
     const del = el("button", "", "Delete")
     del.ariaLabel = `Delete ${bot.name}`
     del.onclick = () => remove(bot)
@@ -67,7 +87,7 @@ export function botSection(ctx, rpc, location) {
   const selected = () => Array.from(list.children).findIndex((item) => item.contains(document.activeElement))
   const focus = (index) => (list.children[index]?.children[0] ?? add).focus()
   async function refresh(change) {
-    if (busy) return
+    if (busy || dialog?.open) return
     busy = true
     message.textContent = ""
     try {
@@ -85,7 +105,7 @@ export function botSection(ctx, rpc, location) {
       message.textContent = error?.message ?? String(error)
     } finally {
       busy = false
-      hint.textContent = bots.length ? "↑↓ select    n new    d delete    esc back" : "n new    esc back"
+      hint.textContent = bots.length ? "↑↓ select    enter open    n new    d delete    esc back" : "n new    esc back"
     }
   }
 
@@ -104,7 +124,7 @@ export function botSection(ctx, rpc, location) {
     event.preventDefault()
     event.stopPropagation()
   }
-  return { section, refresh: () => refresh() }
+  return { section, refresh: () => refresh(), close: () => dialog?.close() }
 }
 
 export function sessionList(node) {
@@ -138,12 +158,13 @@ export function registerBots(ctx) {
     () => botTarget(ctx, sidebar()),
     ({ list, client, location }) => {
       const rpc = client.rpc({ id: "together", methods: botMethods, events: {} })
-      const { section, refresh } = botSection(ctx, rpc, location)
+      const { section, refresh, close } = botSection(ctx, rpc, location)
       list.before(section)
       void refresh()
       window.addEventListener("focus", refresh)
       onCleanup(() => {
         window.removeEventListener("focus", refresh)
+        close()
         section.remove()
       })
     },
