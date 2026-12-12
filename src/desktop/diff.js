@@ -6,13 +6,22 @@ export function diffPage(session, onCleanup) {
   page.style.whiteSpace = "pre-wrap"
   page.style.overflowWrap = "anywhere"
   page.style.fontFamily = "monospace"
-  let stop, title
+  let stop, title, tab
+  function fromTab(event) {
+    if (!event.defaultPrevented) page.onkeydown(event)
+  }
+  function close() {
+    tab?.removeEventListener("keydown", fromTab)
+    stop?.()
+    stop = undefined
+  }
   function draw(view) {
     page.onkeydown = (event) => {
       const key = { ArrowUp: "up", ArrowDown: "down", Enter: "return", ArrowLeft: "left" }[event.key]
       if (key && view.key?.(key)) {
         event.preventDefault()
         event.stopPropagation()
+        page.focus()
       }
     }
     const scrollTop = title === view.title ? page.scrollTop : 0
@@ -48,14 +57,12 @@ export function diffPage(session, onCleanup) {
     page.scrollTop = scrollTop
   }
   page.addEventListener("together-diff", () => {
-    if (page.hidden) {
-      stop?.()
-      stop = undefined
-    } else {
-      page.focus()
-      stop ??= watchDiff(session.server.client, session.id, draw)
-    }
+    if (page.hidden) return close()
+    if (stop) return
+    tab = document.activeElement
+    tab?.addEventListener("keydown", fromTab)
+    stop = watchDiff(session.server.client, session.id, draw)
   })
-  onCleanup(() => stop?.())
+  onCleanup(close)
   return page
 }
