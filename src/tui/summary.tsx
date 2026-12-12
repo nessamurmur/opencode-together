@@ -1,21 +1,27 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { TextareaRenderable } from "@opentui/core"
-import { type Accessor, createEffect, createSignal, onCleanup, Show } from "solid-js"
-import type { RoomKey } from "../rpc.ts"
+import { type Accessor, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
+import type { RoomKey, SummaryEvent } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, muted, NO_ROOM, PANEL, press } from "./shared.ts"
-import { summarize } from "./summarize.ts"
+import { writeSummary } from "./summarize.ts"
+import { createDraft, type DraftState, moveCursor } from "./summary-diff.ts"
 import type { RoomTab } from "./tabs.tsx"
 import type { View } from "./view.ts"
 
-export type Draft = { text: string; finish: (value?: string) => void }
+export type Draft = {
+  text: string
+  readonly editors?: string
+  readonly note?: string
+  readonly sentBy?: string
+  finish: (value?: string) => void
+}
 
 export function createSummary({
   ctx,
   view,
   seat,
-  name,
   location,
   select,
 }: {
@@ -29,85 +35,154 @@ export function createSummary({
   const [draft, setDraft] = createSignal<Draft>()
   const [writing, setWriting] = createSignal(false)
 
-  const editSummary = (text: string) =>
-    new Promise<string | undefined>((done) => {
-      setDraft({
-        text,
-        finish(value) {
-          setDraft(undefined)
-          done(value)
-        },
-      })
-    })
+  let active: ReturnType<typeof createDraft> | undefined
+  let opening: { owner: Seat; ready: Promise<void> } | undefined
 
-  const sendSummary = async () => {
+  const report = (error: unknown) => ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
+
+  const open = async (owner: Seat, room: RoomKey) => {
+    const initial = await owner.open()
+    if (owner !== seat()) return
+    active?.stop()
+    const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
+    const editor = createDraft(owner, initial, render, report)
+    active = editor
+    editor.resync()
+    setDraft({
+      get text() {
+        return state().text
+      },
+      set text(text) {
+        editor.change(text)
+      },
+      get editors() {
+        return state()
+          .summary.editors.map((member) => member.name)
+          .join(", ")
+      },
+      get sentBy() {
+        return state().summary.sentBy?.name
+      },
+      get note() {
+        return state().note
+      },
+      finish(value) {
+        if (value !== undefined) return editor.send()
+        const route = ctx.ui.router.current()
+        if (route.type === "session" && route.sessionID === room) return
+        editor.stop()
+        active = undefined
+        setDraft(undefined)
+      },
+    })
+  }
+
+  const sendSummary = async (mode?: "visit") => {
     const current = view()
+    const owner = seat()
     const route = ctx.ui.router.current()
-    if (current.status !== "joined" || route.type !== "session" || route.sessionID !== current.room)
+    if (!owner || current.status !== "joined" || route.type !== "session" || route.sessionID !== current.room)
       return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
-    select("Summary")
-    if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
-    setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
-    if (draft() || writing()) return
+    if (mode !== "visit") {
+      select("Summary")
+      if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
+      setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
+    }
+    if (!draft() || draft()?.sentBy) {
+      if (opening?.owner !== owner) {
+        const ready = open(owner, current.room)
+          .catch(report)
+          .finally(() => {
+            if (opening?.owner === owner) opening = undefined
+          })
+        opening = { owner, ready }
+      }
+      await opening.ready
+    }
+    const target = draft()
+    if (mode === "visit" || owner !== seat() || !target || target.text || writing()) return
     if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
+    setWriting(true)
     try {
-      setWriting(true)
-      const owner = seat()
       const where = await location(current.room)
       if (!where) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
       const picked = ctx.ui.model.current()
-      const outcome = await summarize({
+      const text = await writeSummary({
         client: ctx.client,
-        sessionID: current.room,
         location: where,
-        from: current.members.find((member) => member.memberID === current.me)?.name ?? name() ?? "someone",
         lines: current.messages.map((message) => ({ name: message.from.name, text: message.text })),
         option: ctx.options.summaryModel,
         sessionModel:
           ctx.data.session.get(current.room)?.model ??
           (picked && { providerID: picked.providerID, id: picked.modelID }),
-        edit: (text) => (owner === seat() ? editSummary(text) : Promise.resolve(undefined)),
       })
-      if (outcome.kind === "failed")
-        ctx.ui.toast.show({
-          message: `Couldn't write a summary, so nothing was sent. ${outcome.reason}`,
-          variant: "error",
-        })
+      if (target === draft() && !target.sentBy && !target.text) target.text = text
     } catch (error) {
-      ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
+      report(new Error(`Couldn't write a summary, so nothing was sent. ${rpcMessage(error)}`))
     } finally {
       setWriting(false)
     }
   }
 
-  return { draft, writing, sendSummary }
+  return {
+    draft,
+    writing,
+    sendSummary,
+    receive(event: SummaryEvent) {
+      const current = view()
+      if (current.status === "joined" && current.room === event.room) active?.receive(event.summary)
+    },
+    resync: () => active?.resync(),
+  }
 }
 
 export function Summary(props: {
   ctx: Plugin.Context
   draft?: Draft
   writing: boolean
-  summarize: () => void
+  summarize: (mode?: "visit") => void
   focused: boolean
   mount: (editor?: TextareaRenderable) => void
 }) {
   const { ctx } = props
   const theme = ctx.theme
+  onMount(() => void props.summarize("visit"))
   return (
     <Show
       when={props.draft}
       keyed
       fallback={
         <box paddingY={1} gap={1}>
-          <text fg={theme.text.base}>Review the decisions and next step before sending anything to the agent.</text>
-          <text fg={muted(ctx)}>A separate model reads the room chat to write a draft.</text>
           <text fg={accent(ctx)} ref={press(props.summarize)}>
-            <b>{props.writing ? "Writing a summary…" : "[Summarize chat · Enter]"}</b>
+            Summarize chat · Enter
           </text>
         </box>
       }
     >
-      {(draft: Draft) => <SummaryEditor ctx={ctx} draft={draft} focused={props.focused} mount={props.mount} />}
+      {(draft: Draft) => (
+        <Show
+          when={!draft.sentBy}
+          fallback={
+            <box gap={1} paddingY={1} flexGrow={1}>
+              <text fg={accent(ctx)}>
+                <b>Sent by {draft.sentBy}</b>
+              </text>
+              <scrollbox>
+                <text fg={theme.text.base}>{draft.text}</text>
+              </scrollbox>
+            </box>
+          }
+        >
+          <SummaryEditor
+            ctx={ctx}
+            draft={draft}
+            focused={props.focused}
+            mount={props.mount}
+            writing={props.writing}
+            summarize={props.summarize}
+          />
+        </Show>
+      )}
     </Show>
   )
 }
@@ -115,6 +190,8 @@ export function Summary(props: {
 function SummaryEditor(props: {
   ctx: Plugin.Context
   draft: Draft
+  writing: boolean
+  summarize: () => void
   focused: boolean
   mount: (editor?: TextareaRenderable) => void
 }) {
@@ -122,13 +199,30 @@ function SummaryEditor(props: {
   let editor: TextareaRenderable
   onCleanup(() => props.mount())
   createEffect(() => {
+    const after = draft.text
+    const before = editor.plainText
+    if (before === after) return
+    const index = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
+    editor.setText(after)
+    editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(moveCursor(before, after, index))
+  })
+  createEffect(() => {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
   })
   return (
     <box gap={1} paddingY={1} flexGrow={1} minHeight={0}>
       <text fg={ctx.theme.text.base}>
-        <b>Review your draft</b> · Only this text goes to the agent.
+        <b>Editing</b> · {draft.editors}
       </text>
+      <Show when={draft.note}>
+        <text fg={accent(ctx)}>{draft.note}</text>
+      </Show>
+      <Show when={!draft.text}>
+        <text fg={muted(ctx)}>Type together or let a separate model summarize the room chat.</text>
+        <text fg={accent(ctx)} ref={press(props.summarize)}>
+          <b>{props.writing ? "Writing a summary…" : "[Summarize chat · Enter]"}</b>
+        </text>
+      </Show>
       <textarea
         ref={(value: TextareaRenderable) => {
           editor = value
@@ -138,7 +232,7 @@ function SummaryEditor(props: {
         focusedBackgroundColor={ctx.theme.background.raised.high}
         initialValue={draft.text}
         onContentChange={() => {
-          draft.text = editor.plainText
+          if (editor.plainText !== draft.text) draft.text = editor.plainText
         }}
         textColor={ctx.theme.text.base}
         focusedTextColor={ctx.theme.text.base}
@@ -149,9 +243,9 @@ function SummaryEditor(props: {
           { name: "return", action: "submit" },
           { name: "return", shift: true, action: "newline" },
         ]}
-        onSubmit={() => draft.finish(editor.plainText)}
+        onSubmit={() => (editor.plainText ? draft.finish(editor.plainText) : props.summarize())}
       />
-      <text fg={accent(ctx)}>Enter sends · Shift+Enter new line · Esc cancels</text>
+      <text fg={accent(ctx)}>{draft.text && "Enter sends · "}Shift+Enter new line · Esc leaves</text>
     </box>
   )
 }

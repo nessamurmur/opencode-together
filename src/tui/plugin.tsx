@@ -1,7 +1,7 @@
 import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
-import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
+import type { ChatEvent, PresenceEvent, RoomKey, SummaryEvent } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { createChat } from "./chat.tsx"
 import { invite } from "./invite.ts"
@@ -92,7 +92,9 @@ export default Plugin.define({
             seat?.apply({ type: "presence", event: event.data as unknown as PresenceEvent }),
           )
           const offChat = rpc.events.on("chat", (event) => heard(event.data as unknown as ChatEvent))
+          const offSummary = rpc.events.on("summary", (event) => summary.receive(event.data as unknown as SummaryEvent))
           return () => {
+            offSummary()
             offPresence()
             offChat()
           }
@@ -106,6 +108,7 @@ export default Plugin.define({
             unlisten()
             unlisten = listen()
             void seat?.resync()
+            summary.resync()
           }),
         )
         // Panel-scoped shortcuts stop working while the session prompt has focus.

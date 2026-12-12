@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
+
 - Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. Terminal guests can paste a one-line command that uses the same link and opens the shared session.
 
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
