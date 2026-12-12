@@ -19,10 +19,12 @@ type request struct {
 
 const project = "project"
 
+var commandEnv = []string{"LANG=C"}
+
 func run(q request, out *json.Encoder) error {
 	cmd := exec.Command(busybox, q.Cmd...)
 	cmd.Dir = project
-	cmd.Env = []string{"LANG=C"}
+	cmd.Env = commandEnv
 	cmd.Stdin = strings.NewReader(q.Stdin)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
