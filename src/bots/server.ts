@@ -76,5 +76,8 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
   }
 }
 
-export const setupBots = async (ctx: Plugin.Context) =>
-  withSkills(ctx, await withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST))))
+export async function setupBots(ctx: Plugin.Context) {
+  const handlers = await withRoutines(ctx, await withMemory(ctx, botHandlers(process.env.OPENCODE_TOGETHER_BOT_HOST)))
+  await (await import("./hands.ts")).registerHands(ctx, handlers)
+  return withSkills(ctx, handlers)
+}
