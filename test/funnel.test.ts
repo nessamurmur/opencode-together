@@ -6,19 +6,21 @@ import { join } from "node:path"
 import { hostChoices, startHost } from "../src/host.ts"
 import { parseInvite } from "../src/invite-link.ts"
 
-function fixture({ state = "Running", code = "A".repeat(22), unavailable = false } = {}) {
+function fixture({ state = "Running", code = "", unavailable = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "funnel-"))
   const executable = (name: string, source: string) =>
     writeFileSync(join(dir, name), `#!${process.execPath}\n${source}`, { mode: 0o700 })
   executable(
     "opencode",
     `
+    import { randomBytes } from "node:crypto"
     const server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       websocket: { message(ws, data) { ws.send(data) } },
       fetch(req, server) {
         if (server.upgrade(req)) return
-        return Response.json(req.url.endsWith("/session") ? { data: { id: "ses_room" } } : { code: "${code}" })
+        if (req.url.endsWith("/session")) return Response.json({ data: { id: "ses_room" } })
+        return Response.json({ code: "${code}" || randomBytes(16).toString("base64url") })
       }
     })
     console.log(JSON.stringify({ url: server.url.origin }))
@@ -73,8 +75,22 @@ test.serial("hosting a room leaves Tailscale alone by default", async () => {
   expect(fake.calls()).toEqual([])
 })
 
-test.serial("only the guest invite uses Funnel, and turning it off keeps the room open", async () => {
+test.serial("a fresh Funnel invite keeps the same room", async () => {
   await using fake = fixture()
+  const room = await fake.host(true)
+  const first = parseInvite(room.line)
+  const next = parseInvite(await room.inviteGuest())
+  assert(first && next)
+  expect(next.origin).toBe("https://host.example.ts.net:443")
+  expect(next.sessionID).toBe(first.sessionID)
+  expect(next.code).not.toBe(first.code)
+  await room.funnel?.stop()
+  await expect(room.inviteGuest()).rejects.toThrow(/Funnel/)
+  expect(parseInvite(await room.pair())?.origin).toStartWith("http://127.0.0.1:")
+})
+
+test.serial("only the guest invite uses Funnel, and turning it off keeps the room open", async () => {
+  await using fake = fixture({ code: "A".repeat(22) })
   const room = await fake.host(true)
   expect(parseInvite(room.line)).toEqual({
     origin: "https://host.example.ts.net:443",
