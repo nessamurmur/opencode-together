@@ -68,7 +68,7 @@ Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `e
 
 The session sidebar and `/room` list the people in the room. To chat while the agent works, use these terminal commands.
 
-- **Room chat** (Ctrl+Alt+R or `/chat`) toggles the pane. At 108 columns or wider, drag the divider to resize it. If the session would have fewer than 50 columns, or the terminal is narrower than 108, chat takes the whole screen.
+- **Room chat** (Ctrl+Alt+R or `/chat`) toggles the pane. Drag the divider to resize it. Chat takes the whole screen if the two panes have fewer than 108 columns available or the session would have fewer than 50. Vertical tabs count against the available space.
 - **Message the room** (Ctrl+Alt+M) puts the cursor in chat. If your terminal intercepts either shortcut, find both commands in the command palette (Ctrl+P).
 - Enter sends, Shift+Enter starts a new line and Esc returns to the prompt. Each room keeps its own draft. You can also send with `/chat <message>` from the prompt.
 - A line like **room 2 · 3 new** above the prompt counts unread messages. Scroll to the bottom of chat to clear it. Page Up and Page Down scroll while you type in chat.

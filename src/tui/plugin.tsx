@@ -2,7 +2,7 @@ import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
 import type { ScrollBoxRenderable, TextareaRenderable, TextRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { invite } from "./invite.ts"
@@ -447,11 +447,15 @@ export function Chat(props: {
   // Disk writes can finish out of order when a whole line arrives in one keystroke burst.
   let saved = Promise.resolve()
   const persist = (text: string, previous?: string) => {
-    saved = saved.then(() =>
-      save((d) => {
-        if (previous === undefined || previous === d.text) d.text = text
-      }),
-    )
+    saved = saved
+      .then(() =>
+        save((d) => {
+          if (previous === undefined || previous === d.text) d.text = text
+        }),
+      )
+      .catch(() => {
+        ctx.ui.toast.show({ message: "Couldn't save the room draft.", variant: "error" })
+      })
   }
   let sending = false
   const submit = async () => {
@@ -464,9 +468,17 @@ export function Chat(props: {
     if (!field.isDestroyed && field.plainText === text) field.clear()
     persist("", text)
   }
+  const [splitWidth, setSplitWidth] = createSignal<number>()
+  onMount(() => {
+    // OpenCode lays the split out beside vertical tabs, which can resize independently of either pane.
+    const split = ctx.renderer.root.findDescendantById("session-pane")?.parent
+    if (!split) return
+    const measure = () => setSplitWidth(split.width)
+    ctx.renderer.on("frame", measure)
+    onCleanup(() => ctx.renderer.off("frame", measure))
+  })
   createEffect(() => {
-    // The host owns the drag handle. Only the presentation can be changed by a plugin.
-    const width = dimensions().width
+    const width = splitWidth() ?? dimensions().width
     if (!props.fullscreen && props.width > terminalLayout(width, props.width).chat) {
       // A terminal resize updates the pane and screen in separate passes.
       const timer = setTimeout(() => props.takeover(), 50)
@@ -504,7 +516,7 @@ export function Chat(props: {
         <For each={members().people}>
           {(member) => (
             <text fg={theme.text.base} wrapMode="none" truncate>
-              [{member.initial}] {member.name}
+              {member.icon} {member.initial} {member.name}
               {member.memberID === room()?.me ? " (you)" : ""}
             </text>
           )}
@@ -558,7 +570,7 @@ export function Chat(props: {
                   <Show when={header()}>
                     <box flexDirection="row" gap={1}>
                       <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
-                        <b>{`[${m.from.initial}] ${mine() ? "You" : m.from.name}`}</b>
+                        <b>{`${m.from.icon} ${m.from.initial} ${mine() ? "You" : m.from.name}`}</b>
                       </text>
                       <text fg={muted()} flexShrink={0}>
                         {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
