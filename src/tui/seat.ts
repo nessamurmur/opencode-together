@@ -3,7 +3,8 @@
 import type { LocationRef } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
 import { BEAT_MS, type Credentials } from "../presence.ts"
-import type { Joined, RoomKey, Snapshot } from "../rpc.ts"
+import type { Joined, RoomKey, Snapshot, Summary } from "../rpc.ts"
+import type { TextChange } from "../shared-text.ts"
 import { type Step, step, type View } from "./view.ts"
 
 type Call<Input> = (input: Input, options: { readonly location: LocationRef }) => Promise<unknown>
@@ -14,7 +15,10 @@ export type SeatRpc = {
   readonly leave: Call<Credentials>
   readonly beat: Call<Credentials>
   readonly say: Call<Credentials & { readonly text: string }>
-  readonly snapshot: Call<{ readonly room: RoomKey }>
+  readonly open?: Call<Credentials>
+  readonly update?: Call<Credentials & { draftID: string } & TextChange>
+  readonly send?: Call<Credentials & { draftID: string }>
+  readonly snapshot: Call<Credentials>
 }
 
 export type SeatOptions = {
@@ -31,6 +35,10 @@ export type Seat = {
   readonly apply: (next: Step) => void
   readonly resync: () => Promise<void>
   readonly say: (text: string) => Promise<void>
+  readonly open: () => Promise<Summary>
+  readonly update: (draftID: string, change: TextChange) => Promise<Summary>
+  readonly send: (draftID: string) => Promise<Summary>
+  readonly snapshot: () => Promise<Snapshot>
   readonly rename: (name: string | undefined) => Promise<void>
   readonly stop: () => Promise<void>
 }
@@ -98,6 +106,8 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
     }
   }
 
+  const snapshot = () => asMember(rpc.snapshot, {}) as Promise<Snapshot>
+
   const resync = async () => {
     const attempt = generation
     const seat = credentials
@@ -109,21 +119,22 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
       return
     }
     // A snapshot that fails leaves the live view alone; the next beat or event catches up.
-    const snapshot = (await rpc.snapshot({ room }, at).catch(() => undefined)) as Snapshot | undefined
-    if (snapshot && !stale(attempt)) emit({ type: "snapshot", snapshot })
+    const latest = await snapshot().catch(() => undefined)
+    if (latest && !stale(attempt)) emit({ type: "snapshot", snapshot: latest })
   }
 
-  const say = async (text: string) => {
+  const asMember = async <T extends object>(call: Call<Credentials & T> | undefined, input: T) => {
     const seat = credentials
     if (!seat) throw new Error("Not in the room yet")
+    if (!call) throw new Error("Summary is unavailable")
     try {
-      await rpc.say({ ...seat, text }, at)
+      return await call({ ...input, ...seat }, at)
     } catch (error) {
-      if (stopped || !isNotMember(error)) throw error
+      if (stopped || seat !== credentials || !isNotMember(error)) throw error
       await rejoin()
       const rejoined = credentials
       if (!rejoined) throw error
-      await rpc.say({ ...rejoined, text }, at)
+      return call({ ...input, ...rejoined }, at)
     }
   }
 
@@ -140,7 +151,19 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
   }
 
   void rejoin()
-  return { apply: emit, resync, say, rename, stop }
+  return {
+    apply: emit,
+    resync,
+    say: async (text) => {
+      await asMember(rpc.say, { text })
+    },
+    open: () => asMember(rpc.open, {}) as Promise<Summary>,
+    update: (draftID, change) => asMember(rpc.update, { ...change, draftID }) as Promise<Summary>,
+    send: (draftID) => asMember(rpc.send, { draftID }) as Promise<Summary>,
+    snapshot,
+    rename,
+    stop,
+  }
 }
 
 export const rpcMessage = (error: unknown): string =>

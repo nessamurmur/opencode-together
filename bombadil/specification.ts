@@ -14,7 +14,30 @@ const ESCAPE = "\u001b"
 const CHAT = /^\/chat (bmb[a-z0-9]{6})$/
 const COMMAND = /^\/(chat|room)( bmb[a-z0-9]{6})?$/
 
+const botSteps = [
+  [ME, "/bots"],
+  ["Manage bots", ENTER],
+  ["No bots yet", "n"],
+  ["Bot name", "Scout"],
+  ["Scout", ENTER],
+  ["One job for Scout", "Check links"],
+  ["Check links", ENTER],
+  ["▶ Scout", ENTER],
+  ["[Chat]", "\t"],
+  ["[Routines]", "\t"],
+  ["[Computer]", "\t"],
+  ["[Reports]", "\t"],
+  ["[Chat]", `${ESCAPE}4`],
+  ["[Reports]", `${ESCAPE}2`],
+  ["[Routines]", `${ESCAPE}3`],
+  ["[Computer]", `${ESCAPE}1`],
+  ["[Chat]", ESCAPE],
+  ["▶ Scout", ESCAPE],
+] as const
+let botStep = 0
+
 type Screen = {
+  botKeys: string | null
   /** The prompt box, with the command list when it is open above it. */
   prompt: string
   /** The line of the prompt box the cursor is on. */
@@ -71,13 +94,18 @@ const screen = extract((state): Screen => {
   const cursor = state.cursor.position.row
   const action = state.lastAction
   const typed = action && "TypeText" in action ? action.TypeText : null
+  const step = botSteps[botStep]
+  if (step && typed === step[1]) botStep++
+  const waiting = botSteps[botStep]
+  const botKeys = waiting && !all.some((line) => line.includes(waiting[0])) ? "" : (waiting?.[1] ?? null)
   const tab = side.match(/\[(Chat|Summary|Plan|Diff)\]/)?.[1] ?? null
-  if (typed?.startsWith(ESCAPE) && typed.length === 2)
+  if (!step && typed?.startsWith(ESCAPE) && typed.length === 2)
     pendingTab = ["Chat", "Summary", "Plan", "Diff"][Number(typed[1]) - 1]
-  else if (typed !== null) expected = afterKeys(expected, typed)
+  else if (!step && typed !== null) expected = afterKeys(expected, typed)
   if (tab === pendingTab || !side.includes("Room · ")) pendingTab = undefined
   const input = bottom >= 0 && inPrompt(cursor) ? text(rows[cursor], 3, width).trim() : ""
   return {
+    botKeys,
     prompt,
     input,
     transcript: rows
@@ -149,6 +177,28 @@ const typedChat = () => CHAT.exec(screen.current.input)?.[1] ?? null
 const pressedEnter = () => screen.current.typed === ENTER
 
 const otherTab = () => screen.current.tab !== null && screen.current.tab !== "Chat"
+
+export const botTabsReachable = eventually(() => screen.current.botKeys === null && meInRoom()).within(45, "seconds")
+
+export const botTabShowsOnlyItsEmptyState = always(() => {
+  const { side } = screen.current
+  if (!side.includes("Routines") && !side.includes("Reports")) return true
+  const selected = side.match(/\[(Chat|Routines|Computer|Reports)\]/g)
+  const empty = {
+    "[Chat]": "No messages yet.",
+    "[Routines]": "No routines yet.",
+    "[Computer]": "No computer running.",
+    "[Reports]": "No reports yet.",
+  }
+  return (
+    side.includes("Scout") &&
+    side.includes("Check links") &&
+    /Chat\]? +\[?Routines\]? +\[?Computer\]? +\[?Reports/.test(side) &&
+    selected?.length === 1 &&
+    Object.entries(empty).every(([name, message]) => side.includes(message) === (selected[0] === name)) &&
+    !side.includes("Message the room")
+  )
+})
 
 export const tabsInOrder = always(
   () =>
@@ -245,6 +295,9 @@ const typing = () =>
   !otherTab() && !screen.current.inChat && screen.current.ready && screen.current.settled && !screen.current.dialog
 const type = (pattern: string) => actions(() => [{ TypeText: { Regexp: pattern } }])
 
+export const visitBot = actions(() => [{ TypeText: { Regexp: screen.current.botKeys ?? "" } }]).when(
+  () => screen.current.botKeys !== null,
+)
 export const explore = weighted([
   [2, type(`${ESCAPE}[234]`).when(() => typing() && !expected && screen.current.tab === "Chat" && meInRoom())],
   [8, type(`${ESCAPE}1`).when(() => otherTab() && !pendingTab)],
@@ -263,4 +316,4 @@ export const explore = weighted([
   ],
   [3, type(ESCAPE).when(() => screen.current.ready && screen.current.dialog)],
   [1, type("").when(() => !screen.current.ready || !screen.current.settled)],
-])
+]).when(() => screen.current.botKeys === null)
