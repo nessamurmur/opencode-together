@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
 import type { TextDiff } from "./rpc.ts"
@@ -8,8 +8,17 @@ export type TextUpdate = { version: string; update: string }
 type Version = { version: string; state: Uint8Array; text: string }
 
 declare module "../vendor/yjs/yjs.cjs" {
+  interface Doc {
+    clientID: number
+  }
+  function getState(store: Y.Doc["store"], clientID: number): number
   function encodeStateVector(doc: Y.Doc): Uint8Array
   function encodeStateAsUpdate(doc: Y.Doc, vector: Uint8Array): Uint8Array
+}
+
+function requestID(seat: Seat, { version, diff, update }: TextChange) {
+  const request = [seat.member.memberID, version, diff?.start, diff?.remove, diff?.insert, update]
+  return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
 function snapshot(doc: Y.Doc, version: string): Version {
@@ -47,16 +56,15 @@ export class SharedText {
   }
 
   apply(seat: Seat, change: TextChange) {
-    const result = this.merge(this.views.get(seat) ?? this.empty, change)
+    const result = this.merge(this.views.get(seat) ?? this.empty, change, requestID(seat, change))
     if (result && change.diff) this.views.set(seat, this.current)
     return result
   }
 
   append(log: TextUpdate[], seat: Seat, change: TextChange) {
-    const { version, diff, update } = change
-    const request = [seat.member.memberID, version, diff?.start, diff?.remove, diff?.insert, update]
-    const requestID = createHash("sha256").update(JSON.stringify(request)).digest("hex")
-    if (log.some((entry) => entry.version === requestID)) return log
+    const { version, diff } = change
+    const id = requestID(seat, change)
+    if (log.some((entry) => entry.version === id)) return log
 
     let base = this.current
     if (diff && version !== base.version) {
@@ -65,16 +73,16 @@ export class SharedText {
     }
     const previous = this.current
     const vector = Y.encodeStateVector(this.doc)
-    if (!this.merge(base, change, requestID)) return undefined
+    if (!this.merge(base, change, id)) return undefined
     if (Buffer.from(previous.state).equals(this.current.state)) {
       this.current = previous
       return log
     }
     const delta = Y.encodeStateAsUpdate(this.doc, vector)
-    return [...log, { version: requestID, update: Buffer.from(delta).toString("base64") }]
+    return [...log, { version: id, update: Buffer.from(delta).toString("base64") }]
   }
 
-  private merge(base: Version, { update, version, diff }: TextChange, id: string = randomUUID()) {
+  private merge(base: Version, { update, version, diff }: TextChange, id: string) {
     if (update !== undefined) {
       if (version !== undefined || diff !== undefined) return undefined
       return this.desktop(update, id)
@@ -82,19 +90,23 @@ export class SharedText {
 
     if (!diff || version !== base.version || !valid(base.text, diff)) return undefined
     if (diff.remove || diff.insert) {
-      this.edit(base, diff)
+      // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
+      // Yjs would silently discard a second insertion with the same ID and clock.
+      const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
+      if (diff.insert && Y.getState(this.doc.store, client)) return undefined
+      this.edit(base, diff, client)
       this.current = snapshot(this.doc, id)
     }
     return { text: this.current.text, version: this.current.version }
   }
 
-  private edit(base: Version, { start, remove, insert }: TextDiff) {
-    // Replay a stale edit on the version its author saw. Yjs then merges by character ID, not by offset.
+  private edit(base: Version, { start, remove, insert }: TextDiff, client: number) {
     const target = base === this.current ? this.doc : new Y.Doc()
     if (target !== this.doc) Y.applyUpdate(target, base.state)
     const text = target.getText("text")
+    target.clientID = client
+    if (insert) text.insert(start + remove, insert)
     if (remove) text.delete(start, remove)
-    if (insert) text.insert(start, insert)
     if (target !== this.doc) {
       Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(target))
       target.destroy()
