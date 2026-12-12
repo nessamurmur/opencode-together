@@ -1,27 +1,11 @@
+import { assistantText, openBotChat } from "../bots/chat.ts"
 import { el } from "./dom.js"
-import { retryUnavailable } from "./room.js"
 
 export function botChat({ client, data, rpc, location, bot }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"]
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."]
 
-  async function open() {
-    const { bots, chat } = await retryUnavailable(() => rpc.listBots({ chatFor: bot.id }, { location }))
-    if (!bots.some((entry) => entry.id === bot.id)) throw new Error("Bot deleted.")
-    if (!chat) throw new Error("This server does not support bot chat.")
-    const session = await client.session.create({ ...chat, location })
-    const rule = session.permissions?.length === 1 && session.permissions[0]
-    const denied = rule && rule.action === "*" && rule.resource === "*" && rule.effect === "deny"
-    if (!denied || session.metadata?.botID !== bot.id || !session.agent || session.agent !== chat.agent)
-      throw new Error("This session no longer matches the bot or its permissions.")
-    if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
-    for (let attempt = 0; attempt <= 20; attempt++) {
-      const agents = await client.agent.list({ location: session.location })
-      if (agents.data.some((agent) => agent.id === session.agent && agent.system === bot.job.trim())) return session
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
-    throw new Error("OpenCode could not load the bot agent.")
-  }
+  const open = () => openBotChat(client, bot, location, rpc)
 
   const close = el("button", "", "×")
   close.ariaLabel = "Back"
@@ -111,8 +95,7 @@ export function botChat({ client, data, rpc, location, bot }, back) {
         if (m.type === "user") saved.append(el("p", "", el("b", "", "Member"), "  ", m.text))
         if (m.type === "idle" && m.error) saved.append(el("p", "", m.error.message))
         if (m.type !== "assistant") continue
-        const text = m.content.map((part) => (part.type === "text" ? part.text : "")).join("")
-        saved.append(el("p", "", el("b", "", bot.name), "  ", text || m.error?.message || ""))
+        saved.append(el("p", "", el("b", "", bot.name), "  ", assistantText(m)))
         if (m.id === stream) live.textContent = ""
       }
       if (!saved.childElementCount) saved.textContent = hints[0]
@@ -151,7 +134,12 @@ export function botChat({ client, data, rpc, location, bot }, back) {
       unsubscribe = data.listen(({ details: event }) => {
         if (event.type === "server.connected") return refresh()
         if (event.data?.sessionID !== sessionID) return
-        if (event.type === "session.idle" || event.type === "session.inbox.delivered") return refresh()
+        if (
+          event.type === "session.idle" ||
+          event.type === "session.step.ended" ||
+          event.type === "session.inbox.delivered"
+        )
+          return refresh()
         if (event.type !== "session.text.delta") return
         const { assistantMessageID, delta } = event.data
         const follow = atEnd()

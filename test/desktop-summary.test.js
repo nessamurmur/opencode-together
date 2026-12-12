@@ -44,7 +44,8 @@ async function together(run) {
   }
   const stop = await createPlugin().setup({
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
-    session: { prompt: async ({ text }) => prompts.push(text) },
+    tool: { transform: async () => {} },
+    session: { hook: async () => {}, prompt: async ({ text }) => prompts.push(text) },
     rpc: {
       register: async (_, methods) => {
         for (const [name, method] of Object.entries(methods)) {

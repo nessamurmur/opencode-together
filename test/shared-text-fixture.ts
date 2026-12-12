@@ -20,6 +20,8 @@ export async function withDraft(run: (join: Join, clock: { now: number }) => Pro
   let handlers: Record<string, Handler> = {}
   const host = {
     storage: { scan: async () => ({ entries: [] }) },
+    tool: { transform: async () => {} },
+    session: { hook: async () => {} },
     rpc: {
       register: async (_definition: unknown, methods: Record<string, Handler>) => {
         handlers = methods
