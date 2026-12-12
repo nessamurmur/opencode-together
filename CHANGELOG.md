@@ -6,6 +6,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - If the terminal closes while writing a room summary, the next summary in that directory removes the leftover temporary session.
 
+- Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
