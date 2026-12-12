@@ -172,6 +172,7 @@ test("the remote host reaps a silent session while an idle SSH VM stays usable",
   )
   try {
     const exited = once(silent, "exit")
+    silent.stderr.resume()
     const running = firecrackerPids()
     silent.stdin.write(`${JSON.stringify(botSpec())}\n`)
     const [ready] = await Promise.race([once(silent.stdout, "data"), exited])
