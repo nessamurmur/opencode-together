@@ -834,24 +834,84 @@ ${line}`;
 var empty = "No changes to show";
 function diffRows(files) {
   const totals = new Map;
-  for (const { file, additions, deletions } of files) {
-    const total = totals.get(file);
-    if (total) {
-      total.additions += additions;
-      total.deletions += deletions;
-    } else
-      totals.set(file, { additions, deletions });
+  for (const change of files) {
+    const { file, additions, deletions, patch } = change;
+    const total = totals.get(file) ?? { additions: 0, deletions: 0, patches: [] };
+    total.additions += additions;
+    total.deletions += deletions;
+    if (patch !== undefined)
+      total.patches.push(change);
+    totals.set(file, total);
   }
-  return Array.from(totals, ([file, { additions, deletions }]) => `+${additions} -${deletions}  ${file}`);
+  return Array.from(totals, ([file, { additions, deletions, patches }]) => ({
+    file,
+    patches,
+    label: `+${additions} -${deletions}  ${file}`
+  }));
 }
-function watchDiff(client, sessionID, show, cache) {
+var added = { light: "#116329", dark: "#7ee787" };
+var removed = { light: "#b42318", dark: "#ffa198" };
+function hunks(patches) {
+  const blocks = [];
+  for (const { patch, additions, deletions } of patches) {
+    const start = patch.search(/^@@/m);
+    if (start < 0) {
+      const binary = !patch && !additions && !deletions || /^(Binary files |GIT binary patch)/m.test(patch);
+      blocks.push({ text: binary ? "binary file" : "No hunks available" });
+      continue;
+    }
+    for (const line of patch.slice(start).replace(/\r?\n$/, "").split(/\r?\n/)) {
+      const color = line[0] === "+" ? added : line[0] === "-" ? removed : undefined;
+      const last = blocks.at(-1);
+      if (last && last.color === color)
+        last.text += `
+${line}`;
+      else
+        blocks.push({ text: line, color });
+    }
+  }
+  return blocks;
+}
+function watchDiff(client, sessionID, draw, cache) {
   const controller = new AbortController;
   const { signal } = controller;
   let latest = 0;
   const failed = "Could not load changes.";
+  let selected;
+  let open = false;
+  function show(data) {
+    if (typeof data === "string")
+      return draw({ notice: data, rows: [] });
+    if (!data.some((row) => row.patches.length))
+      return draw({ notice: data.map((row) => row.label).join(`
+`) || empty, rows: [] });
+    const rows = data;
+    const row = rows.find((row) => row.file === selected) ?? rows[0];
+    if (row.file !== selected)
+      open = false;
+    selected = row.file;
+    function pick(file) {
+      selected = file ?? row.file;
+      open = file !== undefined;
+      show(rows);
+    }
+    function key(key) {
+      if (open && key === "left")
+        pick();
+      else if (!open && key === "return")
+        pick(row.file);
+      else if (!open && (key === "up" || key === "down")) {
+        selected = rows[rows.indexOf(row) + (key === "up" ? -1 : 1)]?.file ?? row.file;
+        show(rows);
+      } else
+        return false;
+      return true;
+    }
+    draw(open ? { rows: [], title: `← Files  ${row.file}`, blocks: hunks(row.patches), pick, key } : { rows, selected, pick, key });
+  }
   async function refresh() {
     const request = ++latest;
-    let text;
+    let result;
     try {
       const ranges = [];
       let range;
@@ -875,13 +935,12 @@ function watchDiff(client, sessionID, show, cache) {
         cursor = page.cursor.next ?? undefined;
       } while (cursor);
       const files = await Promise.all(ranges.map(({ from, to }) => client.session.diff({ sessionID, from, to, context: 0 }, { signal })));
-      text = diffRows(files.flat()).join(`
-`) || empty;
+      result = diffRows(files.flat());
     } catch (error) {
-      text = error instanceof Error && error.message === "Turn range spans a location change" ? "Can't compare changes across worktrees." : failed;
+      result = error instanceof Error && error.message === "Turn range spans a location change" ? "Can't compare changes across worktrees." : failed;
     }
     if (!signal.aborted && request === latest)
-      show(text);
+      show(result);
   }
   async function listen() {
     const events = client.event.subscribe({ types: ["session.step.ended", "session.execution.succeeded"], signal });
@@ -907,15 +966,56 @@ function diffPage(session, onCleanup) {
   page.style.whiteSpace = "pre-wrap";
   page.style.overflowWrap = "anywhere";
   page.style.fontFamily = "monospace";
-  let stop;
+  let stop, title;
+  function draw(view) {
+    page.onkeydown = (event) => {
+      const key = { ArrowUp: "up", ArrowDown: "down", Enter: "return", ArrowLeft: "left" }[event.key];
+      if (key && view.key?.(key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    const scrollTop = title === view.title ? page.scrollTop : 0;
+    page.textContent = view.notice ?? "";
+    title = view.title;
+    function button(label, file) {
+      const node = el("button", "", label);
+      node.tabIndex = -1;
+      node.style.cssText = "flex:none;text-align:left;white-space:pre-wrap";
+      node.onclick = () => {
+        page.focus();
+        view.pick(file);
+      };
+      page.append(node);
+      if (file === view.selected) {
+        node.style.color = "var(--accent)";
+        node.style.fontWeight = "bold";
+        node.scrollIntoView({ block: "nearest" });
+      }
+      return node;
+    }
+    for (const row of view.rows)
+      button(row.label, row.file);
+    if (!title)
+      return;
+    const back = button(title);
+    back.style.cssText += ";position:sticky;top:-14px;border-radius:0;background:var(--v2-background-bg-layer-01,var(--background-base))";
+    for (const { text, color } of view.blocks) {
+      const block = el("div", "", text);
+      block.style.flex = "none";
+      if (color)
+        block.style.color = `light-dark(${color.light},${color.dark})`;
+      page.append(block);
+    }
+    page.scrollTop = scrollTop;
+  }
   page.addEventListener("together-diff", () => {
     if (page.hidden) {
       stop?.();
       stop = undefined;
     } else {
-      stop ??= watchDiff(session.server.client, session.id, (text) => {
-        page.textContent = text;
-      });
+      page.focus();
+      stop ??= watchDiff(session.server.client, session.id, draw);
     }
   });
   onCleanup(() => stop?.());
