@@ -22,6 +22,8 @@
   --size-measure: 40rem;
   --size-target: 2.75rem;
   --size-ring: 3px;
+  --color-mint: #75e6bf;
+  --color-on-mint: #092219;
   --color-bg: #faf9f5;
   --color-surface: #ffffff;
   --color-surface-2: #efeee8;
@@ -49,8 +51,8 @@
     --color-text-muted: #b0b5be;
     --color-border: #2f343c;
     --color-border-strong: #8b929e;
-    --color-accent: #75e6bf;
-    --color-on-accent: #092219;
+    --color-accent: var(--color-mint);
+    --color-on-accent: var(--color-on-mint);
     --color-now-bg: #12342b;
     --color-now-fg: #87edc5;
     --color-soon-bg: #2a2415;

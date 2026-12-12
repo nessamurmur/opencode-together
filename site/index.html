@@ -13,44 +13,82 @@
 <a class="skip" href="#main">Skip to main content</a>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
  <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.57.1.78-.25.78-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.02 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.18-3.09-.12-.3-.51-1.47.11-3.05 0 0 .96-.31 3.16 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.05.73.8 1.18 1.83 1.18 3.09 0 4.43-2.69 5.39-5.25 5.68.42.36.78 1.06.78 2.14v3.14c0 .31.21.66.79.55A11.5 11.5 0 0 0 12 .8Z"/></symbol>
- <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></symbol>
  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
 </svg>
 <header>
  <div class="wrap row">
-  <a class="brand" href="#top"><span class="cluster" aria-hidden="true"><span>🦊</span><span>🐢</span><span>🦉</span></span> OpenCode Together</a>
+  <a class="brand" href="#top">
+   <svg class="faces" aria-hidden="true" width="83" height="32" viewBox="-281 -108 562 216">
+    <g fill="var(--color-bg)" stroke="none" color="var(--color-text)">
+     <g transform="translate(-177 -3) rotate(-2)"><circle r="104"/><circle r="94" stroke="var(--person-fox)" stroke-width="6"/>
+      <path fill="var(--person-fox)" d="M-67 15-63-59Q-61-71-51-62L-25-40Q0-48 25-40L51-62Q61-71 63-59L67 15Q48 53 0 62Q-48 53-67 15"/><path fill="currentColor" d="M-67 15Q-25 5 0 36Q25 5 67 15Q51 55 0 62Q-51 55-67 15"/>
+      <path d="M-53-46-36-31-54-21M53-46 36-31 54-21"/><ellipse cy="34" rx="11" ry="8"/><ellipse cx="-29" cy="-3" rx="9" ry="12"/><ellipse cx="29" cy="-3" rx="9" ry="12"/><circle fill="currentColor" cx="-26" cy="-7" r="3"/><circle fill="currentColor" cx="32" cy="-7" r="3"/></g>
+     <g transform="translate(177 2) rotate(-3)"><circle r="104"/><circle r="94" stroke="var(--person-owl)" stroke-width="6"/>
+      <path fill="var(--person-owl)" d="M-69-56Q-40-46-22-49Q0-54 22-49Q40-46 69-56L66 11C62 89-62 89-66 11Z"/><circle fill="currentColor" cx="-29" cy="-5" r="30"/><circle fill="currentColor" cx="29" cy="-5" r="30"/>
+      <path d="M-12 24 0 40 12 24 0 17Z"/><ellipse cx="-29" cy="-3" rx="15" ry="17"/><ellipse cx="29" cy="-3" rx="15" ry="17"/><circle fill="currentColor" cx="-26" cy="-7" r="3"/><circle fill="currentColor" cx="32" cy="-7" r="3"/></g>
+     <g transform="translate(0 3) rotate(2)"><circle r="104"/><circle r="94" stroke="var(--person-turtle)" stroke-width="6"/>
+      <ellipse cy="8" rx="72" ry="60" fill="var(--person-turtle)"/><ellipse cy="27" rx="52" ry="34" fill="currentColor"/><path d="M-15 35Q0 46 15 35" fill="none" stroke="var(--color-bg)" stroke-width="5"/><circle cx="-6" cy="21" r="2.8"/><circle cx="6" cy="21" r="2.8"/>
+      <ellipse cx="-15" cy="-26" rx="6" ry="4"/><ellipse cy="-32" rx="6" ry="4"/><ellipse cx="15" cy="-26" rx="6" ry="4"/><ellipse cx="-29" cy="-3" rx="9" ry="12"/><ellipse cx="29" cy="-3" rx="9" ry="12"/><circle fill="currentColor" cx="-26" cy="-7" r="3"/><circle fill="currentColor" cx="32" cy="-7" r="3"/></g>
+    </g>
+   </svg>
+   OpenCode Together
+  </a>
   <nav aria-label="Page sections">
-   <a href="#clients">Where it works</a><a href="#soon">Planned</a><a href="#faq">FAQ</a>
-   <a href="https://github.com/nessamurmur/opencode-together"><svg aria-hidden="true"><use href="#github"/></svg> GitHub <span aria-hidden="true">↗</span></a>
+   <a href="#start">Install</a><a href="#faq">FAQ</a>
+   <a href="https://github.com/nessamurmur/opencode-together"><svg aria-hidden="true"><use href="#github"/></svg> GitHub</a>
+   <a class="btn primary" href="#join">Join a room <span aria-hidden="true">↓</span></a>
   </nav>
  </div>
 </header>
 <main id="main" tabindex="-1">
- <section class="hero wrap" aria-labelledby="h-hero">
-  <div class="intro">
-   <p class="label"><svg aria-hidden="true"><use href="#terminal"/></svg> Open-source plugin for OpenCode</p>
-   <h1 id="h-hero">Pair on one <br>OpenCode session. <span>See who’s in it.</span></h1>
-   <p class="lede">Room chat stays between you and your teammates. You choose what goes in the agent’s prompt.</p>
-   <div class="actions">
-    <a class="btn primary" href="https://github.com/nessamurmur/opencode-together#install"><svg aria-hidden="true"><use href="#download"/></svg>Install</a>
-    <a class="btn" href="https://github.com/nessamurmur/opencode-together"><svg aria-hidden="true"><use href="#github"/></svg>View on GitHub</a>
+ <section class="hero" aria-labelledby="h-hero">
+  <h1 id="h-hero">Pair up in <span>OpenCode.</span></h1>
+  <p class="lede">Share one session in Desktop or the terminal. Chat with a teammate and choose what the coding agent sees.</p>
+  <figure class="walkthrough wrap">
+   <div class="player">
+    <svg class="threads" viewBox="0 0 1440 440" aria-hidden="true" preserveAspectRatio="none">
+     <g stroke="var(--person-turtle)"><path d="M0 96C320 75 430 445 780 260S1220 12 1440 160"/><circle cx="132" cy="110" r="4"/></g>
+     <g stroke="var(--person-fox)"><path d="M0 290C270 345 365 -60 690 190S1250 340 1440 105"/><circle cx="1320" cy="228" r="4"/></g>
+     <g stroke="var(--person-owl)"><path d="M0 170C245 410 440 72 690 150S1240 30 1440 342"/><circle cx="74" cy="227" r="4"/></g>
+    </svg>
+    <video controls playsinline preload="none" width="1280" height="720" poster="assets/landing-poster.webp" aria-label="How to share an OpenCode session" aria-describedby="description">
+     <source src="assets/landing.webm" type="video/webm">
+     <source src="assets/landing.mp4" type="video/mp4">
+     <track kind="captions" srclang="en" label="English" src="assets/landing.vtt" default>
+     Your browser can’t play this video.
+    </video>
+    <button type="button" hidden>
+     <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4 20 12 6 20Z" fill="currentColor"/></svg>Play walkthrough <time datetime="PT59S">0:59</time></span>
+    </button>
    </div>
-   <ul class="status" aria-label="Where it works">
-    <li>OpenCode Desktop <span class="chip">✓ Works now</span></li>
-    <li>Terminal UI <span class="chip">✓ Works now</span></li>
-   </ul>
-  </div>
-  <figure class="walkthrough">
-   <video controls playsinline preload="none" width="1280" height="720" poster="assets/landing-poster.webp" aria-label="How to share an OpenCode session" aria-describedby="description">
-    <source src="assets/landing.webm" type="video/webm">
-    <source src="assets/landing.mp4" type="video/mp4">
-    <track kind="captions" srclang="en" label="English" src="assets/landing.vtt" default>
-    Your browser can’t play this video.
-   </video>
+   <script>
+    const video = document.querySelector(".player video")
+    const play = document.querySelector(".player button")
+    video.controls = false
+    play.hidden = false
+    play.addEventListener("click", () => {
+      video.controls = true
+      play.hidden = true
+      video.focus({ preventScroll: true })
+      video.play()
+    })
+
+    document.addEventListener("click", (event) => {
+      if (!/^#https?:\/\//.test(location.hash)) return
+      const link = event.target.closest('a[href^="#"]')
+      if (!link) return
+      event.preventDefault()
+      const target = document.getElementById(link.hash.slice(1))
+      const details = target.closest("details")
+      if (details) details.open = true
+      target.tabIndex = -1
+      target.focus({ preventScroll: true })
+      target.scrollIntoView()
+    })
+   </script>
    <figcaption>
-    59 seconds · Narrated, with music and captions · <a href="assets/landing.mp4" download>Download the MP4</a> · <a href="assets/landing.vtt" download>Download captions (VTT)</a>
     <details>
-     <summary>Read the transcript</summary>
+     <summary>What happens in the video</summary>
      <div id="description">
       <p>How often do you ask a teammate, "Can you take a look?" With OpenCode Together, you can share one session, even if you use the terminal and they use Desktop.</p>
       <p>Choose Host a room on Desktop, or type slash host in the terminal. The link works once, within five minutes. Share it privately with someone you trust. Guests get full server access. To join in the terminal, type slash join and paste the link. Check the server address before confirming.</p>
@@ -58,93 +96,45 @@
       <p>Agreed on a fix? Type slash summary in the terminal. A separate model reads the chat and writes a summary. You add a detail the chat missed: drafts should clear once they're sent. Press Enter. The coding agent gets only your edited summary. Install OpenCode Together and invite a teammate.</p>
      </div>
     </details>
+    <div class="downloads">
+     <a href="assets/landing.mp4" download><svg aria-hidden="true"><use href="#download"/></svg>Video (MP4)</a>
+     <a href="assets/landing.vtt" download><svg aria-hidden="true"><use href="#download"/></svg>Captions (VTT)</a>
+    </div>
    </figcaption>
   </figure>
-  <ul class="safety" aria-label="Before you invite anyone">
-   <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><circle cx="12" cy="10" r="2"/><path d="M12 12v3"/></svg>
-    <strong>Invited people get your full access.</strong> Anyone who joins has the same access as the host. OpenCode has no lower role.</li>
-   <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="9" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M8 12h8"/></svg>
-    <strong>No relay in the middle.</strong> People connect straight to the shared OpenCode server, over your network, a VPN or a tunnel you run. Chat stays on the host’s machine.</li>
-  </ul>
  </section>
- <section class="band" id="clients" aria-labelledby="h-clients">
-  <div class="wrap">
-   <h2 id="h-clients">Where it works</h2>
-   <div class="pair">
-    <article>
-     <h3>OpenCode Desktop <span class="chip">✓ Works now</span></h3>
-     <p>Choose <strong>Room</strong> in the side panel to see the roster and chat with teammates.</p>
-     <figure class="example" aria-label="Example room chat and a prompt typed by a teammate">
-      <div class="room">
-       <div class="bar row"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>Room chat</strong><span>2 in the room</span></div>
-       <div class="conversation">
-        <div class="message"><span class="avatar" aria-hidden="true">A<span>🦊</span></span>
-         <p><strong>Ada</strong> <time>10:24</time></p><p>That timer makes the login test flaky.</p>
-        </div>
-        <div class="message"><span class="avatar bo" aria-hidden="true">B<span>🐢</span></span>
-         <p><strong>Bo</strong> <time>10:25</time></p><p>Can we wait for the form to load?</p>
-        </div>
-       </div>
-       <div class="prompt">
-        <strong><svg aria-hidden="true"><use href="#terminal"/></svg>Prompt to the agent</strong>
-        <p>Update the login test to wait for the form instead of using a timer.</p>
-       </div>
-      </div>
-      <figcaption>Illustration, not a screenshot. A teammate types the prompt by hand.</figcaption>
-     </figure>
-    </article>
-    <article>
-     <h3>Terminal UI <span class="chip">✓ Works now</span></h3>
-     <p>See the roster in the sidebar. Open the chat panel or send a message with a command.</p>
-     <figure>
-      <img src="assets/tui-preview-crop.webp" width="1468" height="480" alt="The terminal room. The roster shows Ada with a fox and Bo with a turtle. Ada asks, “hi Bo, can you see this?” Bo replies, “yes, I’m here,” and a notification appears.">
-      <figcaption>Early screenshot of the terminal room.</figcaption>
-     </figure>
-     <dl>
-      <dt><code>/room</code></dt><dd>Show the roster.</dd>
-      <dt><code>/room name &lt;name&gt;</code></dt><dd>Set your name.</dd>
-      <dt><code>/chat</code></dt><dd>Open the chat panel.</dd>
-      <dt><code>/chat &lt;message&gt;</code></dt><dd>Send a room message.</dd>
-      <dt><code>/invite</code></dt><dd>Create a short-lived share link for a teammate to join your session.</dd>
-     </dl>
-     <p class="hint">You can also set your name with the <code>OPENCODE_TOGETHER_NAME</code> environment variable.</p>
-     <p class="summary"><strong>Share a chat summary:</strong> in the terminal app, <code>/summary</code> turns the room chat into a summary you edit, and only your edit goes to the agent.</p>
-     <figure>
-      <a href="assets/tui-summary.webp"><img src="assets/tui-summary.webp" width="1350" height="1572" loading="lazy" alt="Two stacked terminal windows. In the top one, Ana’s terminal UI, a “Room summary” dialog is open with an edited summary (Decisions, Open questions, Next step) and the hint “Only this text goes to the agent. Enter sends it, Esc sends nothing.” The bottom one, Sam’s terminal UI in the same room, shows only the roster."></a>
-      <figcaption>Early screenshot. Ana edits the summary in the top window; Sam is in the same room in the bottom one.</figcaption>
-     </figure>
-    </article>
-   </div>
-   <p class="browser"><strong>OpenCode in the browser</strong> <span class="chip off">Not supported</span> OpenCode’s browser app doesn’t load plugin screens today.</p>
-  </div>
- </section>
- <section class="wrap" id="soon" aria-labelledby="h-soon">
-  <h2 id="h-soon">Planned</h2>
-  <p class="hint">Other plans include typing indicators and read-only browser viewer links.</p>
- </section>
+ <div class="wrap pair">
+  <section id="start" aria-labelledby="h-start">
+   <h2 id="h-start"><svg aria-hidden="true"><use href="#download"/></svg>Install the plugin</h2>
+   <p>With OpenCode V2, clone Together into your plugins folder. Open your project in Desktop or the terminal.</p>
+   <a href="https://github.com/nessamurmur/opencode-together#install">Get the install command <span aria-hidden="true">↗</span></a>
+  </section>
+  <section id="join" aria-labelledby="h-join">
+   <h2 id="h-join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>Got an invite?</h2>
+   <p>In the OpenCode terminal, run <code>/join &lt;link&gt;</code> with the full invite link. Check the server address before you confirm. No account needed.</p>
+   <a href="https://github.com/nessamurmur/opencode-together#join-from-desktop">Desktop join instructions <span aria-hidden="true">↗</span></a>
+  </section>
+ </div>
+ <aside class="wrap safety" aria-label="Before you invite anyone">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><circle cx="12" cy="10" r="2"/><path d="M12 12v3"/></svg>
+  <p><strong>Only invite someone you trust.</strong> Guests get full server access. The link works once within five minutes. Access continues after the link expires.</p>
+ </aside>
  <section class="wrap questions" id="faq" aria-labelledby="h-faq">
   <h2 id="h-faq">FAQ</h2>
   <div>
-   <details><summary>How do we share a session?</summary><p>Run one OpenCode server. Teammates connect to it instead of starting their own.</p></details>
-   <details><summary>What does the agent see?</summary><p>Only what you send it. Room chat stays between people. In the terminal app, <code>/summary</code> turns the chat into a summary you can edit, and only your edited text goes to the agent. A separate model writes that summary, so that model does read the chat: pick one you trust. In the Desktop app, type what you want to share into the OpenCode prompt.</p></details>
-   <details><summary>How can I tell teammates apart?</summary><p>Every person in the room gets a colour, an initial, an animal and a name. If two colours look alike to you, the animal and the initial still tell people apart.</p></details>
-   <details><summary>Are names verified?</summary><p>Names are whatever each person’s app says they are. They aren’t verified.</p></details>
-  </div>
- </section>
- <section id="start" class="band" aria-labelledby="h-start">
-  <div class="wrap row">
-   <div><h2 id="h-start">Get started</h2><p>You need OpenCode V2. Follow the install steps in the README.</p></div>
-   <div class="actions">
-    <a class="btn primary" href="https://github.com/nessamurmur/opencode-together#install"><svg aria-hidden="true"><use href="#download"/></svg>Install</a>
-    <a class="btn" href="https://github.com/nessamurmur/opencode-together"><svg aria-hidden="true"><use href="#github"/></svg>View on GitHub</a>
-   </div>
+   <details><summary>Where does it work?</summary><p id="clients">In OpenCode Desktop, open <strong>Room</strong> in the side panel. In the terminal, run <code>/room</code> to see who’s here or <code>/chat</code> to talk. The browser app doesn’t load plugin screens.</p></details>
+   <details><summary>How do I invite someone?</summary><p>Choose <strong>Host a room</strong> in Desktop or run <code>/host</code> in the terminal. Send the link privately. For an existing shared server, choose <strong>Invite</strong> in the Room panel or run <code>/invite</code>.</p></details>
+   <details><summary>What does the coding agent see?</summary><p>Room chat stays out of the prompt. If you choose <strong>Summarize chat</strong>, a separate model reads the chat. Edit the summary together in Desktop or the terminal. Only the text you send reaches the coding agent. <a href="assets/tui-summary.webp">See an example in the terminal</a>.</p></details>
+   <details><summary>Where is chat stored?</summary><p>The host stores room chat. Teammates connect directly to the shared OpenCode server over a local network, a VPN or a tunnel you run.</p></details>
+   <details><summary>How do I tell teammates apart?</summary><p>Each person gets a colour and an animal. People choose their own names. OpenCode Together doesn’t verify them.</p></details>
+   <details><summary>What’s coming soon?</summary><p id="soon">Typing indicators and read-only browser links are planned.</p></details>
   </div>
  </section>
 </main>
 <footer class="wrap row">
  <div><p>OpenCode Together is open source under the <a href="https://github.com/nessamurmur/opencode-together/blob/main/LICENSE">MIT licence</a>.</p>
  <p>Not affiliated with the OpenCode project.</p></div>
- <nav aria-label="Project links"><a href="https://github.com/nessamurmur/opencode-together">Repository</a><a href="https://github.com/nessamurmur/opencode-together/blob/main/CONTRIBUTING.md">Contributing</a></nav>
+ <nav aria-label="Project links"><a href="#clients">Where it works</a><a href="#soon">Coming soon</a><a href="https://github.com/nessamurmur/opencode-together">Repository</a><a href="https://github.com/nessamurmur/opencode-together/blob/main/CONTRIBUTING.md">Contributing</a></nav>
 </footer>
 </body>
 </html>
