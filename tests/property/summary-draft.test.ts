@@ -107,7 +107,11 @@ test("mixed clients converge across edit and delivery orders, including duplicat
       const opened = await Promise.all(clients.map((c) => c.open()))
       const initial = opened[0]
       expect(opened.every((s) => s.draftID === initial.draftID)).toBe(true)
-      expect(events).toHaveLength(1)
+      expect(events).toHaveLength(clients.length)
+      for (const [i, { summary }] of events.entries()) {
+        const editors = clients.slice(0, i + 1).map((c) => c.memberID)
+        expect(summary.editors.map((m) => m.memberID).sort()).toEqual(editors.sort())
+      }
       const { draftID } = initial
       const base = await clients[0].update(draftID, terminal(initial, writers.join("")))
       const edits: TextChange[] = []
@@ -122,7 +126,7 @@ test("mixed clients converge across edit and delivery orders, including duplicat
       const expected = inserts.map((s, i) => s + i).join("")
       expect(latest.text).toBe(expected)
       for (const i of replay) expect(await clients[i].update(draftID, edits[i])).toEqual(latest)
-      expect(events).toHaveLength(inserts.length + 2)
+      expect(events).toHaveLength(clients.length + 1 + inserts.length)
       for (const client of clients) expect(await client.snapshot()).toEqual(latest)
       const doc = new Y.Doc()
       for (const { summary } of events.toReversed()) Y.applyUpdate(doc, Buffer.from(summary.update, "base64"))
@@ -192,7 +196,7 @@ test("after every seat leaves, the log restores stale edits and a sent draft sta
   const merged = await a.update(draftID, desktop(base, 2, "!"))
   await a.close()
   const b = await join("Bo")
-  expect(b.summary).toEqual(merged)
+  expect(b.summary).toEqual({ ...merged, editors: [] })
   const edited = await b.update(draftID, terminal(base, "ad"))
   expect(edited.text).toBe("a!d")
   const sent = await b.send(draftID)
@@ -255,9 +259,11 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
   await withClients(2, async ([a, b], { room, join, events, prompts }) => {
     const initial = await a.open()
     const { draftID } = initial
-    const other = await join("Cy", `${room}/different`)
+    const otherRoom = `${room}/different`
+    const other = await join("Cy", otherRoom)
+    let foreign: Summary
     try {
-      const foreign = await other.open()
+      foreign = await other.open()
       await expect(other.update(draftID, terminal(initial, "other"))).rejects.toMatchObject({ type: "draft_sent" })
       await expect(a.send(foreign.draftID)).rejects.toMatchObject({ type: "draft_sent" })
       for (const change of [
@@ -275,6 +281,10 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
     }
     expect(await b.snapshot()).toEqual(initial)
     expect(prompts).toHaveLength(0)
-    expect(events).toHaveLength(2)
+    expect(events).toEqual([
+      { room, summary: initial },
+      { room: otherRoom, summary: foreign },
+      { room: otherRoom, summary: { ...foreign, editors: [] } },
+    ])
   })
 })
