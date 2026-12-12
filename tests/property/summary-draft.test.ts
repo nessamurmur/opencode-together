@@ -30,7 +30,11 @@ function host() {
     let handlers: Record<string, Handler> = {}
     const ctx = {
       storage,
-      session: { prompt: async (request: (typeof prompts)[number]) => void prompts.push(request) },
+      tool: { transform: async () => {} },
+      session: {
+        hook: async () => {},
+        prompt: async (request: (typeof prompts)[number]) => void prompts.push(request),
+      },
       rpc: {
         register: async (_definition: unknown, methods: typeof handlers) => {
           handlers = methods

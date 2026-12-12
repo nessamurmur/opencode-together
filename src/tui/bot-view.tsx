@@ -2,7 +2,7 @@ import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
-import { messagesSince } from "../bots/chat.ts"
+import { assistantText, messagesSince } from "../bots/chat.ts"
 import type { Bot } from "../bots/store.ts"
 import { rpcMessage } from "./seat.ts"
 import { accent, muted, press } from "./shared.ts"
@@ -68,7 +68,9 @@ export function BotView({
             setStream((last) => ({ id, text: (last?.id === id ? last.text : "") + delta }))
           }
           if (
-            (event.type === "session.inbox.delivered" || event.type === "session.idle") &&
+            (event.type === "session.inbox.delivered" ||
+              event.type === "session.step.ended" ||
+              event.type === "session.idle") &&
             event.data.sessionID === watching
           )
             void refresh(watching)
@@ -147,9 +149,7 @@ export function BotView({
                 <text fg={ctx.theme.text.base} wrapMode="word">
                   <b>{m.type === "user" ? "Member" : bot.name}</b>
                   {"  "}
-                  {m.type === "user"
-                    ? m.text
-                    : m.content.map((part) => (part.type === "text" ? part.text : "")).join("") || m.error?.message}
+                  {m.type === "user" ? m.text : assistantText(m)}
                 </text>
               )
             }}
