@@ -6,6 +6,10 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - In Desktop, open **Room** and select **Summary** to edit the same draft as teammates in the terminal. Both apps show who sent it.
 
+- If a Tailscale Funnel invite expires or a guest uses it, open `/host` or Desktop's **Host a room** and choose **New guest invite** to keep the same session.
+
+- In `/host` or Desktop's **Host a room**, choose **Share beyond my network** to invite a guest over Tailscale Funnel. Funnel stays off until you confirm.
+
 - In the terminal, edit a shared chat summary with your teammates. See who has joined the draft and who sent it. Edits that arrive after the send move to a new draft.
 
 - Run `/join <link>` in the terminal to open a shared session. Run `/exit` to return to your previous session.
