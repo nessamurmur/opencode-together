@@ -208,7 +208,8 @@ function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: s
 
   return (
     <Show when={mine()}>
-      <box>
+      {/* In the chat panel, a message list taller than the panel would otherwise squeeze the roster down to its heading. */}
+      <box flexShrink={0}>
         <text fg={theme.text.base}>
           <b>Room</b>
         </text>
