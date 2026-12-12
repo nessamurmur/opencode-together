@@ -39,7 +39,7 @@ function server(list) {
   }
 }
 
-class Element {
+class Element extends EventTarget {
   style = {}
   children = []
   append(...children) {
@@ -73,7 +73,10 @@ test("the open Plan tab follows only this session and reloads after a failed rea
     const plan = planPage({ id: "room", server: source }, (stop) => {
       cleanup = stop
     })
-    const { tabs } = tabStrip({ Chat: new Element(), Summary: new Element(), Plan: plan.page }, () => plan.show(true))
+    const { tabs } = tabStrip(
+      { Chat: new Element(), Summary: new Element(), Plan: plan.page, Diff: new Element() },
+      () => plan.show(true),
+    )
     const open = tabs.children[2].onclick
     open()
     await Bun.sleep(0)

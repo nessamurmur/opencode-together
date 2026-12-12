@@ -830,6 +830,98 @@ ${line}`;
   return { kind: "line", line, terminal, summary, message };
 }
 
+// src/diff-files.ts
+var empty = "No changes to show";
+function diffRows(files) {
+  const totals = new Map;
+  for (const { file, additions, deletions } of files) {
+    const total = totals.get(file);
+    if (total) {
+      total.additions += additions;
+      total.deletions += deletions;
+    } else
+      totals.set(file, { additions, deletions });
+  }
+  return Array.from(totals, ([file, { additions, deletions }]) => `+${additions} -${deletions}  ${file}`);
+}
+function watchDiff(client, sessionID, show, cache) {
+  const controller = new AbortController;
+  const { signal } = controller;
+  let latest = 0;
+  const failed = "Could not load changes.";
+  async function refresh() {
+    const request = ++latest;
+    let text;
+    try {
+      const ranges = [];
+      let range;
+      let cursor;
+      do {
+        const page = await client.message.list({ sessionID, ...cursor ? { cursor } : { order: "asc" } }, { signal });
+        if (signal.aborted || request !== latest)
+          return;
+        for (const message of page.data) {
+          if (message.type === "location-switched")
+            range = undefined;
+          if (message.type !== "user")
+            continue;
+          if (range)
+            range.to = message.id;
+          else {
+            range = { from: message.id, to: message.id };
+            ranges.push(range);
+          }
+        }
+        cursor = page.cursor.next ?? undefined;
+      } while (cursor);
+      const files = await Promise.all(ranges.map(({ from, to }) => client.session.diff({ sessionID, from, to, context: 0 }, { signal })));
+      text = diffRows(files.flat()).join(`
+`) || empty;
+    } catch (error) {
+      text = error instanceof Error && error.message === "Turn range spans a location change" ? "Can't compare changes across worktrees." : failed;
+    }
+    if (!signal.aborted && request === latest)
+      show(text);
+  }
+  async function listen() {
+    const events = client.event.subscribe({ types: ["session.step.ended", "session.execution.succeeded"], signal });
+    for await (const event of events) {
+      if (event.type !== "server.connected" && event.data.sessionID === sessionID)
+        refresh();
+    }
+  }
+  const messages = cache?.session.message.list(sessionID);
+  show(messages?.length && messages.every((m) => m.type !== "user" && m.type !== "assistant") ? empty : "Loading changes…");
+  listen().catch(() => {
+    if (!signal.aborted)
+      show(failed);
+  });
+  refresh();
+  return () => controller.abort();
+}
+
+// src/desktop/diff.js
+init_dom();
+function diffPage(session, onCleanup) {
+  const page = el("div", "page log");
+  page.style.whiteSpace = "pre-wrap";
+  page.style.overflowWrap = "anywhere";
+  page.style.fontFamily = "monospace";
+  let stop;
+  page.addEventListener("together-diff", () => {
+    if (page.hidden) {
+      stop?.();
+      stop = undefined;
+    } else {
+      stop ??= watchDiff(session.server.client, session.id, (text) => {
+        page.textContent = text;
+      });
+    }
+  });
+  onCleanup(() => stop?.());
+  return page;
+}
+
 // src/desktop/panel.js
 init_dom();
 
@@ -973,6 +1065,7 @@ function tabStrip(pages, onSelect) {
       buttons[index].focus();
     if (!pages.Summary.hidden)
       pages.Summary.dispatchEvent(new Event("together-summary", { bubbles: true }));
+    pages.Diff.dispatchEvent(new Event("together-diff"));
     onSelect(index);
   }
   return { tabs, select };
@@ -1070,7 +1163,7 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     Chat: chat,
     Summary: notice("Room summary", "Run /summary in the terminal to review a draft and send it to the agent."),
     Plan: plan.page,
-    Diff: notice("No changes to show", "Session changes aren't available here yet.")
+    Diff: diffPage(seat.session, onCleanup)
   };
   let expanded = false;
   let pinned = true;
@@ -1628,7 +1721,7 @@ var plugin_default = withHost({
       const server = session.server;
       const summary = summaryRoom(session, ctx.options.summaryModel);
       const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } });
-      const seat = { room, summary, drafts, key: session.key };
+      const seat = { room, session, summary, drafts, key: session.key };
       let history;
       setCount(0);
       room.subscribe(({ messages, members, status }) => {
