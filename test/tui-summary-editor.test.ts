@@ -15,7 +15,7 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const ada = { ...PALETTE[0], memberID: "a", initial: "A", name: "Ada" }
 const bo = { ...PALETTE[1], memberID: "b", initial: "B", name: "Bo" }
 
-function room() {
+function room(competingSummary?: string) {
   const fake = fakeClient({ reply: "Keep drafts." })
   const errors: string[] = []
   const commands: string[] = []
@@ -43,7 +43,12 @@ function room() {
       return initial
     },
     snapshot: async () => ({ room: CODING, messages: [], members: [ada, bo], summary: latest }),
-    update: async (_, { diff }) => {
+    update: async (_, { diff, expectedVersion }) => {
+      if (competingSummary) {
+        latest = { ...latest, text: competingSummary, version: "bo" }
+        competingSummary = undefined
+      }
+      if (expectedVersion !== undefined && expectedVersion !== latest.version) return latest
       if (!diff) throw new Error("Missing text diff")
       const { text } = latest
       const next = text.slice(0, diff.start) + diff.insert + text.slice(diff.start + diff.remove)
@@ -147,6 +152,15 @@ test("a model reply cannot overwrite a shared draft saved while it was writing",
   await writing
   await Bun.sleep(0)
   expect(r.fake.created).toHaveLength(1)
+  expect(r.read()).toBe("Bo's summary.")
+  expect(r.summary.draft()?.text).toBe("Bo's summary.")
+  expect(r.errors).toEqual([])
+})
+
+test("a competing summary saved after the empty snapshot wins without combining replies", async () => {
+  const r = room("Bo's summary.")
+  await r.summary.sendSummary()
+  await Bun.sleep(0)
   expect(r.read()).toBe("Bo's summary.")
   expect(r.summary.draft()?.text).toBe("Bo's summary.")
   expect(r.errors).toEqual([])

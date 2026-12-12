@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin"
 import type { SummaryEvent } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
@@ -226,4 +226,37 @@ test("Enter checks for a newer draft before sending even when the event has not 
   expect(state?.text).toBe("Friday")
   expect(state?.note).toContain("Review")
   expect(prompts).toEqual([])
+})
+
+test("Send requires another review when an edit lands after the final snapshot", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    ada.draft.change("Monday")
+    await Bun.sleep(0)
+    const send = ada.seat.send
+    spyOn(ada.seat, "send").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      await bo.seat.update(draftID, { version, diff: { start: 0, remove: 6, insert: "Friday" } })
+      return send(...args)
+    })
+    ada.draft.send()
+    await Bun.sleep(0)
+    expect(prompts).toEqual([])
+    expect(ada.read().text).toBe("Friday")
+    expect(ada.read().note).toContain("Review")
+    ada.draft.send()
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\nFriday"])
+  })
+})
+
+test("two generated summaries based on the same empty draft save only the first", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { draftID, version } = ada.read().summary
+    const generate = (t: Terminal, insert: string) =>
+      t.seat.update(draftID, { version, expectedVersion: version, diff: { start: 0, remove: 0, insert } })
+    const [first, second] = await Promise.all([generate(ada, "Monday"), generate(bo, "Friday")])
+    expect(first.text).toBe("Monday")
+    expect(second.text).toBe("Monday")
+    expect((await bo.seat.snapshot()).summary?.text).toBe("Monday")
+  })
 })
