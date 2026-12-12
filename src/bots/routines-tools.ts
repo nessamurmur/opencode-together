@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
-import { type NewRoutine, routines } from "./routines.ts"
+import { type NewRoutine, routines, serializeBotWrites } from "./routines.ts"
+import { automations } from "./routines-automation.ts"
 import type { botHandlers } from "./server.ts"
 
 const text = { type: "string", minLength: 1 }
@@ -13,11 +14,22 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       typeof id !== "string" ||
       sessionID !== `ses_bot_${id}` ||
       agent !== `together-${id}` ||
-      session.agent !== agent ||
-      !(await handlers.listBots({})).bots.some((bot) => bot.id === id)
+      session.agent !== agent
     )
       throw new Error("Routines belong to the active bot chat.")
-    return routines(ctx, id)
+    return routines(ctx, id, async () => {
+      if (!(await handlers.listBots({})).bots.some((bot) => bot.id === id))
+        throw new Error("Routines belong to the active bot chat.")
+    })
+  }
+
+  async function cancelRoutines(id: string) {
+    const api = automations(ctx, id)
+    const scheduled = await api.list().catch((error) => {
+      if (error?._tag === "Session.NotFoundError") return []
+      throw error
+    })
+    for (const item of scheduled) await api.delete(item.id)
   }
 
   await ctx.tool.transform((tools) => {
@@ -65,5 +77,11 @@ export async function withRoutines(ctx: Plugin.Context, handlers: ReturnType<typ
       },
     })
   })
-  return handlers
+  return {
+    ...handlers,
+    deleteBot(input: unknown) {
+      const { id } = input as { id: string }
+      return serializeBotWrites(id, () => handlers.deleteBot(input, { cancelRoutines }))
+    },
+  }
 }

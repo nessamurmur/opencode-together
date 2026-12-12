@@ -64,10 +64,14 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
       const { name, job } = input as Pick<Bot, "name" | "job">
       return store().create({ name, job })
     },
-    deleteBot: async (input: unknown) => {
+    deleteBot: async (
+      input: unknown,
+      context?: { signal?: AbortSignal; cancelRoutines?: (id: string) => Promise<void> },
+    ) => {
       const { id } = input as Pick<Bot, "id">
       const bots = store()
       const ownsBot = (await bots.list()).some((bot) => bot.id === id)
+      if (ownsBot) await context?.cancelRoutines?.(id)
       await bots.delete(id)
       if (ownsBot) await rm(agentFile(id), { force: true })
       return {}

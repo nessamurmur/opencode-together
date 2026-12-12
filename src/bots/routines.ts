@@ -25,7 +25,7 @@ const shared = globalThis as typeof globalThis & { [key]?: Map<string, Promise<v
 shared[key] ??= new Map()
 const queue = shared[key]
 
-async function serializeBotWrites<T>(botID: string, run: () => Promise<T>) {
+export async function serializeBotWrites<T>(botID: string, run: () => Promise<T>) {
   const previous = queue.get(botID)
   const { promise, resolve } = Promise.withResolvers<void>()
   queue.set(botID, promise)
@@ -38,11 +38,12 @@ async function serializeBotWrites<T>(botID: string, run: () => Promise<T>) {
   }
 }
 
-export function routines(ctx: Host, botID: string) {
+export function routines(ctx: Host, botID: string, requireBot?: () => Promise<void>) {
   const api = automations(ctx, botID)
   const path = `routines/${botID}`
 
   async function read() {
+    await requireBot?.()
     const scheduled = await api.list()
     const saved = (await ctx.storage.get(path)) as State | undefined
     const day = Math.floor(Date.now() / dayMs)
