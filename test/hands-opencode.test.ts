@@ -26,7 +26,7 @@ if (Bun.which("opencode")) {
       1,
       (request) =>
         request.tools?.some((tool) => tool.function.name === "vm_bash") ? (calls.shift() ?? "Done.") : "No tools.",
-      available.ok ? "bot-memory-server.ts" : "hands-fake-server.ts",
+      "hands-server.ts",
     )
     if (available.ok) {
       const cache = join(server.home, ".cache", "opencode-together")

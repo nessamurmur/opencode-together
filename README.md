@@ -84,6 +84,8 @@ In Desktop's **Side tabs** layout, open a saved session to see that server’s *
 
 Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request. Regular bot chat still has no tools.
 
+Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts on a temporary server with a scripted model. The test plugin lets a bot create, list, pause, and delete its own routines. It accepts intervals of at least 15 minutes and reserves up to 96 runs per bot per UTC day.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
