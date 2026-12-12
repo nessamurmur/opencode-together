@@ -82,7 +82,7 @@ Chat stays on the host's machine and never reaches the coding agent. Only `/summ
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
 
-By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a writable `workDir`. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
+By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a `workDir` that only the SSH account can write to. The `bots` subdirectory must be private to that account. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
 
 ### Switch room tabs
 

@@ -25,7 +25,7 @@ export async function withHost<T>(run: (host: Host) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), "bots-ssh-"))
   try {
     const workDir = join(dir, "bots' $(false)")
-    mkdirSync(workDir)
+    mkdirSync(workDir, { mode: 0o700 })
     const keyPath = join(dir, "client")
     const hostKey = join(dir, "host")
     const knownHostsPath = join(dir, "known_hosts")
@@ -64,7 +64,10 @@ export async function withHost<T>(run: (host: Host) => Promise<T>): Promise<T> {
   }
 }
 
-async function withSession<T>(host: Host, check: (client: OpenCodeClient, location: LocationRef) => Promise<T>) {
+async function withSession<T>(
+  setting: string,
+  check: (client: OpenCodeClient, location: LocationRef, room: string) => Promise<T>,
+) {
   const home = mkdtempSync(join(tmpdir(), "together-bots-"))
   const password = crypto.randomUUID()
   const credential = btoa(`opencode:${password}`)
@@ -82,7 +85,7 @@ async function withSession<T>(host: Host, check: (client: OpenCodeClient, locati
         XDG_CONFIG_HOME: config,
         XDG_DATA_HOME: data,
         OPENCODE_PASSWORD: password,
-        OPENCODE_TOGETHER_BOT_HOST: JSON.stringify(host),
+        OPENCODE_TOGETHER_BOT_HOST: setting,
       },
       stdout: "pipe",
       stderr: "ignore",
@@ -104,8 +107,8 @@ async function withSession<T>(host: Host, check: (client: OpenCodeClient, locati
       assert(baseUrl, "Missing server URL")
       const headers = { authorization: `Basic ${credential}` }
       const client = OpenCode.make({ baseUrl, headers })
-      const { location } = await client.session.create({ location: { directory: home } })
-      return await check(client, location)
+      const { location, id } = await client.session.create({ location: { directory: home } })
+      return await check(client, location, id)
     } finally {
       server.kill()
       await server.exited
@@ -123,8 +126,9 @@ async function withSession<T>(host: Host, check: (client: OpenCodeClient, locati
 
 if (import.meta.main) {
   await withHost(async (host) => {
+    const setting = JSON.stringify(host)
     const input = { name: "Scout", job: "Find broken links" }
-    const saved = await withSession(host, async (client, location) => {
+    const saved = await withSession(setting, async (client, location) => {
       const rpc = client.rpc(Together)
       return (await retryUnavailable(() => rpc.createBot(input, { location }))) as Bot
     })
@@ -132,7 +136,7 @@ if (import.meta.main) {
     const file = join(host.workDir, "bots", `${saved.id}.json`)
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), saved)
     console.log("PASS: Scout and its job were saved on the SSH host.")
-    await withSession(host, async (client, location) => {
+    await withSession(setting, async (client, location) => {
       const rpc = client.rpc(Together)
       const list = () => rpc.listBots({}, { location })
       assert.deepEqual(await retryUnavailable(list), { bots: [saved] })
@@ -143,4 +147,10 @@ if (import.meta.main) {
     })
     console.log("PASS: Deleting Scout removed the remote file. Neither server created a local bot directory.")
   })
+  await withSession("{", async (client, location, room) => {
+    const rpc = client.rpc(Together)
+    await retryUnavailable(() => rpc.join({ room }, { location }))
+    await assert.rejects(rpc.listBots({}, { location }))
+  })
+  console.log("PASS: With malformed SSH settings, the room opened and the server refused to list bots.")
 }

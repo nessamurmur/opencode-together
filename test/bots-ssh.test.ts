@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { readFile, stat, symlink, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { withHost } from "../scripts/bots-ssh.ts"
 import { sshBotStore } from "../src/bots/ssh-store.ts"
@@ -63,4 +63,30 @@ test("an untrusted host cannot list, create or delete bots", () =>
     await expect(unknown.delete(bot.id)).rejects.toThrow("host key mismatch")
     expect(await readFile(knownHostsPath, "utf8")).toBe("")
     expect(await store.list()).toEqual([bot])
+  }))
+
+test("a shared directory cannot supply or receive definitions", () =>
+  withHost(async (host) => {
+    const store = sshBotStore(host)
+    await chmod(host.workDir, 0o777)
+    await expect(store.list()).rejects.toThrow()
+    await chmod(host.workDir, 0o700)
+    const dir = join(host.workDir, "bots")
+    await mkdir(dir)
+    await chmod(dir, 0o775)
+    await expect(store.create({ name: "Scout", job: "Read docs" })).rejects.toThrow()
+  }))
+
+test("SSH startup text is ignored but missing responses fail", () =>
+  withHost(async (host) => {
+    const store = sshBotStore(host)
+    const keys = `${host.keyPath}.pub`
+    const key = await readFile(keys, "utf8")
+    await writeFile(keys, `command="echo Welcome; exec sh -c \\"$SSH_ORIGINAL_COMMAND\\"" ${key}`)
+    expect(await store.list()).toEqual([])
+    const bot = await store.create({ name: "Scout", job: "Read docs" })
+    expect(await store.list()).toEqual([bot])
+    await writeFile(keys, `command="echo Welcome" ${key}`)
+    await expect(store.list()).rejects.toThrow("Incomplete SSH bot response")
+    await expect(store.delete(bot.id)).rejects.toThrow("Incomplete SSH bot response")
   }))

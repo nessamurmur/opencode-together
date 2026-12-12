@@ -8,10 +8,18 @@ import json, os, sys, tempfile, uuid
 from pathlib import Path
 
 os.chdir(sys.argv[1])
+work = os.stat(".")
+if work.st_uid != os.geteuid() or work.st_mode & 0o022:
+    sys.exit(1)
 directory = Path("bots")
 directory.mkdir(mode=0o700, exist_ok=True)
 os.fchdir(os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW))
 
+info = os.stat(".")
+if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    sys.exit(1)
+
+records = []
 request = json.load(sys.stdin.buffer)
 if request == "list":
     with os.scandir() as entries:
@@ -20,7 +28,7 @@ if request == "list":
                 continue
             try:
                 with os.fdopen(os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf8") as file:
-                    print(json.dumps([entry.name, file.read()]))
+                    records.append([entry.name, file.read()])
             except (FileNotFoundError, UnicodeDecodeError):
                 continue
 else:
@@ -38,11 +46,19 @@ else:
             os.replace(temp.name, path)
         finally:
             Path(temp.name).unlink(missing_ok=True)
+
+print(chr(0) + json.dumps(records) + chr(0))
 `
 
 export function sshBotStore(host: Host): BotStore {
   const options = sshOptions(host)
-  if (!options.workDir.startsWith("/") || !options.host || !options.user || !options.keyPath)
+  const { port } = options
+  if (
+    !options.workDir.startsWith("/") ||
+    !options.keyPath.startsWith("/") ||
+    ![options.host, options.user].every((value) => typeof value === "string" && value.trim()) ||
+    (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535))
+  )
     throw new Error("Invalid SSH bot host")
   const command = `python3 -IBu -c ${quote(storage)} ${quote(options.workDir)}`
 
@@ -55,7 +71,11 @@ export function sshBotStore(host: Host): BotStore {
       const reason = await result
       if (child.killed) throw new Error("SSH bot store timed out")
       if (reason) throw new Error(reason === "Remote VM failed" ? "Remote bot storage failed" : reason)
-      return output
+      const [, response, end] = output.split("\0")
+      if (end === undefined) throw new Error("Incomplete SSH bot response")
+      const records: unknown = JSON.parse(response)
+      if (!Array.isArray(records)) throw new Error("Invalid SSH bot response")
+      return records
     } finally {
       clearTimeout(timer)
     }
@@ -64,9 +84,7 @@ export function sshBotStore(host: Host): BotStore {
   return {
     async list() {
       const bots: Bot[] = []
-      for (const line of (await run("list")).split("\n")) {
-        if (!line) continue
-        const [file, contents] = JSON.parse(line)
+      for (const [file, contents] of await run("list")) {
         const bot = parseBot(contents)
         if (bot && file === `${bot.id}.json`) bots.push(bot)
       }
