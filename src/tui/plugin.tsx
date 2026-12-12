@@ -405,7 +405,7 @@ const accent = (ctx: Plugin.Context) => (plain ? ctx.theme.text.base : ctx.theme
 const body = (text: string) => (process.env.TMUX ? text.replace(/\u200d(?=\p{Extended_Pictographic})/gu, " ") : text)
 const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.height >= log.scrollHeight
 
-function Chat(props: {
+export function Chat(props: {
   ctx: Plugin.Context
   view: Accessor<View>
   sessionID: string
