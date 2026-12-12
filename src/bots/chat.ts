@@ -74,3 +74,14 @@ export async function messagesSince(client: OpenCodeClient, sessionID: string, n
   } while (cursor)
   return fresh.reverse()
 }
+
+export async function promptBot(
+  client: OpenCodeClient,
+  session: { id: string; location: LocationRef },
+  text: string,
+  room: string,
+  snapshot: () => Promise<import("../rpc.ts").Snapshot>,
+) {
+  await snapshot()
+  await client.session.prompt({ sessionID: session.id, text, metadata: { togetherRoom: room } })
+}

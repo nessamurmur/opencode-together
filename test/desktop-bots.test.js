@@ -6,9 +6,16 @@ import { memoryTools } from "../src/bots/rpc.ts"
 import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
 import { botSection, botTarget, sessionList } from "../src/desktop/bots.js"
+import { createView } from "../src/desktop/panel.js"
 
-class Element {
+class Element extends EventTarget {
   children = []
+  value = ""
+  style = { setProperty() {} }
+  classList = { toggle() {}, remove() {} }
+  setAttribute(key, value) {
+    this[key] = value
+  }
   append(...children) {
     this.children.push(...children)
   }
@@ -44,6 +51,40 @@ class Element {
     this.replaceChildren(text)
   }
 }
+
+test("Desktop distinguishes reports from same-name bots", () => {
+  const { document, window, ResizeObserver } = globalThis
+  globalThis.document = { createElement: () => new Element(), createDocumentFragment: () => new Element() }
+  globalThis.window = new EventTarget()
+  globalThis.ResizeObserver = class {
+    observe() {}
+  }
+  try {
+    const root = new Element()
+    const messages = ["a", "b"].map((id) => ({
+      id,
+      at: 0,
+      from: { name: "Scout", memberID: `ses_bot_${id.repeat(8)}-0000-4000-8000-${id.repeat(12)}`, colour: {} },
+      reportTitle: "Departures",
+      text: "On time",
+    }))
+    const room = { state: { status: "joined", members: [], messages }, subscribe() {} }
+    createView({
+      ctx: { sessions: { current() {} }, ui: { Icon: () => "" }, appearance: { mode: () => "dark" } },
+      seat: { room, drafts: {} },
+      root,
+      panel: { placement: () => "mobile", visible: () => false },
+      createEffect: (run) => run(),
+      onCleanup() {},
+    })
+    expect(root.textContent.match(/Report by .*?Scout/g)).toEqual([
+      "Report by #aaaaaaaa Scout",
+      "Report by #bbbbbbbb Scout",
+    ])
+  } finally {
+    Object.assign(globalThis, { document, window, ResizeObserver })
+  }
+})
 
 test("Desktop shows the store in order and opens and deletes the selected bot even with duplicate names", async () => {
   const dir = await mkdtemp(join(tmpdir(), "desktop-bots-"))
