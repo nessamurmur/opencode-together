@@ -193,6 +193,21 @@ test("switching sessions keeps queued typing when its first save fails", async (
   })
 })
 
+test("switching sessions keeps queued typing once when the server saved A but its reply was lost", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementation(async (...args) => {
+      const saved = await update(...args)
+      if (saved.text === "A") throw new Error("lost reply")
+      return saved
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
 test("a queued insertion stays in its word when both adjacent fragments repeat", async () => {
   await twoTerminals(async (ada, bo) => {
     bo.draft.change("ct.")
