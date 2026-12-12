@@ -125,7 +125,13 @@ export function createSummary({
       if (target !== draft() || target.sentBy || target.text) return
       const latest = (await owner.snapshot()).summary
       if (!latest || latest.draftID !== draftID || latest.sentBy || latest.text) return active?.resync()
-      if (target === draft() && target.draftID === draftID && !target.sentBy && !target.text) target.text = text
+      if (target !== draft() || target.draftID !== draftID || target.sentBy || target.text) return
+      await owner.update(latest.draftID, {
+        version: latest.version,
+        expectedVersion: latest.version,
+        diff: { start: 0, remove: 0, insert: text },
+      })
+      if (target === draft()) active?.resync()
     } catch (error) {
       report(new Error(`Couldn't write a summary, so nothing was sent. ${rpcMessage(error)}`))
     } finally {

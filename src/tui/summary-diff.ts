@@ -122,8 +122,14 @@ export function createDraft(
             text = merge(summary.text, latest.text, text)
             summary = latest
           } else if (submitted !== undefined) {
-            sent = await seat.send(draftID)
-            continue
+            const result = await seat.send(draftID, version)
+            if (result.sentBy) {
+              sent = result
+              continue
+            }
+            review()
+            text = merge(summary.text, result.text, text)
+            summary = result
           } else break
         } catch (cause) {
           if (!draftSent(cause)) throw cause

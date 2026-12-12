@@ -3,7 +3,7 @@
 import type { LocationRef } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
 import { BEAT_MS, type Credentials } from "../presence.ts"
-import type { Joined, RoomKey, Snapshot, Summary } from "../rpc.ts"
+import type { DraftRequest, Joined, RoomKey, Snapshot, Summary } from "../rpc.ts"
 import type { TextChange } from "../shared-text.ts"
 import { type Step, step, type View } from "./view.ts"
 
@@ -16,8 +16,8 @@ export type SeatRpc = {
   readonly beat: Call<Credentials>
   readonly say: Call<Credentials & { readonly text: string }>
   readonly open?: Call<Credentials>
-  readonly update?: Call<Credentials & { draftID: string } & TextChange>
-  readonly send?: Call<Credentials & { draftID: string }>
+  readonly update?: Call<Credentials & DraftRequest & TextChange>
+  readonly send?: Call<Credentials & DraftRequest>
   readonly snapshot: Call<Credentials>
 }
 
@@ -37,8 +37,8 @@ export type Seat = {
   readonly resync: () => Promise<void>
   readonly say: (text: string) => Promise<void>
   readonly open: () => Promise<Summary>
-  readonly update: (draftID: string, change: TextChange) => Promise<Summary>
-  readonly send: (draftID: string) => Promise<Summary>
+  readonly update: (draftID: string, change: TextChange & Pick<DraftRequest, "expectedVersion">) => Promise<Summary>
+  readonly send: (draftID: string, expectedVersion: string) => Promise<Summary>
   readonly snapshot: () => Promise<Snapshot>
   readonly rename: (name: string | undefined) => Promise<void>
   readonly stop: () => Promise<void>
@@ -160,7 +160,7 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
     },
     open: () => asMember(rpc.open, {}) as Promise<Summary>,
     update: (draftID, change) => asMember(rpc.update, { ...change, draftID }) as Promise<Summary>,
-    send: (draftID) => asMember(rpc.send, { draftID }) as Promise<Summary>,
+    send: (draftID, expectedVersion) => asMember(rpc.send, { draftID, expectedVersion }) as Promise<Summary>,
     snapshot,
     rename,
     stop,
