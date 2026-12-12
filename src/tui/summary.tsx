@@ -38,13 +38,16 @@ export function createSummary({
   const [writing, setWriting] = createSignal(false)
 
   let active: ReturnType<typeof createDraft> | undefined
-  let opening: { owner: Seat; ready: Promise<void> } | undefined
+  let openedBy: string | undefined
+  let opening: { memberID: string; ready: Promise<void> } | undefined
 
   const report = (error: unknown) => ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
 
-  const open = async (owner: Seat, room: RoomKey) => {
+  const open = async (owner: Seat, room: RoomKey, memberID: string) => {
     const initial = await owner.open()
-    if (owner !== seat()) return
+    if (owner !== seat() || opening?.memberID !== memberID) return
+    openedBy = memberID
+    if (draft()?.draftID === initial.draftID) return active?.resync()
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
@@ -93,14 +96,14 @@ export function createSummary({
       if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
       setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
     }
-    if (!draft() || draft()?.sentBy) {
-      if (opening?.owner !== owner) {
-        const ready = open(owner, current.room)
+    if (!draft() || draft()?.sentBy || openedBy !== current.me) {
+      if (opening?.memberID !== current.me) {
+        const ready = open(owner, current.room, current.me)
           .catch(report)
           .finally(() => {
-            if (opening?.owner === owner) opening = undefined
+            if (opening?.memberID === current.me) opening = undefined
           })
-        opening = { owner, ready }
+        opening = { memberID: current.me, ready }
       }
       await opening.ready
     }
