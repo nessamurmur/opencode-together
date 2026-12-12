@@ -789,7 +789,13 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
   const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
   const child = import_node_child_process2.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
-    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
+    env: {
+      ...process.env,
+      OPENCODE_PASSWORD: password,
+      OPENCODE_DB: ":memory:",
+      OPENCODE_TOGETHER_BOT_HOST: undefined,
+      XDG_DATA_HOME: dataHome
+    },
     stdio: ["pipe", "pipe", "ignore"]
   });
   const exited = new Promise((resolve) => child.once("close", () => resolve())).then(() => import_node_fs.rmSync(dataHome, { recursive: true, force: true }));

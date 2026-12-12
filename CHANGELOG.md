@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Temporary rooms keep their bots separate from the regular server's bots. Deleting a room bot leaves the regular server's chat agents intact.
+
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.

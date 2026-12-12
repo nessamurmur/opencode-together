@@ -66,8 +66,10 @@ export function botHandlers(source: BotStore | string = localBotStore()) {
     },
     deleteBot: async (input: unknown) => {
       const { id } = input as Pick<Bot, "id">
-      await store().delete(id)
-      await rm(agentFile(id), { force: true })
+      const bots = store()
+      const ownsBot = (await bots.list()).some((bot) => bot.id === id)
+      await bots.delete(id)
+      if (ownsBot) await rm(agentFile(id), { force: true })
       return {}
     },
   }

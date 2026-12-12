@@ -80,6 +80,8 @@ In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a n
 
 By default, the server stores bot definitions locally. To store them over SSH, set `OPENCODE_TOGETHER_BOT_HOST` before starting the server. Use a JSON object with `host`, `user`, `keyPath` (private key), `knownHostsPath` (pinned host key file), `workDir` and an optional numeric `port`. Use absolute paths. The SSH host needs Python 3.8 or later and a `workDir` that only the SSH account can write to. The `bots` subdirectory must be private to that account. The server reads and writes definitions in `workDir/bots`. Switching stores leaves existing bots in place.
 
+Temporary rooms ignore `OPENCODE_TOGETHER_BOT_HOST`. Each room starts with an empty local bot list and discards it when you stop sharing.
+
 In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot or **Delete** to remove one. Select a bot to open **Chat**. Press **Enter** to send a message. Desktop and the terminal show the same live reply and saved history. The same keys work while **Bots** has focus.
 
 Run `bun scripts/bot-memory.ts` to try bot memory on a temporary server with a scripted model. The test plugin loads up to 4,096 UTF-8 bytes from each bot's `memory/MEMORY.md` at session start and searches `memory/notes/` on request. Regular bot chat still has no tools.
