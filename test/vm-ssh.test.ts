@@ -8,7 +8,7 @@ import { dirname, join } from "node:path"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { botSpec } from "../src/vm/index.ts"
-import { sshBackend } from "../src/vm/ssh.ts"
+import { remoteCommand, sshBackend } from "../src/vm/ssh.ts"
 import { contract } from "./vm/contract.ts"
 
 const real = process.env.REQUIRE_SSH_KVM === "1"
@@ -78,6 +78,8 @@ with open(sys.argv[sys.argv.index("--config-file") + 1]) as f:
 for key in ["kernel_image_path", "initrd_path"]:
     assert os.path.isfile(config["boot-source"][key])
 with socket.socket(socket.AF_UNIX) as sock:
+    with open("pid", "w") as file:
+        file.write(str(os.getpid()))
     sock.connect(config["vsock"]["uds_path"] + "_52")
     print("Bot guest booted", flush=True)
     for line in sock.makefile():
@@ -130,6 +132,59 @@ test("SSH reports an unreachable host", async () => {
 })
 
 if (!real) {
+  test("probe and create reject a read-only work directory", async () => {
+    await chmod(workDir, 0o500)
+    try {
+      const reason = "remote work directory not writable"
+      expect(await backend.probe(opts)).toEqual({ ok: false, reason })
+      await expect(backend.create(botSpec(), opts)).rejects.toThrow(reason)
+    } finally {
+      await chmod(workDir, 0o700)
+    }
+  })
+
+  test("the remote host reaps a silent session while an idle SSH VM stays usable", async () => {
+    const idle = await backend.create(botSpec(), opts)
+    const before = await readdir(workDir)
+    const silent = spawn(
+      "ssh",
+      [
+        "-F",
+        "none",
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        `-oUserKnownHostsFile=${knownHostsPath}`,
+        "-p",
+        String(port),
+        "-i",
+        keyPath,
+        "-l",
+        options.user,
+        options.host,
+        remoteCommand(workDir),
+      ],
+      { timeout: 20000 },
+    )
+    try {
+      const exited = once(silent, "exit")
+      silent.stdin.write(`${JSON.stringify(botSpec())}\n`)
+      const [ready] = await Promise.race([once(silent.stdout, "data"), exited])
+      expect(ready.toString().trim()).toBe("ready")
+      const work = (await readdir(workDir)).find((name) => !before.includes(name))
+      if (!work) throw new Error("Missing VM directory")
+      const pid = Number(await readFile(join(workDir, work, "pid"), "utf8"))
+      process.kill(pid, 0)
+      expect((await exited)[0]).toBe(47)
+      expect(() => process.kill(pid, 0)).toThrow()
+      expect((await readdir(workDir)).sort()).toEqual(before.sort())
+      expect((await backend.exec(idle, ["cat"], { ...opts, stdin: "still here" })).stdout).toBe("still here")
+    } finally {
+      silent.kill()
+      await backend.destroy(idle, opts)
+    }
+  }, 30000)
+
   test("SSH refuses a mount that links outside the work directory", async () => {
     const link = join(workDir, "disk")
     await symlink(calls, link)
