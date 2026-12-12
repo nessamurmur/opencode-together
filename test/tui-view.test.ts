@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import fc from "fast-check"
+import * as hegel from "@hegeldev/hegel"
+import * as gs from "@hegeldev/hegel/generators"
 import { PALETTE } from "../src/palette.ts"
 import type { ChatMessage, Member } from "../src/rpc.ts"
 import { pickName, rosterOrder, step, type View } from "../src/tui/view.ts"
@@ -108,27 +109,24 @@ test("a failure keeps the room and its reason, and connecting or idle clears it"
 })
 
 const POOL = Array.from({ length: 700 }, (_, i) => said(`m${i}`, 1_700_000_000_000 + ((i * 7919) % 400)))
-// Long enough that the 500-message cap bites, with repeats landing anywhere in the stream.
-const arrivals = fc
-  .array(fc.nat({ max: POOL.length - 1 }), { maxLength: 300, size: "max" })
-  .chain((repeats) => fc.shuffledSubarray([...POOL.keys(), ...repeats], { minLength: 400 }))
-
-test("the newest 500 messages are kept, one copy each, in the order every client agrees on", () => {
-  fc.assert(
-    fc.property(arrivals, (indexes) => {
-      let view = joined()
-      for (const index of indexes) view = chat(view, POOL[index])
-      const distinct = [...new Set(indexes)].map((index) => POOL[index])
-      const expected = distinct
-        .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-        .slice(-500)
-        .map((message) => message.id)
-      expect(texts(view)).toEqual(expected)
-    }),
-    // A counterexample of 800 arrivals takes minutes to shrink; report the first failure as it is.
-    { numRuns: 30, endOnFailure: true },
-  )
-})
+test("the newest 500 messages are kept, one copy each, in the order every client agrees on", () =>
+  hegel.test((tc) => {
+    // Enough distinct messages that the 500-message cap bites, with repeats landing anywhere in the stream.
+    const distinct = tc.draw(gs.integers({ minValue: 400, maxValue: POOL.length }), "distinct")
+    const repeats = tc.draw(
+      gs.arrays(gs.integers({ minValue: 0, maxValue: distinct - 1 }), { maxSize: 300 }),
+      "repeats",
+    )
+    const indexes = tc.draw(gs.permutations([...Array(distinct).keys(), ...repeats]), "arrivals")
+    let view = joined()
+    for (const index of indexes) view = chat(view, POOL[index])
+    const expected = [...new Set(indexes)]
+      .map((index) => POOL[index])
+      .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .slice(-500)
+      .map((message) => message.id)
+    expect(texts(view)).toEqual(expected)
+  }))
 
 test("the roster puts me first and keeps the host's join order after that", () => {
   expect(rosterOrder(joined([ada, bo, cy], [], bo)).map((member) => member.name)).toEqual(["Bo", "Ada", "Cy"])
