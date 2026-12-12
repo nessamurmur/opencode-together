@@ -6,6 +6,8 @@ import { type Address, classify } from "./address.ts"
 export type InviteInput = {
   /** The server's own URLs, from `server.info()`. */
   readonly urls: readonly string[]
+  /** The address people should use instead, such as an https reverse proxy's, from `OPENCODE_TOGETHER_PUBLIC_URL`. */
+  readonly publicUrl?: string
   /** A one-time pairing code, from `server.pair()`. */
   readonly code: string
   readonly expiresInSeconds: number
@@ -29,10 +31,26 @@ export const REFUSED = [
   "To invite over plain HTTP anyway, run /invite --insecure.",
 ].join("\n")
 
+export const BAD_PUBLIC_URL =
+  "No invite made. OPENCODE_TOGETHER_PUBLIC_URL must be an http:// or https:// address with a host and an optional port, such as https://opencode.example.com, and nothing else: no user name, password, path, query or #fragment. Fix it and restart OpenCode, or unset it to invite to this server's own address."
+
+// A scheme, then a host and an optional port with nothing after them but one slash. No `@`, so no credentials.
+const ORIGIN_ONLY = /^https?:\/\/[^/?#@\\\s]+\/?$/i
+
 /** Quotes one word for a POSIX shell. */
 const shellQuote = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
 
-export function invite({ urls, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
+export function invite({ publicUrl, ...input }: InviteInput): Invite {
+  const wanted = publicUrl?.trim()
+  if (!wanted) return fromUrls(input)
+  // Braces in a host are curl's URL-globbing syntax: curl would stop before redeeming the invite.
+  if (!ORIGIN_ONLY.test(wanted) || !URL.canParse(wanted) || /[{}]/.test(new URL(wanted).hostname))
+    return { kind: "refused", message: BAD_PUBLIC_URL }
+  // The public URL stands in for the server's own, so it goes through the same checks and never mixes with them.
+  return fromUrls({ ...input, urls: [wanted] })
+}
+
+function fromUrls({ urls, code, expiresInSeconds, sessionID, insecure }: Omit<InviteInput, "publicUrl">): Invite {
   const reachable = urls.filter((url) => classify(url) !== "loopback")
   // Safe addresses first. The rest only with the override, public ones before those we cannot vouch for.
   const safe = reachable.filter((url) => SAFE.has(classify(url)))
