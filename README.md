@@ -2,7 +2,7 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early.** Slice 1 works: a host runs `opencode serve` with this plugin, runs `/invite` in the terminal UI, and a teammate joins with one pasted line. Both see each other in a roster and can chat. The OpenCode Desktop app shows the roster and chat too. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
+**Status: early.** Slice 1 works: a host runs `opencode serve` with this plugin, runs `/invite` in the terminal UI, and a teammate joins with one pasted line. Both see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. The OpenCode Desktop app shows the roster and chat too. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
 
 ## Install
 
@@ -66,7 +66,43 @@ A plain `http://` line that leaves this machine still crosses the network unencr
 
 Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before pasting the line. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
 
-The room's roster is in the session sidebar, and `/room` lists it. `/chat` opens the chat panel and `/chat <message>` sends. Chat stays on the host's machine and never reaches the model.
+The room's roster is in the session sidebar, and `/room` lists it. `/chat` opens the chat panel and `/chat <message>` sends. Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a model, a separate one; see below.
+
+### Send a chat summary to the agent
+
+In the terminal UI, `/summary` turns the room's chat into a short summary: decisions, open questions and the next step. It opens in a box where you can change anything. Enter sends only that text to the agent, under a first line "Room summary from <your name>". Esc, or an empty box, sends nothing.
+
+The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
+
+The model that writes the summary is:
+
+1. the plugin's `summaryModel` option, as `provider/model` (any other value stops `/summary` with an error, so the chat goes nowhere you did not pick);
+2. otherwise OpenCode's small model (`small_model`, which OpenCode 2.5.1 keeps as the `title` agent's model);
+3. otherwise the session's model.
+
+`summaryModel` is read on the machine that runs `/summary`. Set it in that machine's terminal UI config, `~/.config/opencode/cli.json` (or `$XDG_CONFIG_HOME/opencode/cli.json`), with the full path of the plugin folder:
+
+```json
+{
+  "plugins": [
+    { "package": "/home/you/.config/opencode/plugins/together", "options": { "summaryModel": "ollama/llama3.2" } }
+  ]
+}
+```
+
+A local model works. For example, with [Ollama](https://ollama.com) running on the host, add it as a provider in the host's `opencode.json`, and the chat never leaves the host:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "package": "@ai-sdk/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:11434/v1" },
+      "models": { "llama3.2": {} }
+    }
+  }
+}
+```
 
 ### Desktop
 
@@ -77,7 +113,8 @@ The OpenCode Desktop app loads its part from the same plugin folder. With the fo
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
 
 - **See who is in the room.** Each person gets a colour and an icon (never colour alone), so you can tell who is who.
-- **Chat with each other.** Chat stays on the host's machine and is never sent to the model.
+- **Chat with each other.** Chat is kept on the host's machine and is never sent to the coding agent.
+- **Send only the context you want.** `/summary` turns the chat into a summary you edit, and only your edited text goes to the agent.
 - **See who is typing** and what they are looking at.
 - **Join without typing a password.** An `/invite` command turns OpenCode's own short-lived pairing link into something you can paste to a teammate.
 
@@ -89,7 +126,10 @@ Each slice should be something two real people can use.
 2. **Typing and attention.** "Sam is typing…" and who is looking at which session.
 3. **Guest links.** A browser page with no install and no password: roster, chat and a read-only live view. The host can revoke a link.
 4. **Guest drivers.** Guests the host approves can send prompts, and the host approves risky actions.
-5. **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent.
+
+## Shipped beyond slice 1
+
+- **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Not in the Desktop app yet.
 
 ## What it cannot do (today)
 
