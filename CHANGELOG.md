@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Run `/invite` or choose **Invite** in Desktop's Room panel to copy a single-use link. Guests can paste the part after `#` into Desktop's **Pairing link** field. This replaces the shell command.
+
 - Use `/bots` in the terminal to create, list, and delete bots. The server saves each bot's name and job across sessions and restarts.
 
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
