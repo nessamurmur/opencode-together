@@ -61,6 +61,50 @@ async function desktop(client, check) {
 }
 
 for (const display of [terminal, desktop]) {
+  test(`${display.name} Diff sums net changes across worktree moves`, async () => {
+    const user = (id) => ({ type: "user", id })
+    const history = [
+      user("first"),
+      { type: "assistant" },
+      user("second"),
+      { type: "location-switched" },
+      user("third"),
+      { type: "location-switched" },
+      user("last"),
+    ]
+    const ranges = []
+    const client = {
+      event: { subscribe: () => [] },
+      message: {
+        async list({ type, order, cursor, limit = 2 }) {
+          const messages = type ? history.filter((m) => m.type === type) : history
+          const start = Number(cursor ?? 0)
+          const end = start + limit
+          const data = (order === "desc" ? messages.toReversed() : messages).slice(start, end)
+          return { data, cursor: { next: end < messages.length ? String(end) : null } }
+        },
+      },
+      session: {
+        async diff({ from, to }) {
+          ranges.push([from, to])
+          if (from === "first" && to === "second") return files
+          if (from === "third" && to === "third") return [{ file: "notes.txt", additions: 1, deletions: 2 }]
+          if (from === "last" && to === "last") return [{ file: "end.txt", additions: 1, deletions: 0 }]
+          throw new Error("Turn range spans a location change")
+        },
+      },
+    }
+    await display(client, async (read) => {
+      await Bun.sleep(0)
+      expect(await read()).toBe("+0 -1  list.txt\n+3 -3  notes.txt\n+1 -0  end.txt")
+      expect(ranges).toEqual([
+        ["first", "second"],
+        ["third", "third"],
+        ["last", "last"],
+      ])
+    })
+  })
+
   test(`${display.name} Diff follows the whole session and discards stale responses`, async () => {
     let events, signal, last, response
     const requests = []
