@@ -5,15 +5,41 @@ mkdir -p "$assets"
 probe() {
   ffprobe -v error -show_entries format=duration -of csv=p=0 "$1"
 }
-ffmpeg -v error -y -i audio/voice.mp3 -af "
-  asetnsamples=n=441:p=0,
-  aselect='not(lt(t,0.04)+gte(t,82.06)+
-    between(t,8.62,8.91)+between(t,13.30,13.85)+between(t,19.58,19.98)+
-    between(t,23.37,23.58)+between(t,27.26,27.53)+between(t,31.04,31.69)+
-    between(t,36.83,37.25)+between(t,41.11,41.72)+between(t,45.40,45.54)+
-    between(t,48.81,49.41)+between(t,52.32,52.80)+between(t,58.09,58.37)+
-    between(t,61.22,61.82)+between(t,66.15,66.44)+between(t,71.84,72.46))',
-  asetpts=N/SR/TB,atempo=1.04,adelay=260:all=1" -c:a pcm_f32le out/voice.wav
+
+# Each row gives the end of a line in the source (s) and its start in the cut (ms).
+filters=
+lines=
+count=0
+start=0
+while read -r end position; do
+  filters+="[0:a]atrim=start=$start:end=$end,asetpts=PTS-STARTPTS,adelay=$position:all=1[line$count];"
+  lines+="[line$count]"
+  start=$end
+  ((count += 1))
+done <<'EOF'
+ 3.00   300
+ 9.60  3550
+13.84 10200
+15.82 14640
+18.05 17020
+19.80 19700
+23.10 22400
+25.43 26150
+26.75 28980
+29.71 30700
+31.12 34360
+33.27 36170
+34.74 39170
+36.55 40890
+39.08 43150
+40.05 46430
+42.00 47850
+43.02 50350
+45.40 51770
+48.35 54700
+EOF
+ffmpeg -v error -y -i audio/voice.mp3 -filter_complex \
+  "${filters}${lines}amix=inputs=$count:normalize=0" -c:a pcm_f32le out/voice.wav
 
 length=$(probe out/silent.mp4)
 fade=$(awk -v end="$length" -v voice="$(probe out/voice.wav)" 'BEGIN {
@@ -24,10 +50,7 @@ fade=$(awk -v end="$length" -v voice="$(probe out/voice.wav)" 'BEGIN {
 ffmpeg -v error -y -i out/voice.wav -i audio/music.mp3 -filter_complex "
   [0:a]aformat=channel_layouts=stereo,loudnorm=I=-18:TP=-3:LRA=11,aresample=48000,
        apad,atrim=duration=$length,asplit[voice][key];
-  [1:a]asplit[intro][outro];
-  [intro]atrim=start=1.06:end=43.8,asetpts=PTS-STARTPTS[first];
-  [outro]atrim=start=33,asetpts=PTS-STARTPTS[last];
-  [first][last]acrossfade=d=1.2:c1=qsin:c2=qsin,atrim=duration=$length,loudnorm=I=-28:TP=-5:LRA=11,
+  [1:a]atrim=start=1.06:duration=$length,asetpts=PTS-STARTPTS,loudnorm=I=-28:TP=-5:LRA=11,
        aresample=48000,afade=t=out:st=$fade:d=1.5[bed];
   [bed][key]sidechaincompress=threshold=0.028:ratio=4:attack=15:release=450[ducked];
   [voice][ducked]amix=inputs=2:normalize=0" -c:a pcm_f32le out/mix.wav
@@ -41,7 +64,7 @@ ffmpeg -v error -y -i out/silent.mp4 -i out/mix.wav \
   -c:a aac -b:a 128k "$assets/landing.mp4" \
   -map '[vp9]' -map '[b]' -c:v libvpx-vp9 -crf 43 -b:v 0 -row-mt 1 -cpu-used 3 \
   -c:a libopus -b:a 96k "$assets/landing.webm"
-ffmpeg -v error -y -ss 7.4 -i out/silent.mp4 -vf scale=1280:720:flags=lanczos -frames:v 1 -c:v libwebp -quality 90 "$assets/landing-poster.webp"
+ffmpeg -v error -y -ss 6.4 -i out/silent.mp4 -vf scale=1280:720:flags=lanczos -frames:v 1 -c:v libwebp -quality 90 "$assets/landing-poster.webp"
 
 for file in landing.mp4 landing.webm; do
   echo "$file"

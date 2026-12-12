@@ -8,13 +8,15 @@ Use Node 24, npm, Google Chrome, Bash, jq and FFmpeg 7 with ffprobe, x264, VP9, 
 npm ci && npm run render
 ```
 
-The output is `out/silent.mp4`, 74 seconds at 1920 × 1080 and 30 fps. Chrome reads the dark theme from `site/tokens.css`. System font choices can vary by machine. To preview individual seconds, run `node render.mjs 7.4 38 56.8` and open the JPEGs in `out/`.
+The output is `out/silent.mp4`, 59 seconds at 1920 × 1080 and 30 fps. Chrome reads the dark theme from `site/tokens.css`. System font choices can vary by machine. To preview individual seconds, run `node render.mjs 6.4 37 49` and open the JPEGs in `out/`.
 
 [Script](script.md) supplies the start times. Keep the beat order in [scene.html](scene.html) and the [storyboard](storyboard.md) in sync. The renderer checks the lines against the exact narration. See [claims](claims.md) before changing copy.
 
 ## Mix the site files
 
-The source tracks are `audio/voice.mp3` and `audio/music.mp3`. The edit points in `mux.sh` refer to these recordings. The script trims pauses in 10 ms steps, sets the voice tempo to 1.04 and leaves 260 ms before the take. At 100 BPM the music repeats four bars with a two-beat crossfade, then fades out over the last 1.5 seconds.
+The source tracks are `audio/voice.mp3` and `audio/music.mp3`. The narrator is ElevenLabs "Cassie - Warm & Engaging Narrator" (American English, `eleven_multilingual_v2`).
+
+The table in `mux.sh` splits the recording at pauses. Each row gives the end time in the source in seconds and the start time in the cut in milliseconds. The next line starts where the previous one ended in the source. This adds space between sentences without changing the voice speed. The music starts 1.06 seconds into the track and fades out over the last 1.5 seconds of the video.
 
 ```sh
 npm run mux
