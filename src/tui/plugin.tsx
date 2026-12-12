@@ -13,6 +13,7 @@ import type { View } from "./view.ts"
 export default Plugin.define({
   id: "together",
   setup(ctx) {
+    void import("./bots.tsx").then(({ registerBots }) => registerBots(ctx))
     const rpc = ctx.client.rpc(Together)
     const [view, setView] = createSignal<View>({ status: "idle" })
     let seat: Seat | undefined

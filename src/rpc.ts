@@ -73,6 +73,7 @@ const notMember = { not_member: noData } as const
 export const Together = Rpc.define({
   id: "together",
   methods: {
+    ...(await import("./bots/rpc.ts")).botMethods,
     join: { input: { type: "object", properties: { room, name: string }, required: ["room"] }, output: object },
     leave: { input: input(seat), output: object },
     beat: { input: input(seat), output: object, errors: notMember },
