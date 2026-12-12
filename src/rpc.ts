@@ -47,9 +47,20 @@ export type ChatMessage = {
   readonly text: string
 }
 
+export type Summary = {
+  readonly draftID: string
+  readonly version: string
+  readonly text: string
+  readonly update: string
+  readonly sentBy?: Member
+}
+
+export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary }
+
 export type Snapshot = {
   readonly room: RoomKey
   readonly members: readonly Member[]
+  readonly summary?: Summary
   /** Oldest first. */
   readonly messages: readonly ChatMessage[]
 }
@@ -78,6 +89,8 @@ const input = <const P extends Record<string, unknown>>(properties: P) =>
 const seat = { room, memberID: string, secret: string } as const
 const chunk = { type: "string", maxLength: 65_536 } as const
 const offset = { type: "integer", minimum: 0 } as const
+const draft = { ...seat, draftID: string }
+const change = { update: chunk, version: string, diff: input({ start: offset, remove: offset, insert: chunk }) }
 // A Standard Schema rather than JSON Schema so that `error(name, message)` needs no data argument.
 const noData = {
   "~standard": {
@@ -88,6 +101,7 @@ const noData = {
   },
 } as const
 const notMember = { not_member: noData } as const
+const draftErrors = { ...notMember, draft_sent: noData }
 
 export const Together = Rpc.define({
   id: "together",
@@ -97,23 +111,22 @@ export const Together = Rpc.define({
     beat: { input: input(seat), output: object, errors: notMember },
     say: { input: input({ ...seat, text: string }), output: object, errors: { ...notMember, invalid_text: noData } },
     updateText: {
-      input: {
-        type: "object",
-        properties: {
-          ...seat,
-          update: chunk,
-          version: string,
-          diff: input({ start: offset, remove: offset, insert: chunk }),
-        },
-        required: Object.keys(seat),
-      },
+      input: { type: "object", properties: { ...seat, ...change }, required: Object.keys(seat) },
       output: object,
       errors: { ...notMember, invalid_update: noData },
     },
+    open: { input: input(seat), output: object, errors: notMember },
+    update: {
+      input: { type: "object", properties: { ...draft, ...change }, required: Object.keys(draft) },
+      output: object,
+      errors: { ...draftErrors, invalid_update: noData },
+    },
+    send: { input: input(draft), output: object, errors: { ...draftErrors, empty_draft: noData } },
     snapshot: { input: input({ room }), output: object },
   },
   events: {
     presence: { schema: object },
     chat: { schema: object },
+    summary: { schema: object },
   },
 })

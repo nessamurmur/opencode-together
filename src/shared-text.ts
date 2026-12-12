@@ -1,10 +1,16 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
 import type { TextDiff } from "./rpc.ts"
 
 export type TextChange = { update?: string; version?: string; diff?: TextDiff }
+export type TextUpdate = { version: string; update: string }
 type Version = { version: string; state: Uint8Array; text: string }
+
+declare module "../vendor/yjs/yjs.cjs" {
+  function encodeStateVector(doc: Y.Doc): Uint8Array
+  function encodeStateAsUpdate(doc: Y.Doc, vector: Uint8Array): Uint8Array
+}
 
 function snapshot(doc: Y.Doc, version: string): Version {
   return { version, state: Y.encodeStateAsUpdate(doc), text: doc.getText("text").toString() }
@@ -30,19 +36,55 @@ export class SharedText {
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
-  apply(seat: Seat, { update, version, diff }: TextChange) {
+  constructor(log: TextUpdate[] = []) {
+    for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
+    if (log.length) this.current = snapshot(this.doc, log[log.length - 1].version)
+  }
+
+  get view() {
+    const { text, version, state } = this.current
+    return { text, version, update: Buffer.from(state).toString("base64") }
+  }
+
+  apply(seat: Seat, change: TextChange) {
+    const result = this.merge(this.views.get(seat) ?? this.empty, change)
+    if (result && change.diff) this.views.set(seat, this.current)
+    return result
+  }
+
+  append(log: TextUpdate[], seat: Seat, change: TextChange) {
+    const { version, diff, update } = change
+    const request = [seat.member.memberID, version, diff?.start, diff?.remove, diff?.insert, update]
+    const requestID = createHash("sha256").update(JSON.stringify(request)).digest("hex")
+    if (log.some((entry) => entry.version === requestID)) return log
+
+    let base = this.current
+    if (diff && version !== base.version) {
+      const end = log.findIndex((entry) => entry.version === version) + 1
+      base = end ? new SharedText(log.slice(0, end)).current : this.empty
+    }
+    const previous = this.current
+    const vector = Y.encodeStateVector(this.doc)
+    if (!this.merge(base, change, requestID)) return undefined
+    if (Buffer.from(previous.state).equals(this.current.state)) {
+      this.current = previous
+      return log
+    }
+    const delta = Y.encodeStateAsUpdate(this.doc, vector)
+    return [...log, { version: requestID, update: Buffer.from(delta).toString("base64") }]
+  }
+
+  private merge(base: Version, { update, version, diff }: TextChange, id: string = randomUUID()) {
     if (update !== undefined) {
       if (version !== undefined || diff !== undefined) return undefined
-      return this.desktop(update)
+      return this.desktop(update, id)
     }
 
-    const base = this.views.get(seat) ?? this.empty
     if (!diff || version !== base.version || !valid(base.text, diff)) return undefined
     if (diff.remove || diff.insert) {
       this.edit(base, diff)
-      this.current = snapshot(this.doc, randomUUID())
+      this.current = snapshot(this.doc, id)
     }
-    this.views.set(seat, this.current)
     return { text: this.current.text, version: this.current.version }
   }
 
@@ -59,7 +101,7 @@ export class SharedText {
     }
   }
 
-  private desktop(update: string) {
+  private desktop(update: string, id: string) {
     const bytes = Buffer.from(update, "base64")
     if (bytes.toString("base64") !== update) return undefined
 
@@ -71,7 +113,7 @@ export class SharedText {
       Y.applyUpdate(next, bytes)
       if (next.store.pendingStructs || next.store.pendingDs || next.share.size !== 1) return undefined
       if (text.length !== text.toString().length) return undefined
-      this.current = snapshot(next, randomUUID())
+      this.current = snapshot(next, id)
       this.doc.destroy()
       this.doc = next
       return { text: this.current.text, update: Buffer.from(this.current.state).toString("base64") }

@@ -1,0 +1,280 @@
+import { expect, test } from "bun:test"
+import * as hegel from "@hegeldev/hegel"
+import * as gs from "@hegeldev/hegel/generators"
+import type { Plugin, StorageEntry, StorageScanOptions } from "@opencode/plugin"
+import { diff, type Joined, type Snapshot, type Summary, type SummaryEvent } from "../../src/rpc.ts"
+import { createPlugin } from "../../src/server.ts"
+import type { TextChange } from "../../src/shared-text.ts"
+import * as Y from "../../vendor/yjs/yjs.cjs"
+import { freshRoom } from "./support/room.ts"
+
+type Handler = (input: object, context: unknown) => Promise<unknown>
+type Client = Awaited<ReturnType<ReturnType<typeof host>["join"]>>
+
+function host() {
+  const room = freshRoom()
+  const data = new Map<string, StorageEntry["value"]>()
+  const events: SummaryEvent[] = []
+  const prompts: { sessionID: string; id: string; text: string }[] = []
+  const storage = {
+    get: async (key: string) => data.get(key),
+    scan: async ({ prefix }: StorageScanOptions) => ({
+      entries: Array.from(data, ([key, value]) => ({ key, value: structuredClone(value) })).filter((entry) =>
+        entry.key.startsWith(prefix),
+      ),
+    }),
+    set: async (key: string, value: StorageEntry["value"]) => void data.set(key, structuredClone(value)),
+  }
+
+  async function join(name: string, target = room) {
+    let handlers: Record<string, Handler> = {}
+    const ctx = {
+      storage,
+      session: { prompt: async (request: (typeof prompts)[number]) => void prompts.push(request) },
+      rpc: {
+        register: async (_definition: unknown, methods: typeof handlers) => {
+          handlers = methods
+          return {
+            events: {
+              emit: async (event: string, value: SummaryEvent) => {
+                if (event === "summary") events.push(value)
+              },
+            },
+          }
+        },
+      },
+    }
+    const stop = await createPlugin().setup(ctx as unknown as Plugin.Context)
+    const context = {
+      error(type: string) {
+        throw Object.assign(new Error(type), { type })
+      },
+    }
+    const { memberID, secret, summary } = (await handlers.join({ room: target, name }, context)) as Joined
+    const seat = { room: target, memberID, secret }
+    return {
+      memberID,
+      summary,
+      open: () => handlers.open(seat, context) as Promise<Summary>,
+      update: (draftID: string, change: TextChange) =>
+        handlers.update({ ...seat, draftID, ...change }, context) as Promise<Summary>,
+      send: (draftID: string) => handlers.send({ ...seat, draftID }, context) as Promise<Summary>,
+      snapshot: async () => ((await handlers.snapshot({ room: target }, context)) as Snapshot).summary,
+      async close() {
+        await handlers.leave(seat, context)
+        await stop?.()
+      },
+    }
+  }
+  return { room, join, events, prompts, storage }
+}
+
+async function withClients(count: number, run: (clients: Client[], server: ReturnType<typeof host>) => Promise<void>) {
+  const server = host()
+  const clients = await Promise.all(Array.from({ length: count }, (_, i) => server.join(`Writer ${i}`)))
+  try {
+    await run(clients, server)
+  } finally {
+    await Promise.all(clients.map((client) => client.close()))
+  }
+}
+
+function desktop(base: Summary, start: number, insert: string) {
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Buffer.from(base.update, "base64"))
+  doc.getText("text").insert(start, insert)
+  const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")
+  doc.destroy()
+  return { update }
+}
+
+const terminal = (base: Summary, next: string) => ({ version: base.version, diff: diff(base.text, next) })
+
+test("mixed clients converge across edit and delivery orders, including duplicate updates", () =>
+  hegel.testAsync(async (tc) => {
+    const inserts = tc.draw(
+      gs.arrays(gs.oneOf(gs.text({ categories: ["Ll"], minSize: 1, maxSize: 8 }), gs.sampledFrom(["🦊", "日"])), {
+        minSize: 2,
+        maxSize: 6,
+      }),
+      "inserts",
+    )
+    const writers = inserts.map((_, i) => i)
+    const order = tc.draw(gs.permutations(writers), "delivery")
+    const refresh = tc.draw(gs.subsequences(writers), "read latest before editing")
+    const replay = tc.draw(gs.permutations(writers), "retry")
+    await withClients(inserts.length, async (clients, { events }) => {
+      const opened = await Promise.all(clients.map((c) => c.open()))
+      const initial = opened[0]
+      expect(opened.every((s) => s.draftID === initial.draftID)).toBe(true)
+      expect(events).toHaveLength(1)
+      const { draftID } = initial
+      const base = await clients[0].update(draftID, terminal(initial, writers.join("")))
+      const edits: TextChange[] = []
+      let latest = base
+      for (const i of order) {
+        const seen = refresh.includes(i) ? latest : base
+        const position = seen.text.indexOf(String(i))
+        edits[i] =
+          i % 2 ? desktop(seen, position, inserts[i]) : terminal(seen, seen.text.replace(String(i), inserts[i] + i))
+        latest = await clients[i].update(draftID, edits[i])
+      }
+      const expected = inserts.map((s, i) => s + i).join("")
+      expect(latest.text).toBe(expected)
+      for (const i of replay) expect(await clients[i].update(draftID, edits[i])).toEqual(latest)
+      expect(events).toHaveLength(inserts.length + 2)
+      for (const client of clients) expect(await client.snapshot()).toEqual(latest)
+      const doc = new Y.Doc()
+      for (const { summary } of events.toReversed()) Y.applyUpdate(doc, Buffer.from(summary.update, "base64"))
+      expect(doc.getText("text").toString()).toBe(expected)
+      doc.destroy()
+    })
+  }))
+
+test("mixed clients racing to send produce exactly one prompt", () =>
+  hegel.testAsync(async (tc) => {
+    const count = tc.draw(gs.integers({ minValue: 2, maxValue: 6 }), "clients")
+    const order = tc.draw(gs.permutations(Array.from({ length: count }, (_, i) => i)), "order")
+    await withClients(count, async (clients, { prompts, room, events }) => {
+      const initial = await clients[0].open()
+      const { draftID } = initial
+      const base = await clients[0].update(draftID, terminal(initial, "room"))
+      await Promise.all([
+        clients[0].update(draftID, terminal(base, "room!")),
+        clients[1].update(draftID, desktop(base, 0, "Hello ")),
+      ])
+      const sends = await Promise.allSettled(order.map((i) => clients[i].send(draftID)))
+      expect(prompts).toHaveLength(1)
+      const winners = sends.filter((s) => s.status === "fulfilled")
+      expect(winners).toHaveLength(1)
+      const sent = winners[0].value
+      for (const s of sends) if (s.status === "rejected") expect(s.reason.type).toBe("draft_sent")
+      const winner = order[sends.indexOf(winners[0])]
+      expect(sent.sentBy?.memberID).toBe(clients[winner].memberID)
+      expect(sent.text).toBe("Hello room!")
+      expect(prompts[0]).toMatchObject({ sessionID: room, text: `Room summary from Writer ${winner}\nHello room!` })
+      expect(events.filter((e) => e.summary.sentBy)).toEqual([{ room, summary: sent }])
+      for (const client of clients) expect(await client.snapshot()).toEqual(sent)
+    })
+  }))
+
+test("a send includes every accepted edit and refuses every late edit", () =>
+  hegel.testAsync(async (tc) => {
+    const order = tc.draw(gs.permutations(["terminal", "desktop", "send"] as const), "order")
+    await withClients(2, async ([a, b], { prompts }) => {
+      const initial = await a.open()
+      const { draftID } = initial
+      const base = await a.update(draftID, terminal(initial, "room"))
+      const prefix = desktop(base, 0, "Hello ")
+      const calls = {
+        terminal: () => a.update(draftID, terminal(base, "room!")),
+        desktop: () => b.update(draftID, prefix),
+        send: () => a.send(draftID),
+      }
+      const results = await Promise.allSettled(order.map((step) => calls[step]()))
+      const freeze = order.indexOf("send")
+      for (const [i, result] of results.entries()) {
+        if (i <= freeze) expect(result.status).toBe("fulfilled")
+        else expect(result).toMatchObject({ status: "rejected", reason: { type: "draft_sent" } })
+      }
+      const text = `${order.indexOf("desktop") < freeze ? "Hello " : ""}room${order.indexOf("terminal") < freeze ? "!" : ""}`
+      expect((await b.snapshot())?.text).toBe(text)
+      expect(prompts.map((p) => p.text)).toEqual([`Room summary from Writer 0\n${text}`])
+    })
+  }))
+
+test("after every seat leaves, the log restores stale edits and a sent draft stays frozen", async () => {
+  const { join, prompts } = host()
+  const a = await join("Ada")
+  const initial = await a.open()
+  const { draftID } = initial
+  const base = await a.update(draftID, terminal(initial, "abcd"))
+  const merged = await a.update(draftID, desktop(base, 2, "!"))
+  await a.close()
+  const b = await join("Bo")
+  expect(b.summary).toEqual(merged)
+  const edited = await b.update(draftID, terminal(base, "ad"))
+  expect(edited.text).toBe("a!d")
+  const sent = await b.send(draftID)
+  await b.close()
+  const c = await join("Cy")
+  try {
+    expect(c.summary).toEqual(sent)
+    await expect(c.send(draftID)).rejects.toMatchObject({ type: "draft_sent" })
+    const late = terminal(edited, "kept")
+    await expect(c.update(draftID, late)).rejects.toMatchObject({ type: "draft_sent" })
+    const next = await c.open()
+    expect(next.draftID).not.toBe(draftID)
+    await expect(c.update(draftID, desktop(edited, 0, "late"))).rejects.toMatchObject({ type: "draft_sent" })
+    expect(await c.snapshot()).toEqual(next)
+    expect((await c.update(next.draftID, terminal(next, "kept"))).text).toBe("kept")
+    expect(prompts).toHaveLength(1)
+  } finally {
+    await c.close()
+  }
+})
+
+test("a failed write cannot leak into the next snapshot or prompt", async () => {
+  await withClients(2, async ([a, b], { storage, prompts }) => {
+    const base = await a.open()
+    const { draftID } = base
+    const save = storage.set
+    storage.set = async () => {
+      throw new Error("write failed")
+    }
+    await expect(a.update(draftID, terminal(base, "unsaved"))).rejects.toThrow("write failed")
+    storage.set = save
+    expect(await b.snapshot()).toEqual(base)
+    await expect(b.send(draftID)).rejects.toMatchObject({ type: "empty_draft" })
+    expect(prompts).toHaveLength(0)
+  })
+})
+
+test("an interrupted send retries with the same OpenCode message ID before the draft can reopen", async () => {
+  await withClients(2, async ([a, b], { storage, prompts }) => {
+    const base = await a.open()
+    const { draftID } = base
+    await a.update(draftID, terminal(base, "once"))
+    const save = storage.set
+    storage.set = async (key, value) => {
+      if (prompts.length) throw new Error("lost receipt")
+      await save(key, value)
+    }
+    await expect(a.send(draftID)).rejects.toThrow("lost receipt")
+    storage.set = save
+    await expect(b.send(draftID)).rejects.toMatchObject({ type: "draft_sent" })
+    const sent = await b.snapshot()
+    expect(sent?.sentBy?.memberID).toBe(a.memberID)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[0].id).toStartWith("msg_")
+    expect(prompts[0]).toEqual(prompts[1])
+  })
+})
+
+test("the server refuses a foreign draft, a missing seat and malformed changes", async () => {
+  await withClients(2, async ([a, b], { room, join, events, prompts }) => {
+    const initial = await a.open()
+    const { draftID } = initial
+    const other = await join("Cy", `${room}/different`)
+    try {
+      const foreign = await other.open()
+      await expect(other.update(draftID, terminal(initial, "other"))).rejects.toMatchObject({ type: "draft_sent" })
+      await expect(a.send(foreign.draftID)).rejects.toMatchObject({ type: "draft_sent" })
+      for (const change of [
+        { update: "bad" },
+        { ...terminal(initial, "x"), version: "unknown" },
+        { ...terminal(initial, "x"), update: initial.update },
+      ]) {
+        await expect(b.update(draftID, change)).rejects.toMatchObject({ type: "invalid_update" })
+      }
+    } finally {
+      await other.close()
+    }
+    for (const call of [other.open, () => other.update(draftID, terminal(initial, "x")), () => other.send(draftID)]) {
+      await expect(call()).rejects.toMatchObject({ type: "not_member" })
+    }
+    expect(await b.snapshot()).toEqual(initial)
+    expect(prompts).toHaveLength(0)
+    expect(events).toHaveLength(2)
+  })
+})
