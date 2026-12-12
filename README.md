@@ -8,19 +8,21 @@ A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel
 
 You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the folder is the plugin.
 
-Put the plugin in your OpenCode config's `plugins` folder.
+1. Put the plugin in your OpenCode config's `plugins` folder:
 
-```sh
-git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
-```
+   ```sh
+   git clone https://github.com/nessamurmur/opencode-together ~/.config/opencode/plugins/together
+   ```
 
-If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI loads the plugin from this folder. Listing it again in `opencode.jsonc` causes a duplicate plugin error.
+   If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI part loads only from this folder, not from a `plugins` entry in `opencode.jsonc`. Do not list it in both places, or OpenCode refuses it as a duplicate.
+
+2. Open your project in OpenCode.
 
 ### On the host
 
-Run `/host` in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [Desktop guest](#join-from-desktop) you trust with full server access.
+Run `/host` from your local project in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [Desktop guest](#join-from-desktop) you trust with full server access.
 
-Hosting starts a separate temporary session. Your current session stays open. Run the same command again and choose **Stop sharing** to disconnect the guest and discard the temporary session.
+Your current session stays open. Run the same command again to join the temporary session in another terminal or copy your own pairing link for Desktop's **Add server** dialog. Choose **Stop sharing** to disconnect everyone and discard the temporary session.
 
 ### On a teammate's machine
 

@@ -17,10 +17,11 @@ test("a public address or wildcard cannot start a host", async () => {
   }
 })
 
-test("declining the LAN warning returns without hosting or copying anything", async () => {
+async function hostFrom(url: string) {
   let run!: () => Promise<void>
   const events: string[] = []
   const ctx = {
+    client: { server: { info: () => ({ urls: [url] }) } },
     keymap: {
       layer(factory: () => { commands: { run: typeof run }[] }) {
         run = factory().commands[0].run
@@ -35,7 +36,7 @@ test("declining the LAN warning returns without hosting or copying anything", as
         },
         alert: () => events.push("invite"),
       },
-      toast: { show: () => events.push("toast") },
+      toast: { show: ({ message }: { message: string }) => events.push(message) },
     },
     renderer: { copyToClipboardOSC52: () => events.push("copy") },
   } as unknown as Plugin.Context
@@ -44,5 +45,15 @@ test("declining the LAN warning returns without hosting or copying anything", as
     await run()
     dispose()
   })
-  expect(events).toEqual([expect.stringMatching(/trusted LAN.*unencrypted.*full server access/)])
+  return events
+}
+
+test("a remote session cannot choose a local directory to host", async () => {
+  expect(await hostFrom("http://100.64.0.1:4096")).toEqual(["Open a local session to host a room."])
+})
+
+test("declining the LAN warning returns without hosting or copying anything", async () => {
+  expect(await hostFrom("http://127.0.0.1:4096")).toEqual([
+    expect.stringMatching(/trusted LAN.*unencrypted.*full server access/),
+  ])
 })

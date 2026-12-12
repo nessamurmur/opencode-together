@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { networkInterfaces } from "node:os"
+import { mkdtempSync, rmSync } from "node:fs"
+import { networkInterfaces, tmpdir } from "node:os"
 import { createInterface } from "node:readline"
 import { inviteLink } from "./invite-link.ts"
 
@@ -24,17 +24,19 @@ export function networks(interfaces: Record<string, Interface[] | undefined> = n
   return choices
 }
 
-export async function startHost(address: string, directory: string, command: readonly string[] = ["opencode"]) {
+export async function startHost(address: string, directory: string, [cli, ...args]: readonly string[] = ["opencode"]) {
   if (!networks().some((item) => item.address === address)) throw new Error("Network unavailable")
-  const password = randomBytes(32).toString("hex")
-  const [cli, ...args] = command
+  const password = crypto.randomUUID()
+  const dataHome = mkdtempSync(`${tmpdir()}/together-room-`)
   // OpenCode closes a --stdio server on EOF, even if the hosting client crashes.
   const child = spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
-    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:" },
+    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
     stdio: ["pipe", "pipe", "ignore"],
   })
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()))
+  const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(() =>
+    rmSync(dataHome, { recursive: true, force: true }),
+  )
   const stop = () => {
     child.stdin.end()
     return exited
@@ -60,10 +62,13 @@ export async function startHost(address: string, directory: string, command: rea
       return response.json()
     }
     const { data } = (await post("session")) as { data: { id: string } }
-    const { code } = (await post("pair")) as { code: string }
-    const line = inviteLink({ origin: url, code, sessionID: data.id })
-    if (!line) throw new Error("Invalid invite")
-    return { line, stop }
+    const pair = async () => {
+      const { code } = (await post("pair")) as { code: string }
+      const line = inviteLink({ origin: url, code, sessionID: data.id })
+      if (!line) throw new Error("Invalid invite")
+      return line
+    }
+    return { line: await pair(), pair, stop }
   } catch (error) {
     await stop()
     throw error

@@ -94,7 +94,7 @@ function problemText(error) {
 
 // src/host.ts
 var import_node_child_process = require("node:child_process");
-var import_node_crypto = require("node:crypto");
+var import_node_fs = require("node:fs");
 var import_node_os = require("node:os");
 var import_node_readline = require("node:readline");
 
@@ -145,17 +145,17 @@ function networks(interfaces = import_node_os.networkInterfaces()) {
   }
   return choices;
 }
-async function startHost(address, directory, command = ["opencode"]) {
+async function startHost(address, directory, [cli, ...args] = ["opencode"]) {
   if (!networks().some((item) => item.address === address))
     throw new Error("Network unavailable");
-  const password = import_node_crypto.randomBytes(32).toString("hex");
-  const [cli, ...args] = command;
+  const password = crypto.randomUUID();
+  const dataHome = import_node_fs.mkdtempSync(`${import_node_os.tmpdir()}/together-room-`);
   const child = import_node_child_process.spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
-    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:" },
+    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
     stdio: ["pipe", "pipe", "ignore"]
   });
-  const exited = new Promise((resolve) => child.once("close", () => resolve()));
+  const exited = new Promise((resolve) => child.once("close", () => resolve())).then(() => import_node_fs.rmSync(dataHome, { recursive: true, force: true }));
   const stop = () => {
     child.stdin.end();
     return exited;
@@ -182,11 +182,14 @@ async function startHost(address, directory, command = ["opencode"]) {
       return response.json();
     };
     const { data } = await post("session");
-    const { code } = await post("pair");
-    const line = inviteLink({ origin: url, code, sessionID: data.id });
-    if (!line)
-      throw new Error("Invalid invite");
-    return { line, stop };
+    const pair = async () => {
+      const { code } = await post("pair");
+      const line = inviteLink({ origin: url, code, sessionID: data.id });
+      if (!line)
+        throw new Error("Invalid invite");
+      return line;
+    };
+    return { line: await pair(), pair, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -232,8 +235,11 @@ function withHost(plugin) {
           };
           try {
             if (room) {
-              const message = "Disconnect everyone and discard this temporary session?";
-              if (await show(message, ["Stop sharing", "Cancel"]) === 0) {
+              const detail = "Stopping disconnects everyone and discards this temporary session.";
+              const choice = await show("Your room", ["Copy my pairing link", "Stop sharing", "Cancel"], detail);
+              if (choice === 0)
+                clipboard.writeText((await room.pair()).split("#")[1]);
+              if (choice === 1) {
                 await room.stop();
                 room = undefined;
               }
@@ -242,8 +248,7 @@ function withHost(plugin) {
             const choices = networks();
             const labels = choices.map(({ kind, address }) => `${kind} · ${address}`);
             const access = "Guests get full server access and can run commands.";
-            const response = await show("Host a room", [...labels, "Cancel"], access);
-            const network = choices[response];
+            const network = choices[await show("Host a room", [...labels, "Cancel"], access)];
             if (!network)
               return;
             if (network.kind === "LAN" && await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning) !== 0)
@@ -253,11 +258,13 @@ function withHost(plugin) {
               return hosted.stop();
             room = hosted;
             clipboard.writeText(room.line);
-            await show("Room hosted. Invite copied.", ["OK"], `Send this link privately. It works once within 5 minutes.
+            const again = "Choose Host a room again to join the room or stop sharing.";
+            const detail = `Send this link privately. It works once within 5 minutes.
 
 ${room.line}
 
-Choose Host a room again to stop sharing and discard the temporary session.`);
+${again}`;
+            await show("Room hosted. Invite copied.", ["OK"], detail);
           } catch {
             await show("Could not host a room.", ["OK"]);
           } finally {

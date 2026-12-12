@@ -23,9 +23,7 @@ process.env = {
 }
 
 const cleanup: (() => Promise<void>)[] = []
-async function joinRoom() {
-  const { line, stop } = await startHost("127.0.0.1", home)
-  cleanup.push(stop)
+async function joinRoom(line: string, name: string) {
   const invite = parseInvite(line)
   assert(invite)
   const { origin, code, sessionID: room } = invite
@@ -44,17 +42,46 @@ async function joinRoom() {
   assert(session.id === room && session.location.directory === home)
   const rpc = client.rpc(Together)
   const at = { location: session.location }
-  const guest = (await retryUnavailable(() => rpc.join({ room, name: "Guest" }, at))) as Snapshot
-  assert(guest.members.length === 1)
-  return { room, stop, snapshot: () => rpc.snapshot({ room }, at) as Promise<Snapshot>, origin }
+  const guest = (await retryUnavailable(() => rpc.join({ room, name }, at))) as Snapshot
+  assert(guest.members.some((member) => member.name === name))
+  return {
+    room,
+    origin,
+    snapshot: () => rpc.snapshot({ room }, at) as Promise<Snapshot>,
+    bots: async () => ((await rpc.listBots({}, at)) as { bots: { id: string }[] }).bots,
+    create: () => rpc.createBot({ name: "Reviewer", job: "Review changes" }, at) as Promise<{ id: string }>,
+    remove: (id: string) => rpc.deleteBot({ id }, at),
+  }
+}
+
+async function host() {
+  const server = await startHost("127.0.0.1", home)
+  cleanup.push(server.stop)
+  return server
 }
 
 try {
-  const original = await joinRoom()
-  const shared = await joinRoom()
+  const original = await joinRoom((await host()).line, "Original")
+  const bot = await original.create()
+  const server = await host()
+  const shared = await joinRoom(server.line, "Guest")
+  const owner = await joinRoom(await server.pair(), "Host")
+  assert(owner.room === shared.room && owner.origin === shared.origin)
+  for (const client of [owner, shared]) {
+    assert.deepEqual((await client.snapshot()).members.map((m) => m.name).sort(), ["Guest", "Host"])
+  }
+  console.log("PASS host and guest see each other using separate single-use links")
+  assert.deepEqual(await shared.bots(), [])
+  await shared.remove(bot.id)
+  await shared.remove((await shared.create()).id)
+  assert.deepEqual(
+    (await original.bots()).map((b) => b.id),
+    [bot.id],
+  )
+  console.log("PASS room bot changes leave the original bot list intact")
   assert(original.room !== shared.room && original.origin !== shared.origin)
   console.log("PASS two separate servers and sessions, one redemption each, both guests joined")
-  await shared.stop()
+  await server.stop()
   await assert.rejects(fetch(shared.origin))
   assert((await original.snapshot()).members.length === 1)
   console.log("PASS stopping the room disconnects its guest and preserves the other pairing")
