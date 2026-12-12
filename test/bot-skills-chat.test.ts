@@ -45,6 +45,7 @@ if (Bun.which("opencode")) {
     const copy = await client.session.create({ location, agent, title: "Agent only" })
     expect(await run(copy.id)).not.toContain(first)
     expect(await write(header + second)).toBe("Saved platform.")
+    expect(await write(header.replace("name:", "name: wrong\nname:") + first)).toContain("YAML")
     expect(await write("broken")).toContain("front matter")
     expect(await write(header + "🚆".repeat(2048))).toContain("8192")
     const next = await run(sessionID)

@@ -42,7 +42,7 @@ class Element {
   }
 }
 
-test("Desktop shows the store in order and opens and deletes the selected bot even with duplicate names", async () => {
+test("Desktop checks skill support, shows store order and opens and deletes bots with duplicate names", async () => {
   const dir = await mkdtemp(join(tmpdir(), "desktop-bots-"))
   const store = localBotStore(dir)
   const previous = globalThis.document
@@ -82,6 +82,11 @@ test("Desktop shows the store in order and opens and deletes the selected bot ev
     const index = before.findIndex(([, job]) => job === "Check links")
     const [view, skills, remove] = list.children[index].children
     const selected = (await store.list())[index]
+    await skills.onclick()
+    expect(alert.description).toBe("This server does not support bot skills.")
+    rpc.listBots = () => ({ skills: "" })
+    await skills.onclick()
+    expect(alert.description).toBe("No skills yet.")
     rpc.listBots = (query) =>
       query.skillsFor === selected.id
         ? { skills: "links · Review links" }

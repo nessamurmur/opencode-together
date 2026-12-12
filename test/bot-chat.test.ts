@@ -34,8 +34,9 @@ function chatClient(saved: PermissionRule[], proposed: PermissionRule[] = grants
 test("Chat upgrades deny-only and seven-tool sessions to include skill_write", async () => {
   for (const saved of [[deny], grants.slice(0, -1)]) {
     const { client, updates } = chatClient(saved)
-    await openBotChat(client, bot)
+    const session = await openBotChat(client, bot)
     expect(updates).toEqual([{ sessionID: "shared", permissions: grants }])
+    expect(session.permissions).toEqual(grants)
   }
 })
 
@@ -45,7 +46,7 @@ test("Chat opens on a seven-tool server without granting skill_write", async () 
   expect((await openBotChat(client, bot)).id).toBe("shared")
   expect(updates).toEqual([])
   const legacy = chatClient([deny], previous)
-  await openBotChat(legacy.client, bot)
+  expect((await openBotChat(legacy.client, bot)).permissions).toEqual(previous)
   expect(legacy.updates).toEqual([{ sessionID: "shared", permissions: previous }])
 })
 

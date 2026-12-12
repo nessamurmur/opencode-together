@@ -34,6 +34,12 @@ assert.deepEqual(session.permissions, [
   ...memoryTools.map((action) => ({ action, resource: "*", effect: "allow" })),
 ])
 console.log("PASS: Two concurrent opens found one bot session with only memory, routine and skill grants.")
+await client.session.update({ sessionID, permissions: session.permissions.slice(0, -1) })
+const upgraded = await openBotChat(client, bot, location)
+const stored = await client.session.get({ sessionID })
+assert.deepEqual(stored.permissions, session.permissions)
+assert.deepEqual(upgraded.permissions, stored.permissions)
+console.log("PASS: Reopening a seven-tool chat returns the same eight grants as the stored session.")
 const text = "When does the first train leave?"
 await client.session.prompt({ sessionID, text })
 await client.experimental.session.wait({ sessionID })

@@ -27,6 +27,19 @@ test("an invalid revision leaves the last valid SKILL.md intact", async () => {
   expect(await skills(dir).list()).toEqual({ skills: [parseSkill("first-train", full)], errors: [] })
 })
 
+test("duplicate YAML keys cannot replace a saved skill", async () => {
+  const store = skills(dir)
+  await store.write("first-train", text)
+  for (const fields of [
+    "name: wrong\nname: first-train\ndescription: Timetable",
+    'name: first-train\ndescription: Old\n"description": Timetable',
+    "{name: wrong, name: first-train, description: Timetable}",
+  ]) {
+    await expect(store.write("first-train", `---\n${fields}\n---\nLeave at ten.`)).rejects.toThrow("YAML")
+    expect(await readFile(join(dir, "first-train", "SKILL.md"), "utf8")).toBe(text)
+  }
+})
+
 test("the loader reports bad files and still reads valid skills in name order", async () => {
   const store = skills(dir)
   for (const name of ["last", "first", "broken", "large"]) await store.write(name, text.replace("first-train", name))

@@ -8,7 +8,7 @@ const { prepareStackTrace, stackTraceLimit } = Error
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
-test("Chat scrolls long skills, streams saved turns and refuses sends after deletion", async () => {
+test("Chat checks skill support, scrolls long skills, streams saved turns and refuses sends after deletion", async () => {
   let listen!: (event: unknown) => void
   const messages: unknown[] = [{ type: "user", id: "question", text: "Check this link" }]
   const synced: string[] = []
@@ -16,6 +16,7 @@ test("Chat scrolls long skills, streams saved turns and refuses sends after dele
   let offline = true
   const keys = new Map<string, () => void>()
   let renderSkills!: () => JSX.Element
+  let skillReply: { skills?: string } = {}
   const ctx = {
     ui: {
       dialog: {
@@ -32,12 +33,7 @@ test("Chat scrolls long skills, streams saved turns and refuses sends after dele
     },
     client: {
       rpc: () => ({
-        listBots: ({ skillsFor }: { skillsFor: string }) => ({
-          skills:
-            skillsFor === "one"
-              ? ["links · Review links", ...Array(30).fill("Check a link."), "Last instruction."].join("\n")
-              : "",
-        }),
+        listBots: ({ skillsFor }: { skillsFor: string }) => (skillsFor === "one" ? skillReply : {}),
       }),
       model: { default: async () => ({ data: { id: "train" } }) },
       message: {
@@ -80,6 +76,17 @@ test("Chat scrolls long skills, streams saved turns and refuses sends after dele
   )
   await screen.flush()
   expect(synced).toEqual(["shared"])
+  for (const [reply, expected] of [
+    [{ skills: "" }, "No skills yet."],
+    [{}, "This server does not support bot skills."],
+  ] as const) {
+    skillReply = reply
+    await keys.get("alt+s")?.()
+    await using dialog = await testRender(renderSkills, { width: 64, height: 16 })
+    await dialog.flush()
+    expect(dialog.captureCharFrame()).toContain(expected)
+  }
+  skillReply = { skills: ["links · Review links", ...Array(30).fill("Check a link."), "Last instruction."].join("\n") }
   await keys.get("alt+s")?.()
   await using skills = await testRender(renderSkills, { width: 64, height: 16 })
   await skills.flush()
