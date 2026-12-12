@@ -30,8 +30,14 @@ export function automations(ctx: AutomationHost, botID: string) {
   }
 
   return {
-    async list() {
-      return (await api.list({ sessionID })).map(owned).filter((item) => item !== undefined)
+    async list(orphanDirectories?: Iterable<string>) {
+      const rows = await api.list({ sessionID }).catch(async (error) => {
+        if (!orphanDirectories || error?._tag !== "Session.NotFoundError") throw error
+        // Only a scoped list reports disabled automations. The global list silently hides them.
+        for (const directory of orphanDirectories) await api.list({ directory })
+        return api.list()
+      })
+      return rows.map(owned).filter((item) => item !== undefined)
     },
     async create({ name, schedule, prompt }: NewRoutine) {
       const item = owned(

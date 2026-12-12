@@ -211,7 +211,11 @@ var init_rpc = __esm(() => {
       input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
       output: object
     },
-    deleteBot: { input: { ...object, properties: { id: text }, required: ["id"] }, output: object }
+    deleteBot: {
+      input: { ...object, properties: { id: text }, required: ["id"] },
+      output: object,
+      errors: { automations_disabled: object }
+    }
   };
   memoryTools = [
     "memory_read",
