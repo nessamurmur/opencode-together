@@ -23,6 +23,7 @@ export default withHost({
     const divider = {}
     const key = "together:room"
     ctx.add(Style, css)
+    require("./bots.js").registerBots(ctx)
     const back = () => {
       if (ctx.layout.narrow()) document.querySelector('[data-slot="session-mobile-view-tabs"] [role="tab"]')?.click()
       else ctx.layout.hide(key, current())
