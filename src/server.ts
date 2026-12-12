@@ -82,6 +82,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
+        ...(await import("./bots/server.ts")).botHandlers(),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())

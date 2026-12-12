@@ -75,6 +75,8 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 
 Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
+In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts.
+
 ### Switch room tabs
 
 In the terminal and Desktop, open **Room** and click **Chat**, **Summary**, **Plan**, or **Diff**. Alt+1 through Alt+4 select the same tabs in order. Your chat draft stays in **Chat**. Incoming messages count as unread while you read another tab.
