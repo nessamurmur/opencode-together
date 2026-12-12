@@ -59,6 +59,7 @@ test("a delete based on abY cannot remove X from XabY", () => {
   const ab = draft(source.log)
   ab.edit(ada, a)
   ab.edit(bo, b)
+  expect(ab.view).toEqual(ba.view)
   const c = edit(bOnly.version, 0, 1, "")
   expect(ba.edit(cy, c).text).toBe("XbY")
   expect(new SharedText(ba.log).view).toEqual(ba.view)
@@ -73,6 +74,23 @@ test("a delete based on abY cannot remove X from XabY", () => {
     expect(replica.getText("text").toString()).toBe("XbY")
     replica.destroy()
   }
+})
+
+test("reopening older logs cannot give two states the same last request as a version", () => {
+  const source = draft()
+  const { version } = source.edit(ada, edit("", 0, 0, "ab"))
+  const branch = draft(source.log)
+  branch.edit(ada, edit(version, 0, 0, "X"))
+  for (const server of [source, branch]) server.edit(bo, edit(version, 2, 0, "Y"))
+  const reopen = (log: TextUpdate[]) =>
+    draft(log.map(({ update }, i) => ({ update, version: i === log.length - 1 ? "last" : String(i) })))
+  const b = reopen(source.log)
+  const ab = reopen(branch.log)
+  ab.reject(cy, edit(b.view.version, 0, 1, ""))
+  ab.reject(cy, edit("last", 0, 1, ""))
+  const refreshed = b.view.version
+  b.edit(ada, edit(refreshed, 0, 0, "X"))
+  expect(draft(b.log).edit(cy, edit(refreshed, 0, 1, "")).text).toBe("XbY")
 })
 
 test("raw replacements with a reused insertion ID fail atomically in either order", () => {
@@ -103,6 +121,20 @@ test("a raw insertion ID can repeat only for the same insertion", () => {
     expect(server.log).toHaveLength(1)
     server.reject(bo, second)
   }
+})
+
+test("deleted insertions still reserve their IDs without exposing the deleted text", () => {
+  const server = draft()
+  const original = raw("", 42, (text) => text.insert(0, "draft"))
+  const { version } = server.edit(ada, original)
+  const after = server.edit(bo, edit(version, 0, 5, "sent"))
+  expect(Buffer.from(after.update, "base64").includes("draft")).toBeFalse()
+  const reopened = draft(server.log)
+  expect(reopened.edit(cy, original)).toEqual(after)
+  reopened.reject(
+    cy,
+    raw("", 42, (text) => text.insert(0, "other")),
+  )
 })
 
 test("the server refuses raw edits inside an emoji", () =>

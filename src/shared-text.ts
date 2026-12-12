@@ -4,17 +4,34 @@ import type { Seat } from "./presence.ts"
 import type { TextDiff } from "./rpc.ts"
 
 export type TextChange = { update?: string; version?: string; diff?: TextDiff }
-export type TextUpdate = { version: string; update: string }
+export type TextUpdate = { version: string; update: string; request?: string }
 type Version = { version: string; state: Uint8Array; text: string }
+
+type ID = { client: number; clock: number }
+type Item = {
+  id: ID
+  length: number
+  origin: ID | null
+  rightOrigin: ID | null
+  parent: unknown
+  parentSub: string | null
+  content: { str?: string }
+  deleted: boolean
+}
 
 declare module "../vendor/yjs/yjs.cjs" {
   interface Doc {
     clientID: number
+    gc: boolean
+    transact(change: () => void): void
+    on(event: "update", listener: (delta: Uint8Array) => void): void
+    off(event: "update", listener: (delta: Uint8Array) => void): void
   }
   function getState(store: Y.Doc["store"], clientID: number): number
-  function decodeUpdate(update: Uint8Array): { structs: { id: { client: number } }[] }
-  function encodeStateVector(doc: Y.Doc): Uint8Array
-  function encodeStateAsUpdate(doc: Y.Doc, vector: Uint8Array): Uint8Array
+  function decodeUpdate(update: Uint8Array): { structs: Item[] }
+  function getItem(store: Y.Doc["store"], id: ID): Item
+  function compareIDs(a: ID | null, b: ID | null): boolean
+  class ContentDeleted {}
 }
 
 function requestID(seat: Seat, { version, diff, update }: TextChange) {
@@ -22,8 +39,26 @@ function requestID(seat: Seat, { version, diff, update }: TextChange) {
   return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
-function snapshot(doc: Y.Doc, version: string): Version {
-  return { version, state: Y.encodeStateAsUpdate(doc), text: doc.getText("text").toString() }
+function snapshot(doc: Y.Doc): Version {
+  const state = Y.encodeStateAsUpdate(doc)
+  const version = createHash("sha256").update(state).digest("hex")
+  return { version, state, text: doc.getText("text").toString() }
+}
+
+// A state vector filters insertions but Yjs still includes every past deletion.
+// The update event contains only the insertions and deletions in this transaction.
+function transaction(doc: Y.Doc, change: () => void) {
+  const result: { delta?: Uint8Array } = {}
+  const capture = (delta: Uint8Array) => {
+    result.delta = delta
+  }
+  doc.on("update", capture)
+  try {
+    doc.transact(change)
+    return result
+  } finally {
+    doc.off("update", capture)
+  }
 }
 
 function valid(text: string, { start, remove, insert }: TextDiff) {
@@ -40,15 +75,52 @@ function valid(text: string, { start, remove, insert }: TextDiff) {
   )
 }
 
+function origin(item: Item, clock: number) {
+  return item.id.clock === clock ? item.origin : { client: item.id.client, clock: clock - 1 }
+}
+
+function characters(item: Item, start: number, end: number) {
+  return item.content.str?.slice(start - item.id.clock, end - item.id.clock)
+}
+
+// Yjs may split or coalesce the same run differently on each replica.
+// Every shared clock must still identify the same character at the same place.
+function compatible(doc: Y.Doc, update: Uint8Array) {
+  for (const item of Y.decodeUpdate(update).structs) {
+    if (item.parentSub !== null || (item.parent !== null && item.parent !== "text")) return false
+    const { client, clock } = item.id
+    for (let pos = clock; pos < clock + item.length; ) {
+      const other = Y.getItem(doc.store, { client, clock: pos })
+      if (!Y.compareIDs(origin(item, pos), origin(other, pos))) return false
+      if (!Y.compareIDs(item.rightOrigin, other.rightOrigin)) return false
+      const end = Math.min(clock + item.length, other.id.clock + other.length)
+      if (item.content instanceof Y.ContentDeleted) {
+        if (!other.deleted) return false
+      } else if (item.content.str === undefined || characters(item, pos, end) !== characters(other, pos, end)) {
+        return false
+      }
+      pos = end
+    }
+  }
+  return true
+}
+
 export class SharedText {
   private doc = new Y.Doc()
-  private readonly empty = snapshot(this.doc, "")
+  private readonly visible = new Y.Doc()
+  private readonly empty: Version = { text: "", version: "", state: Y.encodeStateAsUpdate(this.visible) }
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
   constructor(log: TextUpdate[] = []) {
-    for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
-    if (log.length) this.current = snapshot(this.doc, log[log.length - 1].version)
+    // Keep deleted characters for collision checks. Only the garbage-collected copy goes to clients.
+    this.doc.gc = false
+    for (const { update } of log) {
+      const bytes = Buffer.from(update, "base64")
+      Y.applyUpdate(this.doc, bytes)
+      Y.applyUpdate(this.visible, bytes)
+    }
+    if (log.length) this.current = snapshot(this.visible)
   }
 
   get view() {
@@ -57,48 +129,52 @@ export class SharedText {
   }
 
   apply(seat: Seat, change: TextChange) {
-    const result = this.merge(this.views.get(seat) ?? this.empty, change, requestID(seat, change))
-    if (result && change.diff) this.views.set(seat, this.current)
-    return result
+    if (!this.merge(this.views.get(seat) ?? this.empty, change, requestID(seat, change))) return undefined
+    const { text, version } = this.current
+    if (!change.diff) return { text, update: this.view.update }
+    this.views.set(seat, this.current)
+    return { text, version }
   }
 
   append(log: TextUpdate[], seat: Seat, change: TextChange) {
     const { version, diff } = change
     const id = requestID(seat, change)
-    if (log.some((entry) => entry.version === id)) return log
+    if (log.some((entry) => (entry.request ?? entry.version) === id)) return log
 
-    let base = this.current
+    const previous = this.current
+    let base = previous
     if (diff && version !== base.version) {
       const end = log.findIndex((entry) => entry.version === version) + 1
       base = end ? new SharedText(log.slice(0, end)).current : this.empty
     }
-    const previous = this.current
-    const vector = Y.encodeStateVector(this.doc)
-    if (!this.merge(base, change, id)) return undefined
-    if (Buffer.from(previous.state).equals(this.current.state)) {
-      this.current = previous
-      return log
+    const result = this.merge(base, change, id)
+    if (!result) return undefined
+    if (!result.delta) return log
+    const last = log.at(-1)
+    if (last && !last.request) {
+      log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
-    const delta = Y.encodeStateAsUpdate(this.doc, vector)
-    return [...log, { version: id, update: Buffer.from(delta).toString("base64") }]
+    const update = Buffer.from(result.delta).toString("base64")
+    return [...log, { version: this.current.version, request: id, update }]
   }
 
   private merge(base: Version, { update, version, diff }: TextChange, id: string) {
+    let result: { delta?: Uint8Array } | undefined
     if (update !== undefined) {
       if (version !== undefined || diff !== undefined) return undefined
-      return this.desktop(update, id)
-    }
-
-    if (!diff || version !== base.version || !valid(base.text, diff)) return undefined
-    if (diff.remove || diff.insert) {
+      result = this.desktop(update)
+    } else {
+      if (!diff || version !== base.version || !valid(base.text, diff)) return undefined
       // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
-      // Yjs would silently discard a second insertion with the same ID and clock.
       const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
       if (diff.insert && Y.getState(this.doc.store, client)) return undefined
-      this.edit(base, diff, client)
-      this.current = snapshot(this.doc, id)
+      result = transaction(this.doc, () => this.edit(base, diff, client))
     }
-    return { text: this.current.text, version: this.current.version }
+    if (result?.delta) {
+      Y.applyUpdate(this.visible, result.delta)
+      this.current = snapshot(this.visible)
+    }
+    return result
   }
 
   private edit(base: Version, { start, remove, insert }: TextDiff, client: number) {
@@ -114,7 +190,7 @@ export class SharedText {
     }
   }
 
-  private desktop(update: string, id: string) {
+  private desktop(update: string) {
     const bytes = Buffer.from(update, "base64")
     if (bytes.toString("base64") !== update) return undefined
 
@@ -122,14 +198,16 @@ export class SharedText {
     const next = new Y.Doc()
     try {
       const text = next.getText("text")
-      Y.applyUpdate(next, this.current.state)
-      Y.applyUpdate(next, bytes)
+      next.gc = false
+      const before = Y.encodeStateAsUpdate(this.doc)
+      Y.applyUpdate(next, before)
+      const result = transaction(next, () => Y.applyUpdate(next, bytes))
       if (next.store.pendingStructs || next.store.pendingDs || next.share.size !== 1) return undefined
       if (text.length !== text.toString().length) return undefined
-      this.current = snapshot(next, id)
+      if (!compatible(next, bytes) || !compatible(next, before)) return undefined
       this.doc.destroy()
       this.doc = next
-      return { text: this.current.text, update: Buffer.from(this.current.state).toString("base64") }
+      return result
     } catch {
       return undefined
     } finally {
