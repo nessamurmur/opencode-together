@@ -6,6 +6,13 @@
 <title>OpenCode Together: pair on one OpenCode session</title>
 <meta name="description" content="See who’s in your OpenCode session and chat with teammates in Desktop or the terminal. You choose what to send to the agent. An open-source MIT plugin.">
 <meta name="color-scheme" content="light dark">
+<script>
+function openInvite() {
+  if (/^#https?:\/\/[^/?#]+\/auth\/connect\//.test(location.hash)) location.replace(`join/${location.hash}`)
+}
+openInvite()
+window.addEventListener("hashchange", openInvite)
+</script>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
 </head>

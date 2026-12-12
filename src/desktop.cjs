@@ -99,7 +99,9 @@ var import_node_os = require("node:os");
 var import_node_readline = require("node:readline");
 
 // src/invite-link.ts
-var PAGE = "https://nessamurmur.github.io/opencode-together/#";
+var SITE = "https://nessamurmur.github.io/opencode-together/";
+var LEGACY_PAGE = `${SITE}#`;
+var INVITE_PAGE = `${SITE}join/#`;
 function inviteOrigin(url) {
   const host = /^https?:\/\/(\[[\da-f:.]+\]|[a-z\d.-]+)(?::[1-9]\d{0,4})?\/?$/i.exec(url)?.[1];
   if (!host || !URL.canParse(url))
@@ -124,17 +126,19 @@ function inviteLink({ origin, code, sessionID }) {
   if (!/^[\w-]{21}[AQgw]$/.test(code))
     return;
   const pairing = `${server}/auth/connect/${code}?session=${sessionID}`;
-  return `${PAGE}${pairing}&check=${checksum(pairing)}`;
+  return `${INVITE_PAGE}${pairing}&check=${checksum(pairing)}`;
 }
 function parseInvite(link) {
-  if (!link.startsWith(PAGE))
+  const page = link.startsWith(LEGACY_PAGE) ? LEGACY_PAGE : INVITE_PAGE;
+  if (!link.startsWith(page))
     return;
-  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(link.slice(PAGE.length));
+  const fragment = link.slice(page.length);
+  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(fragment);
   if (!fields)
     return;
   const [, origin, code, sessionID] = fields;
   const invite = { origin, code, sessionID };
-  return inviteLink(invite) === link ? invite : undefined;
+  return inviteLink(invite) === INVITE_PAGE + fragment ? invite : undefined;
 }
 
 // src/host.ts
@@ -427,7 +431,7 @@ function main(ctx) {
     busy = true;
     try {
       const fragment = await clipboard.readText();
-      const invite = parseInvite(`https://nessamurmur.github.io/opencode-together/#${fragment}`);
+      const invite = parseInvite(INVITE_PAGE + fragment);
       if (!invite || createHash("sha256").update(fragment).digest("hex") !== digest)
         return dialog.showErrorBox("Invite not found", "Return to the invite and choose Copy and open Desktop again.");
       const { origin, code, sessionID } = invite;

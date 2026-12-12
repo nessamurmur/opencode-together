@@ -55,3 +55,21 @@ test("missing, damaged and unrelated links cannot launch Desktop", () => {
     expect(elements['[role="status"]'].textContent).toContain("new link")
   }
 })
+
+test("the home page forwards old invite fragments and leaves section links alone", async () => {
+  const home = await Bun.file(new URL("../site/index.html", import.meta.url)).text()
+  const script = home.match(/<script>([\s\S]*?)<\/script>/)[1]
+  const hash = `#${fragment("https://pair.example.com")}`
+  for (const anchor of [hash, "#faq", "#main", ""]) {
+    const visits = []
+    const location = { hash: anchor, replace: (url) => visits.push(url) }
+    const window = new EventTarget()
+    runInNewContext(script, { location, window })
+    expect(visits).toEqual(anchor === hash ? [`join/${hash}`] : [])
+    if (anchor !== hash) {
+      location.hash = hash
+      window.dispatchEvent(new Event("hashchange"))
+      expect(visits).toEqual([`join/${hash}`])
+    }
+  }
+})

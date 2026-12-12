@@ -1,4 +1,4 @@
-import { parseInvite } from "../invite-link.ts"
+import { INVITE_PAGE, parseInvite } from "../invite-link.ts"
 import { classify } from "../tui/address.ts"
 import { LAN_WARNING, REFUSED } from "../tui/invite.ts"
 
@@ -29,7 +29,7 @@ function main(ctx) {
     busy = true
     try {
       const fragment = await clipboard.readText()
-      const invite = parseInvite(`https://nessamurmur.github.io/opencode-together/#${fragment}`)
+      const invite = parseInvite(INVITE_PAGE + fragment)
       if (!invite || createHash("sha256").update(fragment).digest("hex") !== digest)
         return dialog.showErrorBox("Invite not found", "Return to the invite and choose Copy and open Desktop again.")
       const { origin, code, sessionID } = invite

@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- The join page can open the shared session in OpenCode Desktop after you confirm the server address. It also explains how to install Desktop and paste the invite.
+- New and existing invite links open **Join a room**. Choose **Copy and open Desktop** and confirm the server address to open the shared session. The page also explains how to install Desktop and paste the invite.
 
 - Run `/host` or choose **Host a room** in Desktop to start a temporary session and get a single-use invite link without changing your server configuration.
 
