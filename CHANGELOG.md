@@ -37,6 +37,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - In the terminal, open a bot in `/bots` and press Enter in **Chat** to send a message. Everyone on the server can follow the reply as it arrives. Each bot keeps its conversation across restarts.
 
+- Run `bun scripts/bot-memory.ts` to see a bot save a fact, search notes, and recall the fact after a server restart in a test session.
+
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.
 - Project started. Nothing is released yet.
