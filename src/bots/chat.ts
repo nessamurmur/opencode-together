@@ -1,8 +1,20 @@
-import type { LocationRef, OpenCodeClient, SessionMessageInfo } from "@opencode/client"
+import type { LocationRef, OpenCodeClient, SessionCreateInput, SessionMessageInfo } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
 import { Together } from "../rpc.ts"
-import type { BotList, BotListRequest } from "./rpc.ts"
+import { type BotList, type BotListRequest, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
+
+function validPermissions(rules: SessionCreateInput["permissions"]) {
+  if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
+  if (rules.length === 1) return true
+  return (
+    rules.length === memoryTools.length + 1 &&
+    memoryTools.every((name, i) => {
+      const rule = rules[i + 1]
+      return rule.action === name && rule.effect === "allow" && rule.resource === "*"
+    })
+  )
+}
 
 export async function openBotChat(client: OpenCodeClient, bot: Bot, location?: LocationRef) {
   const rpc = client.rpc(Together)
@@ -13,16 +25,11 @@ export async function openBotChat(client: OpenCodeClient, bot: Bot, location?: L
   // OpenCode returns the existing session when two members create the same ID.
   const session = await client.session.create({ ...chat, location })
   const rules = session.permissions
-  if (
-    session.metadata?.botID !== bot.id ||
-    session.agent !== chat.agent ||
-    !session.agent ||
-    rules?.length !== 1 ||
-    rules[0].action !== "*" ||
-    rules[0].resource !== "*" ||
-    rules[0].effect !== "deny"
-  )
+  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.")
+  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1 && validPermissions(chat.permissions)) {
+    await client.session.update({ sessionID: session.id, permissions: chat.permissions })
+  }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
   for (let attempt = 0; ; attempt++) {
     const { data } = await client.agent.list({ location: session.location })

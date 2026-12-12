@@ -37,6 +37,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - In the terminal, open a bot in `/bots` and press Enter in **Chat** to send a message. Everyone on the server can follow the reply as it arrives. Each bot keeps its conversation across restarts.
 
+- Run `bun scripts/bot-memory.ts` to see a bot save a fact, search notes, and recall the fact after a server restart in a test session.
+
 - In Desktop, select a bot under **Bots** to chat with it. Everyone on the server can follow the reply in Desktop or the terminal and read it after a restart.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
