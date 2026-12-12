@@ -59,7 +59,9 @@ Check that you trust the host and review the command. Paste it into `bash` or `s
 
 ### Join from Desktop
 
-Copy everything after the first `#` in the link. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session. The site does not open Desktop yet.
+Open the invite. If you see the project home page, insert `join/` just before `#` in the address bar and press Enter. Choose **Copy and open Desktop**. Check the server address and select **Join room** to open the shared session and its **Room** panel.
+
+If the room does not open, copy everything after the first `#` in the invite. In **Settings**, open **Server** or **Servers** and choose **Add server**. Paste into **Pairing link**, select **Add server**, and open the host's session.
 
 ### Choose a network
 

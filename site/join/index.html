@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'">
+<title>Join a room | OpenCode Together</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../style.css">
+<script defer src="join.js"></script>
+</head>
+<body>
+<main class="join">
+ <div class="brand"><span class="cluster" aria-hidden="true"><span>🦊</span><span>🐢</span><span>🦉</span></span> OpenCode Together</div>
+ <h1>Join a room</h1>
+ <div id="invite" hidden>
+  <p>Check that you trust the host at <code id="server"></code>.</p>
+  <p id="warning" hidden>Plain HTTP can expose full server access. Use only your tailnet or a trusted local network.</p>
+  <button type="button" class="btn primary">Copy and open Desktop</button>
+ </div>
+ <p role="status">Copy everything after the first <code>#</code> in the invite and follow the steps below.</p>
+ <section class="room">
+  <h2>Need OpenCode Desktop?</h2>
+  <p><a href="https://opencode.ai/download" target="_blank" rel="noreferrer">Download OpenCode Desktop</a> and <a href="https://github.com/nessamurmur/opencode-together#on-a-teammates-machine" target="_blank" rel="noreferrer">install the Together plugin</a>. Then come back here and choose <strong>Copy and open Desktop</strong>.</p>
+  <h2>If the room doesn’t open</h2>
+  <ol>
+   <li>In Desktop, open <strong>Settings</strong>, then <strong>Server</strong> or <strong>Servers</strong>.</li>
+   <li>Choose <strong>Add server</strong>. Paste the copied invite into <strong>Pairing link</strong>.</li>
+   <li>Select <strong>Add server</strong> and open the host’s session.</li>
+  </ol>
+ </section>
+ <p class="hint">Keep the invite private. It gives you full server access. The link works once within five minutes. If it expires, ask the host for a new one.</p>
+</main>
+</body>
+</html>

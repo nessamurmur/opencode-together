@@ -146,3 +146,11 @@ footer { padding-block:var(--space-6) }
  .example::before { display:none }
  .chip,.btn,.avatar,.cluster span,.room,.prompt { border:1px solid CanvasText }
 }
+
+.join { width:min(36rem,90%); margin:clamp(1.5rem,6vh,5rem) auto }
+.join .btn { margin-block:var(--space-5) var(--space-2); font-size:inherit; cursor:pointer }
+.join [role="status"],.join #warning { margin-top:var(--space-2); color:var(--color-text-muted) }
+.join .room { padding-block:0 var(--space-5); margin-block:var(--space-5); font-size:1rem }
+.join h2 { font-size:var(--font-size-md); margin-block:var(--space-5) var(--space-2) }
+.join ol { margin:0; padding-left:1.4em }
+.join li+li { margin-top:var(--space-1) }
