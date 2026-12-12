@@ -1,6 +1,10 @@
 # Build the landing video
 
-Use Node 24, npm, Google Chrome, Bash, jq and FFmpeg 7 with ffprobe, x264, VP9, Opus and WebP support. Run both commands in this directory.
+Use Node 24, npm, Google Chrome, Bash, jq and FFmpeg 7 with ffprobe, x264, VP9, Opus and WebP support. Run all commands in this directory.
+
+## Check reduced-motion playback
+
+Run `npm ci && node reduced-motion.mjs`. Playwright checks that the video starts paused and English captions appear when you press Space.
 
 ## Render the silent cut
 
