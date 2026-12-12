@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In Desktop, edits to a shared summary stay beside the unchanged word when a teammate rewrites the surrounding text. Text added at the end stays there.
+
 - If the terminal closes during a room summary, later summaries in that directory leave the draft alone until the server finishes or exits.
 
 - Open a file in **Diff** to scroll through its hunks in the terminal or Desktop. Additions appear in green and removals in red.

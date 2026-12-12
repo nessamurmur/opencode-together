@@ -1794,18 +1794,49 @@ function diff(before, after) {
   const middle = (chars) => chars.slice(left, chars.length - right).join("");
   return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
 }
+var words = new Intl.Segmenter("en", { granularity: "word" });
+function boundaries(text) {
+  const edges = new Set([text.length]);
+  for (const { index } of words.segment(text))
+    edges.add(index);
+  return edges;
+}
+function uniqueAnchor(insert, edges, start, anchor) {
+  let match = -1;
+  for (let at = insert.indexOf(anchor);at >= 0; at = insert.indexOf(anchor, at + 1)) {
+    if (!edges.has(start + at) || !edges.has(start + at + anchor.length))
+      continue;
+    if (match >= 0)
+      return -1;
+    match = at;
+  }
+  return match;
+}
 function move(before, { start, remove, insert }, offset) {
   if (offset <= start)
     return offset;
   if (offset >= start + remove)
     return offset + insert.length - remove;
-  for (let size = Math.min(32, remove);size; size--) {
-    for (const from of [offset - size, offset]) {
-      if (from < start || from + size > start + remove)
+  const source = boundaries(before);
+  const target = boundaries(before.slice(0, start) + insert + before.slice(start + remove));
+  let left = offset;
+  let right = offset;
+  while (!source.has(left))
+    left--;
+  while (!source.has(right))
+    right++;
+  for (let size = Math.min(32, remove);size >= 0; size--) {
+    for (const [from, to] of [
+      [left - size, right],
+      [left, right + size]
+    ]) {
+      if (from < start || to > start + remove || !source.has(from) || !source.has(to))
         continue;
-      const anchor = before.slice(from, from + size);
-      const at = insert.indexOf(anchor);
-      if (at >= 0 && at === insert.lastIndexOf(anchor))
+      const anchor = before.slice(from, to);
+      if (!anchor.trim())
+        continue;
+      const at = uniqueAnchor(insert, target, start, anchor);
+      if (at >= 0)
         return start + at + offset - from;
     }
   }
