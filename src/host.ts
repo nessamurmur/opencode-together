@@ -45,7 +45,13 @@ export async function startHost(
   // OpenCode closes a --stdio server on EOF, even if the hosting client crashes.
   const child = spawn(cli, [...args, "serve", "--stdio", "--hostname", address, "--port", "0"], {
     cwd: directory,
-    env: { ...process.env, OPENCODE_PASSWORD: password, OPENCODE_DB: ":memory:", XDG_DATA_HOME: dataHome },
+    env: {
+      ...process.env,
+      OPENCODE_PASSWORD: password,
+      OPENCODE_DB: ":memory:",
+      OPENCODE_TOGETHER_BOT_HOST: undefined,
+      XDG_DATA_HOME: dataHome,
+    },
     stdio: ["pipe", "pipe", "ignore"],
   })
   const exited = new Promise<void>((resolve) => child.once("close", () => resolve())).then(() =>
