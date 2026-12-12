@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Local Firecracker guests can fetch HTTPS URLs on named hosts through a proxy that adds bearer credentials from the host keyring. Access stays off by default.
+
 - Open **Diff** in the terminal or Desktop to see live line counts per file, even after you move the session to another worktree between turns.
 
 - Open **Plan** in the terminal or Desktop to see the agent's todo list update as it works.
