@@ -76,8 +76,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ...(await summaries.snapshot(room)),
       })
 
-      const announce = (room: RoomKey) =>
-        registration.events.emit("presence", { room, members: roster(presence, room, now()) } satisfies PresenceEvent)
+      const announce = async (room: RoomKey) => {
+        await Promise.all([
+          registration.events.emit("presence", {
+            room,
+            members: roster(presence, room, now()),
+          } satisfies PresenceEvent),
+          summaries.prune(room),
+        ])
+      }
 
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
@@ -145,7 +152,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (result === "draft_sent") return error(result, "This draft was already sent")
           return typeof result === "string" ? error("empty_draft", "Write a summary before sending") : result
         },
-        snapshot: async (input) => snapshot((input as { room: RoomKey }).room),
+        snapshot: async (input, { error }) => {
+          const { room, memberID, secret } = input as Partial<Credentials> & { room: RoomKey }
+          if (memberID !== undefined || secret !== undefined) {
+            if (!memberID || !secret || !authenticate(presence, { room, memberID, secret }, now())) {
+              return error("not_member", "Not in this room; join again")
+            }
+          }
+          return snapshot(room)
+        },
       })
 
       const sweep = setInterval(() => {

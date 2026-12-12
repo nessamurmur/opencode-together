@@ -8,8 +8,6 @@ A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel
 
 You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the folder is the plugin.
 
-### On the host
-
 1. Put the plugin in your OpenCode config's `plugins` folder:
 
    ```sh
@@ -18,19 +16,13 @@ You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the fold
 
    If you set `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/opencode/plugins/together`. The terminal UI part loads only from this folder, not from a `plugins` entry in `opencode.jsonc`. Do not list it in both places, or OpenCode refuses it as a duplicate.
 
-2. Start a server your teammate can reach, with a password:
+2. Open your project in OpenCode.
 
-   ```sh
-   OPENCODE_PASSWORD='a long password' opencode serve --hostname 100.64.0.1 --port 4096
-   ```
+### On the host
 
-   Use an address your teammate can reach, such as your VPN (for example Tailscale) or local network address. `--hostname 0.0.0.0` listens on every network interface. Nobody else needs this password.
+Run `/host` from your local project in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [Desktop guest](#join-from-desktop) you trust with full server access.
 
-3. Open the terminal UI against your server, from the project you want to share:
-
-   ```sh
-   OPENCODE_PASSWORD='a long password' opencode --server http://100.64.0.1:4096
-   ```
+Your current session stays open. Run the same command again to join the temporary session in another terminal or copy your own pairing link for Desktop's **Add server** dialog. Choose **Stop sharing** to disconnect everyone and discard the temporary session.
 
 ### On a teammate's machine
 
@@ -80,7 +72,7 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 
 Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
-In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts.
+In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. Its page has four tabs, **Chat**, **Routines**, **Computer** and **Reports**; **Tab** cycles through them, **Alt+1** to **Alt+4** pick one, and **Esc** goes back to the list. The tabs are empty for now.
 
 In Desktop's **Side tabs** layout, open a saved session to see that server’s **Bots** above the session list. Drafts hide **Bots** until you open a saved session. Choose **New** to create a bot, click its name to see its job, or choose **Delete**. The same keys work while **Bots** has focus.
 
