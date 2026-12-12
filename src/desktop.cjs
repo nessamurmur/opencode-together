@@ -196,7 +196,7 @@ var init_room = __esm(() => {
 });
 
 // src/bots/rpc.ts
-var object, text, botMethods;
+var object, text, botMethods, memoryTools;
 var init_rpc = __esm(() => {
   object = { type: "object" };
   text = { type: "string", minLength: 1 };
@@ -208,33 +208,89 @@ var init_rpc = __esm(() => {
     },
     deleteBot: { input: { ...object, properties: { id: text }, required: ["id"] }, output: object }
   };
+  memoryTools = [
+    "memory_read",
+    "memory_write",
+    "memory_search",
+    "routine_create",
+    "routine_list",
+    "routine_pause",
+    "routine_delete"
+  ];
+});
+
+// src/client.ts
+async function retryUnavailable2(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  for (let attempt = 1;; attempt++) {
+    try {
+      return await call();
+    } catch (error) {
+      if (attempt >= attempts || !isUnavailable(error))
+        throw error;
+      await sleep(delayMs);
+    }
+  }
+}
+var isUnavailable = (error) => typeof error === "object" && error !== null && ("type" in error) && error.type === "rpc.unavailable";
+
+// src/bots/chat.ts
+function validPermissions(rules) {
+  if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny")
+    return false;
+  if (rules.length === 1)
+    return true;
+  return rules.length === memoryTools.length + 1 && memoryTools.every((name, i) => {
+    const rule = rules[i + 1];
+    return rule.action === name && rule.effect === "allow" && rule.resource === "*";
+  });
+}
+async function openBotChat(client, bot, location, rpc = client.rpc({ id: "together", methods: botMethods, events: {} })) {
+  const request = { chatFor: bot.id };
+  const { bots, chat } = await retryUnavailable2(() => rpc.listBots(request, { location }));
+  if (!bots.some((b) => b.id === bot.id))
+    throw new Error("Bot deleted.");
+  if (!chat)
+    throw new Error("This server does not support bot chat.");
+  if (!validPermissions(chat.permissions))
+    throw new Error("Invalid bot chat permissions.");
+  const session = await client.session.create({ ...chat, location });
+  const rules = session.permissions;
+  if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
+    throw new Error("This session no longer matches the bot or its permissions.");
+  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
+    await client.session.update({ sessionID: session.id, permissions: chat.permissions });
+  }
+  if (!session.time.archived)
+    await client.session.update({ sessionID: session.id, archived: true });
+  for (let attempt = 0;; attempt++) {
+    const { data } = await client.agent.list({ location: session.location });
+    if (data.some((a) => a.id === session.agent && a.system === bot.job.trim()))
+      break;
+    if (attempt >= 20)
+      throw new Error("OpenCode could not load the bot agent.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return session;
+}
+function assistantText(message) {
+  const parts = message.content.map((part) => {
+    if (part.type === "text")
+      return part.text;
+    if (part.type === "tool")
+      return ` [${part.name}${part.state.status === "error" ? " failed" : ""}] `;
+    return "";
+  });
+  return [parts.join("").trim(), message.error?.message].filter(Boolean).join(" ");
+}
+var init_chat = __esm(() => {
+  init_rpc();
 });
 
 // src/desktop/bot-chat.js
 function botChat({ client, data, rpc, location, bot }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"];
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."];
-  async function open() {
-    const { bots, chat } = await retryUnavailable(() => rpc.listBots({ chatFor: bot.id }, { location }));
-    if (!bots.some((entry) => entry.id === bot.id))
-      throw new Error("Bot deleted.");
-    if (!chat)
-      throw new Error("This server does not support bot chat.");
-    const session = await client.session.create({ ...chat, location });
-    const rule = session.permissions?.length === 1 && session.permissions[0];
-    const denied = rule && rule.action === "*" && rule.resource === "*" && rule.effect === "deny";
-    if (!denied || session.metadata?.botID !== bot.id || !session.agent || session.agent !== chat.agent)
-      throw new Error("This session no longer matches the bot or its permissions.");
-    if (!session.time.archived)
-      await client.session.update({ sessionID: session.id, archived: true });
-    for (let attempt = 0;attempt <= 20; attempt++) {
-      const agents = await client.agent.list({ location: session.location });
-      if (agents.data.some((agent) => agent.id === session.agent && agent.system === bot.job.trim()))
-        return session;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error("OpenCode could not load the bot agent.");
-  }
+  const open = () => openBotChat(client, bot, location, rpc);
   const close = el("button", "", "×");
   close.ariaLabel = "Back";
   const buttons = tabs.map((name) => el("button", "", name));
@@ -334,8 +390,7 @@ function botChat({ client, data, rpc, location, bot }, back) {
           saved.append(el("p", "", m.error.message));
         if (m.type !== "assistant")
           continue;
-        const text = m.content.map((part) => part.type === "text" ? part.text : "").join("");
-        saved.append(el("p", "", el("b", "", bot.name), "  ", text || m.error?.message || ""));
+        saved.append(el("p", "", el("b", "", bot.name), "  ", assistantText(m)));
         if (m.id === stream)
           live.textContent = "";
       }
@@ -384,7 +439,7 @@ function botChat({ client, data, rpc, location, bot }, back) {
         return refresh();
       if (event.data?.sessionID !== sessionID)
         return;
-      if (event.type === "session.idle" || event.type === "session.inbox.delivered")
+      if (event.type === "session.idle" || event.type === "session.step.ended" || event.type === "session.inbox.delivered")
         return refresh();
       if (event.type !== "session.text.delta")
         return;
@@ -402,8 +457,8 @@ function botChat({ client, data, rpc, location, bot }, back) {
   return dialog;
 }
 var init_bot_chat = __esm(() => {
+  init_chat();
   init_dom();
-  init_room();
 });
 
 // src/desktop/bots.js

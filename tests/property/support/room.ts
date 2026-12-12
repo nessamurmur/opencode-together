@@ -50,15 +50,18 @@ export async function startRoom(now: number) {
       },
     },
   }
-  // Anything the server reads from the host other than storage and rpc, such as a session, shows up here.
+  let registering = true
   const ctx = new Proxy(host, {
     get(target, property) {
+      if (registering && property === "tool") return { transform: async () => {} }
+      if (registering && property === "session") return { hook: async () => {} }
       if (!(property in target)) touched.push(String(property))
       return Reflect.get(target, property)
     },
   })
   // A sweep interval this long never fires, so only the test moves time.
   const stop = await createPlugin({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+  registering = false
   const context = {
     signal: new AbortController().signal,
     error: (type: string, message: string) => ({ type, message }),

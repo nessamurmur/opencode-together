@@ -1,7 +1,12 @@
-import type { LocationRef, OpenCodeClient, SessionCreateInput, SessionMessageInfo } from "@opencode/client"
+import type {
+  LocationRef,
+  OpenCodeClient,
+  SessionCreateInput,
+  SessionMessageAssistant,
+  SessionMessageInfo,
+} from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
-import { Together } from "../rpc.ts"
-import { type BotList, type BotListRequest, memoryTools } from "./rpc.ts"
+import { type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
 function validPermissions(rules: SessionCreateInput["permissions"]) {
@@ -16,18 +21,23 @@ function validPermissions(rules: SessionCreateInput["permissions"]) {
   )
 }
 
-export async function openBotChat(client: OpenCodeClient, bot: Bot, location?: LocationRef) {
-  const rpc = client.rpc(Together)
+export async function openBotChat(
+  client: OpenCodeClient,
+  bot: Bot,
+  location?: LocationRef,
+  rpc = client.rpc({ id: "together", methods: botMethods, events: {} }),
+) {
   const request: BotListRequest = { chatFor: bot.id }
   const { bots, chat } = (await retryUnavailable(() => rpc.listBots(request, { location }))) as BotList
   if (!bots.some((b) => b.id === bot.id)) throw new Error("Bot deleted.")
   if (!chat) throw new Error("This server does not support bot chat.")
+  if (!validPermissions(chat.permissions)) throw new Error("Invalid bot chat permissions.")
   // OpenCode returns the existing session when two members create the same ID.
   const session = await client.session.create({ ...chat, location })
   const rules = session.permissions
   if (session.metadata?.botID !== bot.id || session.agent !== chat.agent || !session.agent || !validPermissions(rules))
     throw new Error("This session no longer matches the bot or its permissions.")
-  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1 && validPermissions(chat.permissions)) {
+  if (rules?.length === 1 && chat.permissions && chat.permissions.length > 1) {
     await client.session.update({ sessionID: session.id, permissions: chat.permissions })
   }
   if (!session.time.archived) await client.session.update({ sessionID: session.id, archived: true })
@@ -38,6 +48,15 @@ export async function openBotChat(client: OpenCodeClient, bot: Bot, location?: L
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   return session
+}
+
+export function assistantText(message: SessionMessageAssistant) {
+  const parts = message.content.map((part) => {
+    if (part.type === "text") return part.text
+    if (part.type === "tool") return ` [${part.name}${part.state.status === "error" ? " failed" : ""}] `
+    return ""
+  })
+  return [parts.join("").trim(), message.error?.message].filter(Boolean).join(" ")
 }
 
 export async function messagesSince(client: OpenCodeClient, sessionID: string, newest?: string) {
