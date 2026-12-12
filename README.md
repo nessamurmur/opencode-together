@@ -66,7 +66,14 @@ A plain `http://` line that leaves this machine still crosses the network unencr
 
 Your name in the room comes from `OPENCODE_TOGETHER_NAME`. A teammate can run `export OPENCODE_TOGETHER_NAME=Sam` before pasting the line. In the terminal UI, `/room name <name>` changes it. Without a name you show as "Guest" plus a number. Names are not checked, so a name is whatever each person types.
 
-The room's roster is in the session sidebar, and `/room` lists it. `/chat` opens the chat panel and `/chat <message>` sends. Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a model, a separate one; see below.
+The session sidebar and `/room` list the people in the room. To chat while the agent works, use these terminal commands.
+
+- **Room chat** (Ctrl+Alt+R or `/chat`) toggles the pane. At 108 columns or wider, drag the divider to resize it. If the session would have fewer than 50 columns, or the terminal is narrower than 108, chat takes the whole screen.
+- **Message the room** (Ctrl+Alt+M) puts the cursor in chat. If your terminal intercepts either shortcut, find both commands in the command palette (Ctrl+P).
+- Enter sends, Shift+Enter starts a new line and Esc returns to the prompt. Each room keeps its own draft. You can also send with `/chat <message>` from the prompt.
+- A line like **room 2 · 3 new** above the prompt counts unread messages. Scroll to the bottom of chat to clear it. Page Up and Page Down scroll while you type in chat.
+
+Chat stays on the host's machine and never reaches the coding agent. Only `/summary` shows it to a separate model.
 
 ### Send a chat summary to the agent
 
@@ -149,6 +156,7 @@ Each slice should be something two real people can use.
 
 ## Shipped beyond slice 1
 
+- **Docked room chat.** Chat beside the session on Desktop and in the terminal. On narrow screens, switch between chat and the session.
 - **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Not in the Desktop app yet.
 
 ## What it cannot do (today)

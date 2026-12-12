@@ -21,3 +21,4 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 - The terminal UI has `/summary`: a separate model summarizes the room chat, you edit the summary, and Enter sends only your edited text to the agent. The raw chat never reaches the coding agent. Choose the model with the `summaryModel` option; a local model works.
 - `/invite` can hand out the https address of a reverse proxy in front of the server: set `OPENCODE_TOGETHER_PUBLIC_URL`, for example to `https://opencode.example.com`. An address that is not just a scheme, host and optional port makes no line and says why.
 - Desktop now docks chat in a pinned Room tab with unread counts, a draft for each session and a separate view on narrow screens.
+- The terminal UI docks room chat beside the session and opens it full screen on narrow terminals. Ctrl+Alt+R toggles chat and Ctrl+Alt+M focuses a draft for the room.

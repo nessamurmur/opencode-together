@@ -56,16 +56,27 @@ export function step(view: View, next: Step): View {
   }
 }
 
-/** Me first, then everyone else in the order the host joined them. */
-export function rosterOrder(view: View): readonly Member[] {
-  if (view.status !== "joined") return []
-  return [
-    ...view.members.filter((member) => member.memberID === view.me),
-    ...view.members.filter((member) => member.memberID !== view.me),
-  ]
+export function terminalLayout(width: number, preferred = 34) {
+  if (width < 108) return { session: 0, chat: width, divider: 0 }
+  const chat = Math.max(24, Math.min(preferred, width - 51))
+  return { session: width - chat - 1, chat, divider: 1 }
 }
 
-/** Rows a chat panel spends on padding, gaps and the line under the messages, whatever else it holds. */
+export function roster(members: readonly Member[], me: string, expanded = false) {
+  const people = [...members].sort((a, b) => Number(b.memberID === me) - Number(a.memberID === me))
+  return expanded ? { people, more: 0 } : { people: people.slice(0, 6), more: Math.max(0, people.length - 6) }
+}
+
+export function unread(count: number, mine: boolean, visibleAtBottom: boolean) {
+  return visibleAtBottom ? 0 : count + Number(!mine)
+}
+
+/** Me first, then everyone else in the order the host joined them. */
+export function rosterOrder(view: View): readonly Member[] {
+  return view.status === "joined" ? roster(view.members, view.me, true).people : []
+}
+
+/** Rows a chat panel spends on separators, the input and hints, whatever else it holds. */
 const PANEL_FIXED_ROWS = 5
 
 /**

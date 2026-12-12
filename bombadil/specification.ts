@@ -8,9 +8,8 @@ import { PALETTE } from "../src/palette.ts"
 export { exitSuccess, noReplacementChars } from "@antithesishq/bombadil/terminal/defaults"
 
 const NAME = "Bombadil"
-const ME = PALETTE.map((entry) => `${entry.icon} ${NAME[0]} ${NAME} (you)`)
+const ME = [`[B] ${NAME} (you)`, ...PALETTE.map((entry) => `${entry.icon} ${NAME[0]} ${NAME} (you)`)]
 const CONNECTING = "Connecting to the room…"
-const SEND_HINT = "Send with /chat <message>"
 const CLEAR = "\u0015"
 const ENTER = "\r"
 const ESCAPE = "\u001b"
@@ -31,7 +30,7 @@ type Screen = {
   /** OpenCode has loaded its config. Keys typed before then are queued and replayed later in one burst. */
   ready: boolean
   dialog: boolean
-  /** The chat panel is open. It takes a wide share of the screen where the narrow sidebar is. */
+  /** The chat panel is open. */
   chatOpen: boolean
   errorToast: boolean
   crash: string | null
@@ -85,7 +84,7 @@ const screen = extract((state): Screen => {
     // launch.ts enables no model provider, and the prompt box says so once the config has loaded.
     ready: prompt.includes("No provider selected"),
     dialog,
-    chatOpen: bottom >= 0 && state.grid.size.columns - width > state.grid.size.columns / 3,
+    chatOpen: side.includes("Room · "),
     errorToast: hasErrorToast(state),
     crash:
       all.find(
@@ -107,11 +106,13 @@ function readRoom(rows: string[][], from: number): string[] | null {
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index]
     for (let column = Math.max(from, 1); column < row.length - 3; column++) {
-      if (row[column - 1] !== " " || segment(row, column) !== "Room") continue
+      const heading = segment(row, column)
+      const panel = heading.startsWith("Room · ")
+      if (row[column - 1] !== " " || (!panel && heading !== "Room")) continue
       const lines: string[] = []
-      for (const below of rows.slice(index + 1)) {
+      for (const below of rows.slice(index + (panel ? 2 : 1))) {
         const line = segment(below, column)
-        if (!line) break
+        if (!line || line.startsWith("─")) break
         lines.push(line)
       }
       return lines
@@ -133,7 +134,7 @@ function hasErrorToast(state: State): boolean {
   return false
 }
 
-const isMember = (line: string) => /^\S+ \S \S/u.test(line)
+const isMember = (line: string) => /^(?:\S+ \S|\[\S\]) \S/u.test(line)
 const meInRoom = () => screen.current.room?.some((line) => ME.includes(line)) ?? false
 /** The chat message in the prompt, about to be sent if the next key is Enter. */
 const typedChat = () => CHAT.exec(screen.current.input)?.[1] ?? null
@@ -161,14 +162,17 @@ export const roomAlwaysOnScreen = always(
 /** Starting from nothing, the plugin loads and the local person joins the room. */
 export const roomJoinsWithin45Seconds = eventually(meInRoom).within(45, "seconds")
 
+/** Opening the pane and returning to the sidebar must both be reachable. */
+export const roomCanClose = eventually(
+  () => screen.current.chatOpen && next(eventually(() => !screen.current.chatOpen && meInRoom()).within(45, "seconds")),
+).within(60, "seconds")
+
 /** A chat message the local person sends shows in the chat panel. */
 export const sentChatShowsInChatPanel = always(() => {
   const text = typedChat()
   return (
     text === null ||
-    next(
-      () => !pressedEnter() || eventually(() => screen.current.side.includes(`${NAME}: ${text}`)).within(10, "seconds"),
-    )
+    next(() => !pressedEnter() || eventually(() => screen.current.side.includes(text)).within(10, "seconds"))
   )
 })
 
@@ -180,15 +184,12 @@ export const sentChatShowsInChatPanel = always(() => {
 export const openChatPanelKeepsMeAndInputOnScreen = always(() => {
   const { chatOpen, dialog, room, side } = screen.current
   if (!chatOpen || dialog || room?.[0] === CONNECTING) return true
-  return (
-    (room?.some((line) => ME.includes(line)) ?? false) &&
-    (side.includes(SEND_HINT) || side.includes("Message the room"))
-  )
+  return (room?.some((line) => ME.includes(line)) ?? false) && side.includes("Message the room")
 })
 
 /** The run opens the chat panel and sends chat into it, so the chat checks are never met by doing nothing. */
-export const chatReachesThePanelWithin60Seconds = eventually(() =>
-  new RegExp(`${NAME}: bmb[a-z0-9]{6}`).test(screen.current.side),
+export const chatReachesThePanelWithin60Seconds = eventually(
+  () => screen.current.chatOpen && /bmb[a-z0-9]{6}/.test(screen.current.side),
 ).within(60, "seconds")
 
 /** From the screen after the one where it is sent, chat text is out of the prompt box and never in the transcript. */

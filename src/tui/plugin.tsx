@@ -1,13 +1,14 @@
 import type { LocationRef } from "@opencode/client"
 import { Plugin } from "@opencode/plugin/tui"
-import type { BoxRenderable, InputRenderable, TextareaRenderable } from "@opentui/core"
+import type { ScrollBoxRenderable, TextareaRenderable, TextRenderable } from "@opentui/core"
+import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import type { ChatEvent, PresenceEvent, RoomKey } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { invite } from "./invite.ts"
 import { openSeat, rpcMessage, type Seat } from "./seat.ts"
 import { summarize } from "./summarize.ts"
-import { chatLayout, pickName, rosterOrder, type View } from "./view.ts"
+import { chatLayout, pickName, roster, rosterOrder, terminalLayout, unread, type View } from "./view.ts"
 
 const PANEL = "together.chat"
 const CONNECTING = "Connecting to the room…"
@@ -18,6 +19,10 @@ export default Plugin.define({
   setup(ctx) {
     const rpc = ctx.client.rpc(Together)
     const [view, setView] = createSignal<View>({ status: "idle" })
+    const [count, setCount] = createSignal(0)
+    const [first, setFirst] = createSignal<string>()
+    let log: ScrollBoxRenderable | undefined
+    let field: TextareaRenderable | undefined
     let seat: Seat | undefined
     let room: RoomKey | undefined
     // Remembered for later joins in this run only: a name is not worth a file.
@@ -35,6 +40,8 @@ export default Plugin.define({
     const follow = async (id: RoomKey | undefined) => {
       if (id === room) return
       room = id
+      setCount(0)
+      setFirst(undefined)
       const previous = seat
       seat = undefined
       await previous?.stop()
@@ -42,20 +49,22 @@ export default Plugin.define({
       const where = await location(id)
       if (room !== id) return
       if (!where) return setView({ status: "failed", room: id, reason: "This session has no directory." })
-      seat = openSeat({ rpc, room: id, location: where, name: name(), onView: setView })
+      seat = openSeat({ rpc, room: id, location: where, name: name(), onView })
     }
 
-    const heard = (event: ChatEvent) => {
-      seat?.apply({ type: "chat", event })
-      const current = view()
-      if (current.status !== "joined" || current.room !== event.room) return
-      if (event.message.from.memberID === current.me) return
-      const panel = ctx.ui.panel.current()
-      if (panel?.name === PANEL && panel.sessionID === current.room) return
-      ctx.ui.toast.show({
-        title: `${event.message.from.icon} ${event.message.from.name}`,
-        message: event.message.text,
-      })
+    const heard = (event: ChatEvent) => seat?.apply({ type: "chat", event })
+    const onView = (next: View) => {
+      const last = view()
+      if (last.status === "joined" && next.status === "joined" && next.messages !== last.messages) {
+        const seen = new Set(last.messages.map((m) => m.id))
+        for (const m of next.messages) {
+          if (seen.has(m.id)) continue
+          const n = unread(count(), m.from.memberID === next.me, !!log && atBottom(log))
+          if (n && !count()) setFirst(m.id)
+          setCount(n)
+        }
+      }
+      setView(next)
     }
 
     const showRoom = async (argument: string) => {
@@ -85,21 +94,25 @@ export default Plugin.define({
       })
     }
 
+    const openChat = (compose = false) => {
+      if (!compose && ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
+      if (!ctx.ui.panel.open(PANEL)) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
+      // The host focuses its pane on mount. Restore the prompt unless the caller asked to type here.
+      setTimeout(() => (compose ? field?.focus() : ctx.keymap.dispatch("pane.focus.left")))
+    }
+
     const sendChat = async (text: string) => {
-      if (!text) {
-        if (ctx.ui.panel.current()?.name === PANEL) return ctx.ui.panel.close()
-        if (!ctx.ui.panel.open(PANEL)) return ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
-        // An open panel holds the keyboard, but the next thing people do is type `/chat <message>` in the prompt.
-        setTimeout(() => ctx.keymap.dispatch("pane.focus.left"))
-        return
-      }
       if (!seat) {
         ctx.ui.toast.show({ message: NO_ROOM, variant: "warning" })
-        return
+        return false
       }
-      await seat.say(text).catch((error: unknown) => {
+      try {
+        await seat.say(text)
+        return true
+      } catch (error) {
         ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
-      })
+        return false
+      }
     }
 
     const sendInvite = async (insecure: boolean) => {
@@ -234,7 +247,16 @@ export default Plugin.define({
               group: "Room",
               palette: true,
               slash: { name: "chat", arguments: true },
-              run: (input) => void sendChat(input?.trim() ?? ""),
+              bind: "ctrl+alt+r",
+              run: (input) => (input?.trim() ? void sendChat(input.trim()) : openChat()),
+            },
+            {
+              id: "together.message",
+              title: "Message the room",
+              group: "Room",
+              palette: true,
+              bind: "ctrl+alt+m",
+              run: () => openChat(true),
             },
             {
               id: "together.invite",
@@ -266,6 +288,24 @@ export default Plugin.define({
     })
 
     ctx.ui.slot({
+      append: "session.composer.top",
+      render: (input) => {
+        const status = () => {
+          const v = view()
+          if (v.status === "joined" && v.room === input.sessionID && count())
+            return `room ${v.members.length} · ${count()} new`
+        }
+        return (
+          <Show when={status()}>
+            <text fg={accent(ctx)} ref={press(() => (log ? log.scrollTo(Infinity) : openChat()))}>
+              <b>{status()}</b>
+            </text>
+          </Show>
+        )
+      },
+    })
+
+    ctx.ui.slot({
       append: "session.panel",
       render: (input) => (
         <Show when={input.name === PANEL}>
@@ -275,6 +315,16 @@ export default Plugin.define({
             sessionID={input.sessionID}
             fullscreen={input.presentation === "fullscreen"}
             focused={input.focused}
+            width={input.width}
+            close={input.close}
+            takeover={input.toggleFullscreen}
+            first={first()}
+            read={() => setCount(0)}
+            mount={(box, input) => {
+              log = box
+              field = input
+              if (!box && !count()) setFirst(undefined)
+            }}
             send={sendChat}
           />
         </Show>
@@ -290,13 +340,7 @@ export default Plugin.define({
   },
 })
 
-function Roster(props: {
-  ctx: Plugin.Context
-  view: Accessor<View>
-  sessionID: string
-  /** Set in the chat panel: the rows the roster may take, heading included. It scrolls past that. */
-  rows?: number
-}) {
+function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: string }) {
   const theme = props.ctx.theme
   const mine = createMemo(() => {
     const current = props.view()
@@ -333,7 +377,6 @@ function Roster(props: {
 
   return (
     <Show when={mine()}>
-      {/* Never shrinks, so a long chat history cannot squeeze it down to its heading. In the chat panel, `rows` caps it. */}
       <box flexShrink={0}>
         <text fg={theme.text.base}>
           <b>Room</b>
@@ -344,13 +387,20 @@ function Roster(props: {
         <Show when={reason()}>
           <text fg={theme.text.muted}>{reason()}</text>
         </Show>
-        <Show when={props.rows !== undefined} fallback={people()}>
-          <scrollbox height={Math.min(members().length, (props.rows ?? 0) - 1)}>{people()}</scrollbox>
-        </Show>
+        {people()}
       </box>
     </Show>
   )
 }
+
+const press = (action: () => void) => (text: TextRenderable) => {
+  text.onMouseUp = action
+}
+const plain = !!process.env.NO_COLOR
+const accent = (ctx: Plugin.Context) => (plain ? ctx.theme.text.base : ctx.theme.text.action.primary.base)
+// tmux can leave cells from the previous frame inside joined emoji. Separate the pictographs for display only.
+const body = (text: string) => (process.env.TMUX ? text.replace(/\u200d(?=\p{Extended_Pictographic})/gu, " ") : text)
+const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.height >= log.scrollHeight
 
 function Chat(props: {
   ctx: Plugin.Context
@@ -358,60 +408,207 @@ function Chat(props: {
   sessionID: string
   fullscreen: boolean
   focused: boolean
-  send: (text: string) => Promise<void>
+  width: number
+  close: () => void
+  takeover: () => void
+  first?: string
+  read: () => void
+  mount: (log?: ScrollBoxRenderable, field?: TextareaRenderable) => void
+  send: (text: string) => Promise<boolean>
 }) {
-  const theme = props.ctx.theme
-  let field: InputRenderable
-  const [rows, setRows] = createSignal(0)
-  const messages = createMemo(() => {
-    const current = props.view()
-    return current.status === "joined" && current.room === props.sessionID ? current.messages : []
+  const { ctx, sessionID } = props
+  const theme = ctx.theme
+  const muted = () => (plain || ctx.themeMode === "light" ? theme.text.base : theme.text.muted)
+  const tint = () => (plain ? theme.background.base : theme.background.raised.high)
+  const [expanded, expand] = createSignal(false)
+  const dimensions = useTerminalDimensions()
+  const rows = () => dimensions().height - 1
+  const [{ text: draft }, save] = ctx.storage.store(`draft.${sessionID}`, { initial: { text: "" } })
+  const lengthOf = (text: string) => [...text.replace(/(?![\n\t])\p{Cc}/gu, "").trim()].length
+  const [length, setLength] = createSignal(lengthOf(draft))
+  const room = createMemo(() => {
+    const v = props.view()
+    return v.status === "joined" && v.room === sessionID ? v : undefined
   })
-  const people = createMemo(() => {
-    const current = props.view()
-    return current.status === "joined" && current.room === props.sessionID ? current.members.length : 0
+  const reason = () => {
+    const v = props.view()
+    return v.status === "failed" && v.room === sessionID ? v.reason : CONNECTING
+  }
+  const members = createMemo(() => roster(room()?.members ?? [], room()?.me ?? "", expanded()))
+  const total = () => room()?.members.length ?? 0
+  const rosterRows = () => chatLayout(rows(), members().people.length + Number(!!members().more)).roster - 1
+  const rule = () => <text fg={plain ? theme.text.base : theme.border.base}>{"─".padEnd(props.width - 2, "─")}</text>
+  let field: TextareaRenderable
+  let log: ScrollBoxRenderable
+  const read = () => atBottom(log) && props.read()
+  // Disk writes can finish out of order when a whole line arrives in one keystroke burst.
+  let saved = Promise.resolve()
+  const persist = (text: string, previous?: string) => {
+    saved = saved.then(() =>
+      save((d) => {
+        if (previous === undefined || previous === d.text) d.text = text
+      }),
+    )
+  }
+  let sending = false
+  const submit = async () => {
+    const text = field.plainText
+    if (sending || !length() || length() > 2000) return
+    sending = true
+    const sent = await props.send(text.trim())
+    sending = false
+    if (!sent) return
+    if (!field.isDestroyed && field.plainText === text) field.clear()
+    persist("", text)
+  }
+  createEffect(() => {
+    // The host owns the drag handle. Only the presentation can be changed by a plugin.
+    const width = dimensions().width
+    if (!props.fullscreen && props.width > terminalLayout(width, props.width).chat) {
+      // A terminal resize updates the pane and screen in separate passes.
+      const timer = setTimeout(() => props.takeover(), 50)
+      onCleanup(() => clearTimeout(timer))
+    }
   })
-  // Explicit row counts, because the flexible height of the message list came out a row too tall in short panels.
-  const layout = createMemo(() => chatLayout(rows(), people()))
+  createEffect(() => {
+    if (props.focused) queueMicrotask(() => !field.isDestroyed && props.focused && field.focus())
+  })
+  ctx.keymap.layer(() => ({
+    enabled: props.focused,
+    commands: [
+      { bind: "escape", run: () => (props.fullscreen ? props.close() : ctx.keymap.dispatch("pane.focus.left")) },
+      { bind: "pageup", run: () => log.scrollBy(-1, "viewport") },
+      { bind: "pagedown", run: () => log.scrollBy(1, "viewport") },
+    ],
+  }))
+  onCleanup(() => props.mount())
 
   return (
-    <box
-      ref={(value: BoxRenderable) => {
-        // Until the first layout the panel has no height. It starts one row under the terminal's top row.
-        setRows(value.ctx.height - 1)
-        value.onSizeChange = () => setRows(value.height)
-      }}
-      flexGrow={1}
-      minHeight={0}
-      padding={1}
-      gap={1}
-    >
-      {/* The panel takes the sidebar's place, so the roster comes along. */}
-      <Roster ctx={props.ctx} view={props.view} sessionID={props.sessionID} rows={layout().roster} />
-      <scrollbox height={layout().messages} stickyScroll stickyStart="bottom" scrollbarOptions={{ visible: false }}>
-        <For each={messages()}>
-          {(message) => (
-            <text fg={theme.text.base} wrapMode="word">
-              <span style={{ fg: theme.text.muted }}>{message.from.icon} </span>
-              <span style={{ fg: message.from.colour[props.ctx.themeMode] }}>{message.from.name}</span>
-              {`: ${message.text}`}
+    <box flexGrow={1} minHeight={0} paddingX={1} backgroundColor={plain ? theme.background.base : undefined}>
+      <box flexDirection="row">
+        <text flexGrow={1} fg={accent(ctx)}>
+          <b>Room · {total() === 1 ? "Just you" : `${total()} in the room`}</b>
+        </text>
+        <Show when={props.fullscreen}>
+          <text fg={accent(ctx)} ref={press(props.close)} content="[Back to session]" />
+        </Show>
+      </box>
+      {rule()}
+      <Show when={props.fullscreen && rows() >= 18}>
+        <text fg={muted()} marginBottom={1} content="The window is narrow, so chat opens on its own screen." />
+      </Show>
+      <scrollbox height={rosterRows()} flexShrink={0} scrollbarOptions={{ visible: false }}>
+        <For each={members().people}>
+          {(member) => (
+            <text fg={theme.text.base} wrapMode="none" truncate>
+              [{member.initial}] {member.name}
+              {member.memberID === room()?.me ? " (you)" : ""}
             </text>
           )}
         </For>
+        <Show when={members().more}>
+          <text fg={accent(ctx)} paddingLeft={4} ref={press(() => expand(true))} content={`+${members().more} more`} />
+        </Show>
       </scrollbox>
-      {/* A narrow terminal shows the panel full screen and hides the prompt, so the panel takes the message itself. */}
-      <Show when={props.fullscreen} fallback={<text fg={theme.text.muted}>{"Send with /chat <message>"}</text>}>
-        <input
-          ref={(value: InputRenderable) => (field = value)}
-          focused={props.focused}
-          placeholder="Message the room, then Enter. Close with ctrl+p, Room chat."
-          onSubmit={(value) => {
-            const text = value.trim()
-            if (!text) return
-            field.value = ""
-            void props.send(text)
+      {rule()}
+      <scrollbox
+        ref={(box: ScrollBoxRenderable) => {
+          log = box
+          log.verticalScrollBar.on("change", read)
+          log.afterLayout(() => {
+            if (props.first) log.scrollChildIntoView("room-divider", { align: "start" })
+            read()
+          })
+        }}
+        flexGrow={1}
+        flexBasis={0}
+        minHeight={1}
+        stickyScroll
+        stickyStart="bottom"
+        scrollbarOptions={{ visible: false }}
+      >
+        <Show when={!room()}>
+          <text fg={muted()}>{reason()}</text>
+        </Show>
+        <Show when={total() === 1 && !room()?.messages.length}>
+          <text fg={theme.text.base} marginTop={1} content="Only you are here. To bring someone in, run /invite." />
+        </Show>
+        <For each={room()?.messages}>
+          {(m, i) => {
+            const mine = () => m.from.memberID === room()?.me
+            const divider = () => m.id === props.first
+            const header = () => {
+              const prev = room()?.messages[i() - 1]
+              return divider() || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000
+            }
+            return (
+              <>
+                <Show when={divider()}>
+                  <text id="room-divider" fg={accent(ctx)}>
+                    <b>{"── New messages ".padEnd(props.width - 2, "─")}</b>
+                  </text>
+                </Show>
+                <box
+                  backgroundColor={mine() ? tint() : undefined}
+                  marginTop={header() && i() > 0 && !divider() && rows() > 14 ? 1 : 0}
+                >
+                  <Show when={header()}>
+                    <box flexDirection="row" gap={1}>
+                      <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
+                        <b>{`[${m.from.initial}] ${mine() ? "You" : m.from.name}`}</b>
+                      </text>
+                      <text fg={muted()} flexShrink={0}>
+                        {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                      </text>
+                    </box>
+                  </Show>
+                  <text fg={theme.text.base} paddingLeft={2} wrapMode="word" content={body(m.text)} />
+                </box>
+              </>
+            )
+          }}
+        </For>
+      </scrollbox>
+      {rule()}
+      <box flexDirection="row" flexShrink={0} backgroundColor={props.focused ? tint() : undefined}>
+        <text fg={accent(ctx)}>{"> "}</text>
+        <textarea
+          ref={(input: TextareaRenderable) => {
+            field = input
+            if (draft) queueMicrotask(() => !input.isDestroyed && input.gotoBufferEnd())
+            props.mount(log, input)
+          }}
+          minHeight={1}
+          maxHeight={rows() < 28 ? 1 : 6}
+          flexGrow={1}
+          flexBasis={0}
+          wrapMode="word"
+          placeholder="Message the room"
+          placeholderColor={accent(ctx)}
+          textColor={theme.text.base}
+          focusedTextColor={theme.text.base}
+          initialValue={draft}
+          onMouseUp={() => field.focus()}
+          keyBindings={[
+            { name: "return", action: "submit" },
+            { name: "return", shift: true, action: "newline" },
+          ]}
+          onSubmit={() => void submit()}
+          onContentChange={() => {
+            const text = field.plainText
+            setLength(lengthOf(text))
+            persist(text)
           }}
         />
+      </box>
+      <Show when={length() >= 1800}>
+        <text fg={accent(ctx)}>
+          {length() > 2000 ? "Messages can have 1 to 2,000 characters." : `${2000 - length()} characters left`}
+        </text>
+      </Show>
+      <Show when={rows() >= 22}>
+        <text fg={muted()}>Only people in this room see this. The agent doesn't.</text>
+        <text fg={muted()}>Enter sends · Shift+Enter new line · Esc back to prompt</text>
       </Show>
     </box>
   )
