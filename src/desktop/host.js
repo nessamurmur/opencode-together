@@ -1,4 +1,5 @@
-import { networks, startHost, warning } from "../host.ts"
+import { FunnelError, funnelLabel, publicWarning } from "../funnel.ts"
+import { hostChoices, inviteWarning, startHost, warning } from "../host.ts"
 
 function hostIpc() {
   const { Ipc } = require("@opencode/plugin/gui")
@@ -34,33 +35,45 @@ export function withHost(plugin) {
             const options = { message, buttons, detail, cancelId: buttons.length - 1 }
             return (await dialog.showMessageBox(window, options)).response
           }
+          const showInvite = (title, line) => {
+            clipboard.writeText(line)
+            const again = room.funnel
+              ? "Choose Host a room again to join, get a new guest invite, or stop sharing."
+              : "Choose Host a room again to join the room or stop sharing."
+            return show(title, ["OK"], `${inviteWarning}\n\n${line}\n\n${again}`)
+          }
           try {
             if (room) {
               const detail = "Stopping disconnects everyone and discards this temporary session."
-              const choice = await show("Your room", ["Copy my pairing link", "Stop sharing", "Cancel"], detail)
-              if (choice === 0) clipboard.writeText((await room.pair()).split("#")[1])
-              if (choice === 1) {
+              const buttons = ["Copy my pairing link"]
+              if (room.funnel) buttons.push("New guest invite", "Turn off Funnel")
+              buttons.push("Stop sharing", "Cancel")
+              const action = buttons[await show("Your room", buttons, detail)]
+              if (action === "New guest invite") await showInvite("Guest invite copied.", await room.inviteGuest())
+              if (action === "Turn off Funnel") await room.funnel?.stop()
+              if (action === "Copy my pairing link") clipboard.writeText((await room.pair()).split("#")[1])
+              if (action === "Stop sharing") {
                 await room.stop()
                 room = undefined
               }
               return
             }
-            const choices = networks()
-            const labels = choices.map(({ kind, address }) => `${kind} · ${address}`)
+            const choices = hostChoices()
+            const labels = choices.map(({ kind, address }) => (kind === funnelLabel ? kind : `${kind} · ${address}`))
             const access = "Guests get full server access and can run commands."
             const network = choices[await show("Host a room", [...labels, "Cancel"], access)]
             if (!network) return
             if (network.kind === "LAN" && (await show("Trust this LAN?", ["Host on LAN", "Cancel"], warning)) !== 0)
               return
-            const hosted = await startHost(network.address, directory, ctx.cli.command)
+            const share = network.kind === funnelLabel
+            if (share && (await show("Make this server public?", ["Enable Funnel", "Cancel"], publicWarning)) !== 0)
+              return
+            const hosted = await startHost(network.address, directory, ctx.cli.command, share)
             if (caller.signal.aborted) return hosted.stop()
             room = hosted
-            clipboard.writeText(room.line)
-            const again = "Choose Host a room again to join the room or stop sharing."
-            const detail = `Send this link privately. It works once within 5 minutes.\n\n${room.line}\n\n${again}`
-            await show("Room hosted. Invite copied.", ["OK"], detail)
-          } catch {
-            await show("Could not host a room.", ["OK"])
+            await showInvite("Room hosted. Invite copied.", room.line)
+          } catch (error) {
+            await show(error instanceof FunnelError ? error.message : "Could not host a room.", ["OK"])
           } finally {
             busy = false
           }
