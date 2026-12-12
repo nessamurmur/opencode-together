@@ -34,6 +34,7 @@ test.each(["https://pair.example.com:443", "http://100.64.0.1:4096", "http://[::
     expect(location.href).toBeUndefined()
     await elements.button.onclick()
     expect(copied).toEqual([value])
+    expect(elements['[role="status"]'].textContent).toMatch(/download.*paste/i)
     expect(location.href).toBe(`opencode://together/join/${createHash("sha256").update(value).digest("hex")}`)
   },
 )

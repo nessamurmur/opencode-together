@@ -26,7 +26,8 @@ if (server) {
       await navigator.clipboard.writeText(fragment)
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fragment))
       const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
-      status.textContent = "Invite copied. Allow your browser to open Desktop, then confirm the server address."
+      status.textContent =
+        "Invite copied. Allow Desktop to open, then confirm the server address. If Desktop doesn’t open, follow the download or paste steps below."
       location.href = `opencode://together/join/${id}`
     } catch {
       status.textContent = "Copy everything after the first # in the invite, then paste it into Desktop as shown below."
