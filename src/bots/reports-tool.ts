@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import type { ReportCard } from "../chat.ts"
 import { PALETTE } from "../palette.ts"
+import { MAX_NAME } from "../presence.ts"
 import { parseReport, type Report } from "./reports.ts"
 import type { BotGrant, BotPrompt } from "./rpc.ts"
 import type { botHandlers } from "./server.ts"
@@ -106,8 +107,10 @@ export async function withReports(
         if (agent !== `together-${bot.id}`) throw new Error("Reports belong to the active bot chat.")
         const room = await destination(sessionID, messageID)
         if (!room) throw new Error("Ask the bot to post a report from a room.")
+        const name = [...bot.name]
+        if (name.length > MAX_NAME) throw new Error(`Reports need a bot name of up to ${MAX_NAME} characters.`)
         await post(room, {
-          from: { ...PALETTE[0], memberID: sessionID, name: bot.name, initial: [...bot.name][0], icon: "🤖" },
+          from: { ...PALETTE[0], memberID: sessionID, name: bot.name, initial: name[0], icon: "🤖" },
           reportTitle: report.title,
           text: report.body.split("\n", 1)[0],
         })

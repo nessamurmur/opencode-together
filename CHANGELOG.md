@@ -52,7 +52,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 - In the terminal and Desktop, bots can remember facts across restarts and manage routines. **Chat** shows which tools they call.
 
-- Bots can post report cards in the room that requested them. Each card shows a short ID to distinguish bots with the same name. Read the full reports on the bot's **Reports** tab in the terminal or Desktop.
+- Bots can post report cards in the room that requested them. Report cards accept bot names up to 24 characters long. The short ID stays visible even in a narrow terminal pane. Read the full reports on the bot's **Reports** tab in the terminal or Desktop.
 
 - The SSH backend can run bot VMs on a remote KVM host with a pinned host key, transfer project tar archives, and stream command output before the exit status.
 - The landing page's Desktop clip now has narration, quiet background music and captions, and the page calls the planned features “Planned”.

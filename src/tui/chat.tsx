@@ -312,6 +312,9 @@ export function Chat(props: {
         <For each={room()?.messages}>
           {(m, i) => {
             const title = reportTitle(m)
+            const time = new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+            // Reserve the report ID, one letter of the name, the gap and both margins.
+            const showTime = () => !title || props.width >= 24 + Bun.stringWidth(time)
             const mine = () => m.from.memberID === room()?.me
             const divider = () => m.id === props.first
             const header = () => {
@@ -331,11 +334,11 @@ export function Chat(props: {
                 >
                   <Show when={header()}>
                     <box flexDirection="row" gap={1}>
-                      <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
+                      <text fg={theme.text.base} flexGrow={1} truncate={!title} wrapMode="none">
                         <b>{title ? reportByline(m.from) : label()(m.from, "message")}</b>
                       </text>
-                      <text fg={muted(ctx)} flexShrink={0}>
-                        {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                      <text fg={muted(ctx)} flexShrink={0} visible={showTime()}>
+                        {time}
                       </text>
                     </box>
                   </Show>

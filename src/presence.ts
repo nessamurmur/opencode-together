@@ -4,7 +4,7 @@ import type { Member, RoomKey } from "./rpc.ts"
 
 export const BEAT_MS = 5_000
 export const EXPIRY_MS = 15_000
-const MAX_NAME = 24
+export const MAX_NAME = 24
 
 export type Seat = {
   readonly member: Member
