@@ -8,7 +8,7 @@ export type TextUpdate = {
   version: string
   update: string
   request?: string
-  op?: { previousVersion: string; version: string }
+  op?: { previousVersion: string; version: string; ranges: TextDiff[] }
 }
 type Version = { version: string; state: Uint8Array; text: string }
 
@@ -46,6 +46,22 @@ function snapshot(doc: Y.Doc): Version {
   return { version, state, text: doc.getText("text").toString() }
 }
 
+function* revisions(log: TextUpdate[], from = 0) {
+  const doc = new Y.Doc()
+  try {
+    for (let i = 0; i < from; i++) Y.applyUpdate(doc, Buffer.from(log[i].update, "base64"))
+    let previous = snapshot(doc)
+    for (let i = from; i < log.length; i++) {
+      Y.applyUpdate(doc, Buffer.from(log[i].update, "base64"))
+      const current = snapshot(doc)
+      yield { i, previous, current }
+      previous = current
+    }
+  } finally {
+    doc.destroy()
+  }
+}
+
 // A state vector filters insertions but Yjs still includes every past deletion.
 // The update event contains only the insertions and deletions in this transaction.
 function transaction(doc: Y.Doc, change: () => void) {
@@ -80,6 +96,17 @@ function valid(text: string, edits: TextDiff[]) {
   return true
 }
 
+function replays(before: string, edits: TextDiff[], after: string) {
+  if (!Array.isArray(edits) || !edits.length || edits.some((edit) => !edit) || !valid(before, edits)) return false
+  let text = ""
+  let offset = 0
+  for (const { start, remove, insert } of edits) {
+    text += before.slice(offset, start) + insert
+    offset = start + remove
+  }
+  return text + before.slice(offset) === after
+}
+
 function applyRanges(doc: Y.Doc, edits: TextDiff[]) {
   const text = doc.getText("text")
   for (const { start, remove, insert } of edits.toReversed()) {
@@ -99,27 +126,20 @@ export class SharedText {
     if (log.length) this.current = snapshot(this.doc)
   }
 
-  static validHistory(log: TextUpdate[], snapshotAt: number, start: number, replies: Set<number>): boolean {
-    const doc = new Y.Doc()
-    let changed = false
-    doc.on("update", () => {
-      changed = true
-    })
-    try {
-      for (const [i, { update, version, op }] of log.entries()) {
-        changed = false
-        Y.applyUpdate(doc, Buffer.from(update, "base64"))
-        if (op && (i < snapshotAt || op.version !== version || op.previousVersion !== (log[i - 1]?.version ?? "")))
-          return false
-        // Yjs ignores a repeated delta even if the first copy carries a legacy request hash.
-        if (i >= snapshotAt && !changed) return false
-        if (i + 1 !== snapshotAt && i + 1 < start && !replies.has(i + 1)) continue
-        if (version !== snapshot(doc).version) return false
+  static validHistory(log: TextUpdate[], start: number, snapshotLength: number): boolean {
+    let replaying = false
+    for (const { i, previous, current } of revisions(log, snapshotLength)) {
+      const { version, op } = log[i]
+      if (version !== current.version || current.version === previous.version) return false
+      if (op === undefined) {
+        if (replaying) return false
+        continue
       }
-      return true
-    } finally {
-      doc.destroy()
+      if (!op || i < start || op.previousVersion !== (i ? previous.version : "") || op.version !== version) return false
+      if (!replays(previous.text, op.ranges, current.text)) return false
+      replaying = true
     }
+    return true
   }
 
   get view() {
@@ -145,28 +165,32 @@ export class SharedText {
   ): TextUpdate[] | undefined | "stale_base"
   append(log: TextUpdate[], seat: Seat, change: DraftChange, id = fingerprint(seat, change), horizon = 0) {
     if (!id) return undefined
-    if (change.seq === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
+    if (change.seq === undefined && log.some((entry) => entry.request === id)) return log
 
-    const previous = this.current
-    let base = previous
+    let base = this.current
     if (change.version !== base.version) {
-      const end = log.findIndex((entry) => entry.version === change.version) + 1
-      if (!end && change.version !== "") return undefined
-      if (change.seq !== undefined && end < horizon) return "stale_base"
-      base = end ? new SharedText(log.slice(0, end)).current : this.empty
+      const found = this.base(log, change.version)
+      if (!found) return undefined
+      if (change.seq !== undefined && found.position < horizon) return "stale_base"
+      base = found.base
     }
     const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
     if (!result.delta) return log
-    const last = log.at(-1)
-    // Older logs stored the request hash in place of the snapshot version.
-    if (last && last.request === undefined && last.version !== previous.version) {
-      log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
-    }
     const update = Buffer.from(result.delta).toString("base64")
     const entry: TextUpdate = { version: this.current.version, update }
     if (change.seq === undefined) entry.request = id
     return [...log, entry]
+  }
+
+  private base(log: TextUpdate[], version: string) {
+    if (!version) return { base: this.empty, position: 0 }
+    // A discarded history can contain repeated or incorrect version labels.
+    let found: { base: Version; position: number } | undefined
+    for (const { i, current: base } of revisions(log)) {
+      if (base.version === version) found = { base, position: i + 1 }
+    }
+    return found
   }
 
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {

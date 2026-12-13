@@ -545,8 +545,9 @@ test(
   "live draft operations stay fixed under normalization and restart",
   () =>
     hegel.testAsync(async (tc) => {
-      const action = gs.sampledFrom(["edit", "legacy", "no-op", "miss", "send", "rejoin", "evict", "restart"])
-      const actions = tc.draw(gs.arrays(gs.record({ action, bo: gs.booleans() }), { minSize: 1, maxSize: 16 }), "steps")
+      const first = tc.draw(gs.sampledFrom(["legacy", "edit"]), "writes")
+      const count = tc.draw(gs.integers({ minValue: 65, maxValue: 80 }), "edits")
+      const action = gs.sampledFrom(["edit", "legacy", "no-op", "miss", "send", "rejoin", "restart"])
       await using d = await draft()
       const { room } = d.ada
       const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
@@ -575,7 +576,33 @@ test(
         expect(live.get(seats).stored).toEqual(before)
       }
 
+      async function write(seat: typeof d.ada, action: string) {
+        const { memberID } = seat
+        const insert = action === "no-op" ? "" : "x"
+        const expectedVersion = action === "miss" ? "wrong" : undefined
+        const seq = action === "legacy" ? undefined : (highest[memberID] ?? 0) + 1
+        const ack = await d.update(seat, { draftID, version, diff: range(0, 0, insert), expectedVersion, seq })
+        version = ack.version
+        if (action === "edit" || action === "legacy") length++
+        expect(ack.text).toBe("x".repeat(length))
+        if (seq !== undefined) {
+          expect(ack.committedVersion).toBe(action === "miss" ? null : length)
+          highest[memberID] = seq
+          replies.push({ memberID, seq, logLength: length })
+        }
+      }
+
       await check()
+      // Cross the history limit before Send can open a new draft.
+      for (let i = 0; i < count; i++) {
+        await write(i % 2 ? d.bo : d.ada, first)
+        await check()
+      }
+      await restart()
+      const actions = tc.draw(
+        gs.arrays(gs.record({ action, bo: gs.booleans() }), { minSize: 35, maxSize: 64 }),
+        "steps",
+      )
       for (const { action, bo } of actions) {
         const seat = bo ? d.bo : d.ada
         if (action === "restart") await restart()
@@ -596,27 +623,10 @@ test(
             highest = {}
             replies.length = 0
           }
-        } else {
-          const { memberID } = seat
-          for (let i = 0; i < (action === "evict" ? 65 : 1); i++) {
-            const insert = action === "no-op" || action === "evict" ? "" : "x"
-            const expectedVersion = action === "miss" ? "wrong" : undefined
-            const seq = action === "legacy" ? undefined : (highest[memberID] ?? 0) + 1
-            const ack = await d.update(seat, { draftID, version, diff: range(0, 0, insert), expectedVersion, seq })
-            version = ack.version
-            if (action === "edit" || action === "legacy") length++
-            if (seq !== undefined) {
-              expect(ack.committedVersion).toBe(action === "miss" ? null : length)
-              highest[memberID] = seq
-              replies.push({ memberID, seq, logLength: length })
-            }
-            await check()
-          }
-          continue
-        }
+        } else await write(seat, action)
         await check()
       }
       await restart()
     }),
-  20_000,
+  60_000,
 )

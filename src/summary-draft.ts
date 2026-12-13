@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
 import type { DraftChange, DraftRequest, Member, RoomKey, Summary, SummaryAck, SummaryEvent } from "./rpc.ts"
@@ -19,6 +19,7 @@ type Stored = {
   recent?: Reply[]
   horizon?: number
   snapshotAt?: number
+  snapshotHash?: string
   highest?: Record<string, number>
 }
 export type State = Stored & Required<Pick<Stored, "recent" | "highest" | "horizon">>
@@ -27,72 +28,68 @@ type Request = Credentials & DraftRequest & DraftChange
 
 const nonnegative = (n: number) => Number.isSafeInteger(n) && n >= 0
 
-function newest(replies: Reply[]) {
-  const unique = new Map<string, Reply>()
-  for (const reply of replies.toSorted((a, b) => a.logLength - b.logLength)) {
-    const key = `${reply.memberID}:${reply.seq}`
-    unique.delete(key)
-    unique.set(key, reply)
-  }
-  // Sequence numbers order one seat's replies. Preserve delivery order across seats at the same version.
-  const ordered = [...unique.values()]
-  for (const slots of Map.groupBy(ordered.keys(), (i) => ordered[i].memberID).values()) {
-    const group = slots.map((i) => ordered[i]).sort((a, b) => a.logLength - b.logLength || a.seq - b.seq)
-    for (const [i, slot] of slots.entries()) ordered[slot] = group[i]
-  }
-  return ordered.slice(-MAX_REPLIES)
-}
-
 function historyStart(length: number, snapshotAt: number) {
   return Math.max(snapshotAt, length - MAX_HISTORY)
 }
 
-function replayHistory(log: TextUpdate[], start: number) {
-  // A reader can only replay the unbroken chain ending at the current version.
-  const first = Math.max(start, log.findLastIndex((entry) => !entry.op) + 1)
-  return log.map((entry, i) => {
-    if (i >= first || !entry.op) return entry
-    const { op: _, ...delta } = entry
-    return delta
-  })
+function withoutOps(log: TextUpdate[]) {
+  return log.map(({ op: _, ...entry }) => entry)
 }
 
-function retain({ snapshotAt = 0, ...stored }: Stored): State {
-  const start = historyStart(stored.log.length, snapshotAt)
-  const log = replayHistory(stored.log, start)
-  const counters = new Map(Object.entries(stored.highest ?? {}).filter(([, seq]) => nonnegative(seq)))
-  const replies: Reply[] = []
-  for (const reply of Array.isArray(stored.recent) ? stored.recent : []) {
-    if (typeof reply?.memberID !== "string" || !nonnegative(reply.seq)) continue
-    const { memberID, seq, logLength, committedVersion } = reply
-    counters.set(memberID, Math.max(counters.get(memberID) ?? -1, seq))
-    if (!nonnegative(logLength) || logLength > log.length) continue
-    if (committedVersion !== null && committedVersion !== logLength) continue
-    if (typeof reply.hash !== "string" || !Array.isArray(reply.editors)) continue
-    replies.push(reply)
-  }
-  const recent = newest(replies)
+// Keep the raw Yjs data and its positions for older readers. Bind the entire
+// discarded log to the snapshot so a later shift invalidates new replies too.
+function snapshotHash(log: TextUpdate[]) {
+  const data = log.map(({ update, version, request }) => [update, version, request])
+  return createHash("sha256").update(JSON.stringify(data)).digest("hex")
+}
+
+function retain(stored: Stored): State {
+  const recent = stored.recent?.slice(-MAX_REPLIES) ?? []
+  const start = historyStart(stored.log.length, stored.snapshotAt ?? 0)
   const horizon = Math.max(start, recent[0]?.logLength ?? 0)
-  return { ...stored, log, ...(snapshotAt && { snapshotAt }), highest: Object.fromEntries(counters), recent, horizon }
+  return { ...stored, recent, highest: stored.highest ?? {}, horizon }
 }
 
 export function normalize(persisted: Stored): State {
-  const { log, snapshotAt = 0 } = persisted
+  const { log, snapshotAt = 0, recent = [] } = persisted
   const end = log.length
-  const state = retain(persisted)
-  const positions = new Set(state.recent.map((reply) => reply.logLength))
-  if (
-    nonnegative(snapshotAt) &&
-    snapshotAt <= (state.recent[0]?.logLength ?? end) &&
-    SharedText.validHistory(log, snapshotAt, historyStart(end, snapshotAt), positions)
-  )
-    return state
+  const counters = new Map(Object.entries(persisted.highest ?? {}).filter(([, seq]) => nonnegative(seq)))
+  const last = new Map<string, number>()
+  let position = snapshotAt
+  let valid = nonnegative(snapshotAt) && snapshotAt <= end && Array.isArray(recent)
+  for (const reply of Array.isArray(recent) ? recent : []) {
+    if (typeof reply?.memberID !== "string" || !nonnegative(reply.seq)) {
+      valid = false
+      continue
+    }
+    const { memberID, seq, logLength, committedVersion } = reply
+    counters.set(memberID, Math.max(counters.get(memberID) ?? -1, seq))
+    if (
+      !nonnegative(logLength) ||
+      logLength < position ||
+      logLength > end ||
+      seq <= (last.get(memberID) ?? -1) ||
+      (committedVersion !== null && committedVersion !== logLength) ||
+      typeof reply.hash !== "string" ||
+      !Array.isArray(reply.editors)
+    )
+      valid = false
+    last.set(memberID, seq)
+    position = logLength
+  }
 
-  const last = log.at(-1)
-  const { version } = new SharedText(log).view
-  const fixed =
-    last && version !== last.version ? log.with(-1, { ...last, request: last.request ?? last.version, version }) : log
-  return retain({ ...state, log: fixed, snapshotAt: end, recent: [] })
+  const highest = Object.fromEntries(counters)
+  const snapshot = persisted.snapshotHash === undefined ? [] : log.slice(0, snapshotAt)
+  if (
+    valid &&
+    (persisted.snapshotHash === undefined || persisted.snapshotHash === snapshotHash(snapshot)) &&
+    snapshot.every((entry) => entry.op === undefined) &&
+    SharedText.validHistory(log, historyStart(end, snapshotAt), snapshot.length)
+  )
+    return retain({ ...persisted, highest })
+
+  const data = withoutOps(log)
+  return retain({ ...persisted, log: data, snapshotAt: end, snapshotHash: snapshotHash(data), recent: [], highest })
 }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -204,16 +201,19 @@ export function summaryDrafts(
     const log = doc.append(stored.log, seat, request, hash, stored.horizon)
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
+    // This writer saves deltas without catch-up operations. An edit ends the chain.
+    const history = log !== stored.log && stored.log.at(-1)?.op ? withoutOps(log) : log
     if (seq === undefined) {
       if (log === stored.log) return view(room, { stored, doc })
-      return save(room, { stored: retain({ ...stored, log }), doc })
+      return save(room, { stored: retain({ ...stored, log: history }), doc })
     }
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
     const committedVersion = stale ? null : log.length
     const ack = { memberID, seq, committedVersion, ...(requestID !== undefined && { requestID }) }
     const reply = { hash, logLength: log.length, editors: summary.editors, ...ack }
-    const next = retain({ ...stored, log, recent: [...recent, reply] })
+    const highest = { ...stored.highest, [memberID]: seq }
+    const next = retain({ ...stored, log: history, highest, recent: [...recent, reply] })
     await persist(room, { stored: next, doc })
     if (log !== stored.log) await emit({ room, summary })
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
