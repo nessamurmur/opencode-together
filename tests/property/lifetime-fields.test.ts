@@ -33,7 +33,7 @@ function spec(file: string) {
     if (seen.has(name) || !ops.has(name)) return []
     seen.add(name)
     const body = ops.get(name) ?? ""
-    const found = new Set(vars.filter((variable) => new RegExp(`\\b${variable}'`).test(body)))
+    const found = new Set(vars.filter((variable) => new RegExp(`\\b${variable}'\\s*(=|\\\\in)`).test(body)))
     for (const other of ops.keys()) {
       if (other !== name && new RegExp(`\\b${other}\\b`).test(body)) {
         for (const field of primes(other, seen)) found.add(field)

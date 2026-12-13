@@ -23,7 +23,7 @@ Run them from the repo root after `bun install --frozen-lockfile`. CI runs all f
 
 - `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
 - `bun test`: `0 fail`. Check skipped tests against the environment guidance below.
-- `tla/check.sh`: eight `Model checking completed. No error has been found.`, 24 `OK: TLC caught the mutant`, exit 0. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures. `LifetimeOwnerCurrent.tla` reproduces a foreign sweep that omits a summary event and one that keeps the previous lifetime.
+- `tla/check.sh`: eight `Model checking completed. No error has been found.`, 25 `OK: TLC caught the mutant`, exit 0. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures. `LifetimeOwnerCurrent.tla` reproduces a foreign sweep that omits a summary event and one that keeps the previous lifetime. `LifetimeOwner.tla` also checks that a sweep which expires a seat of an occupied room is announced by its recorded owner with the next order and that the cursor agrees (`I9SweepAnnounced`). Two mutants break it: a sweep that emits nothing, and an announcer that reads the deleted position instead of the recorded owner.
 - `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
 
 ## Which checks a change needs

@@ -17,7 +17,8 @@ export type Owner = {
   elife: number
   job: string
   clean: string
-  owed: boolean
+  owed: string
+  told: boolean
   held: boolean
   saved: number
   admit: number
@@ -56,7 +57,8 @@ export function ownerInit(): Owner {
     elife: 0,
     job: "none",
     clean: "none",
-    owed: false,
+    owed: "none",
+    told: true,
     held: false,
     saved: 0,
     admit: 1,
@@ -98,6 +100,8 @@ export const ownerDefined = {
     "oHist",
     "seen",
     "old",
+    "owed",
+    "told",
   ],
   Leave: [
     "live",
@@ -118,10 +122,26 @@ export const ownerDefined = {
     "oHist",
     "seen",
     "old",
+    "owed",
+    "told",
   ],
-  Expire: ["live", "seated", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old"],
-  Announce: ["pos", "owner", "lives", "elife", "job", "clean", "owed", "docOps", "docImpl", "out", "oOrder", "seen"],
-  Cleanup: ["pos", "editors", "clean", "out", "oOrder", "seen"],
+  Expire: ["live", "seated", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old", "owed", "told"],
+  Announce: [
+    "pos",
+    "owner",
+    "lives",
+    "elife",
+    "job",
+    "clean",
+    "docOps",
+    "docImpl",
+    "out",
+    "oOrder",
+    "seen",
+    "owed",
+    "told",
+  ],
+  Cleanup: ["pos", "editors", "clean", "out", "oOrder", "seen", "owed", "told"],
   AdmitEdit: [
     "pos",
     "owner",
@@ -136,6 +156,8 @@ export const ownerDefined = {
     "docImpl",
     "steps",
     "out",
+    "owed",
+    "told",
   ],
   ReleaseSave: [
     "pos",
@@ -152,20 +174,50 @@ export const ownerDefined = {
     "oHist",
     "seen",
     "published",
+    "owed",
+    "told",
   ],
-  CatchUp: ["pos", "owner", "lives", "elife", "cache", "cmap", "docOps", "docImpl", "out", "seen", "steps"],
-  Sweep: ["phys", "map", "pos", "owner", "lives", "elife", "job", "owed", "docOps", "docImpl", "steps", "out"],
-  Stop: ["up", "pos", "docOps", "stopOk", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old"],
-  Setup: ["up", "impl", "steps", "out"],
-  Snapshot: ["pos", "owner", "steps", "out"],
+  CatchUp: [
+    "pos",
+    "owner",
+    "lives",
+    "elife",
+    "cache",
+    "cmap",
+    "docOps",
+    "docImpl",
+    "out",
+    "seen",
+    "steps",
+    "owed",
+    "told",
+  ],
+  Sweep: ["phys", "map", "pos", "owner", "lives", "elife", "job", "docOps", "docImpl", "steps", "out", "owed", "told"],
+  Stop: ["up", "pos", "docOps", "stopOk", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old", "owed", "told"],
+  Setup: ["up", "impl", "steps", "out", "owed", "told"],
+  Snapshot: ["pos", "owner", "steps", "out", "owed", "told"],
 } as const
 
 export type OwnerAction = keyof typeof ownerDefined
 type Patch = Partial<Owner>
 type Announcer = (s: Owner, copy: string) => string
 
+// The oracle's view of an owed sweep event, as Watch in LifetimeOwner.tla. Sweep
+// sets owed and told itself.
+function watch(s: Owner, n: Owner): Patch {
+  const ev = n.out
+  const ended = n.oLife !== s.oLife
+  const meets = ev.via === s.owed && ev.occ === true && ev.order === s.pos.order + 1 && n.pos.order === ev.order
+  const lost = ev.kind === "catchUp" || (s.pos.life !== 0 && n.pos.life === 0)
+  return {
+    owed: ended || ev.kind === "presence" ? "none" : s.owed,
+    told: s.told && (s.owed === "none" || ended || (ev.kind === "presence" ? meets : !lost)),
+  }
+}
+
 function pick(action: OwnerAction, state: Owner, patch: Patch): Partial<Owner> {
-  const source = { ...state, ...patch }
+  const next = { ...state, ...patch }
+  const source = action === "Sweep" ? next : { ...next, ...watch(state, next) }
   return Object.fromEntries(ownerDefined[action].map((key) => [key, source[key]]))
 }
 
@@ -288,7 +340,8 @@ export function ownerFields(
     return pick(action, s, {
       phys: s.live,
       map,
-      owed: by !== "none",
+      owed: s.owner !== "none" && s.up.includes(s.owner) && s.live > 0 ? s.owner : "none",
+      told: s.told && s.owed === "none",
       steps: s.steps + 1,
       out: noOut(),
       job: tell ? by : "none",
@@ -316,7 +369,6 @@ export function ownerFields(
       elife: stamp.elife,
       job: "none",
       clean: s.editors > s.seated && (s.live > 0 || s.job === "home") ? s.job : "none",
-      owed: false,
       docOps: stamp.docOps,
       docImpl: stamp.docImpl,
       out: { kind: "presence", life, order: pos.order, occ, ops: [], via: s.job },
