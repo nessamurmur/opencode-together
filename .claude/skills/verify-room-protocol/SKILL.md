@@ -54,7 +54,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ops.test.ts`              | After restart, every version replays up to 64 edits in order or gets a snapshot. The next edit bounds stored ops and replies.                                                                     |
+| `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. Restart returns a snapshot. A delayed subscription delivers every edit once after catch-up.                                                           |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
@@ -112,24 +112,38 @@ sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
 bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 ```
 
-## Check summary bounds after restart
+## Check summary replay
 
-Use a fresh scratch copy for each mutant. Hegel shrinks both failures to 65 consecutive writes with no replies or gaps.
+Use a fresh scratch copy for each change below. Run `bun install --frozen-lockfile` in the copy first. Each property must fail and print a smaller example.
 
-Remove the catch-up limit. The regression returns 256 and 65 operations instead of snapshots. The property finds a 65-operation reply.
+Remove the bound. The first extra entry is write 65.
 
 ```sh
-bun install --frozen-lockfile
-sed -i '/if (ops.length === MAX_OPS)/d' src/summary-draft.ts
-bun test tests/property/summary-ops.test.ts -t '256 consecutive|persisted drafts'
+sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts
+bun test tests/property/summary-ops.test.ts -t 'live log never'
 ```
 
-Stop after dropping one expired operation. The first edit after restart leaves 65 stored operations.
+Reuse the previous document's operations on restart. After one write, catch-up returns an operation instead of a snapshot.
 
 ```sh
-bun install --frozen-lockfile
-sed -i '/next\[expired\] = rest/a\      break' src/shared-text.ts
-bun test tests/property/summary-ops.test.ts -t 'first write after rollback|persisted drafts'
+sed -i '/^export class SharedText/i let stale: readonly SummaryOp[] = []
+    /if (log.length) this.current/a\    if (log.length) this.ops = stale
+    s/this.ops = \[\.\.\.this.ops, op\]/this.ops = stale = [...this.ops, op]/' src/shared-text.ts
+bun test tests/property/summary-ops.test.ts -t 'restart returns'
+```
+
+Emit twice. One insertion produces two events for the same sequence number.
+
+```sh
+sed -i '/^    if (op) await emit({ room, summary, op })$/p' src/summary-draft.ts
+bun test tests/property/summary-ranges.test.ts -t 'retry after a lost reply'
+```
+
+Use the writer's base as the predecessor. Two concurrent insertions on one base break replay.
+
+```sh
+sed -i 's/previousVersion: previous.version/previousVersion: change.version/' src/shared-text.ts
+bun test tests/property/summary-ops.test.ts -t 'replay from every version'
 ```
 
 ## Keeping this skill true

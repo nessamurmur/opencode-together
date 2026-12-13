@@ -32,7 +32,7 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 ## Follow committed edits
 
-Subscribe to `rpc.events.on("summary", ...)` and filter by `room`. Every event still contains the full `summary`. Each write that advances the version adds one `op` to that event, in commit order.
+Subscribe to `rpc.events.on("summary", ...)` and filter by `room`. Every event still contains the full `summary` for clients that read snapshots. Each write that advances the version adds one `op` to that event, in commit order.
 
 - `writer` is the room member at commit time. Match your own write by `summary.draftID`, `writer.memberID`, and `seq`. The optional `requestID` is the original label. Anyone who receives the event can see it. Legacy writes omit both `seq` and `requestID`.
 - `previousVersion` identifies the text immediately before the commit. `version` equals `summary.version` after the commit. Use these opaque strings for replay. The acknowledgement's numeric `committedVersion` counts writes.
@@ -54,7 +54,7 @@ An event without `op` is a snapshot. Send sets `summary.sentBy` and freezes the 
 `events.on` can return before the stream connects. If you request catch-up immediately, an edit can fall between the reply and the start of live delivery.
 
 1. Register `rpc.events.on("summary", ...)` and buffer events for your room.
-2. Wait for `server.connected` on the same event stream.
+2. Wait for `server.connected` from `client.event.subscribe()` on the same OpenCode client. Keep the summary listener active.
 3. Call `catchUp` with the last confirmed draft ID and version, even if the version is the empty string.
 
 ```ts
@@ -64,13 +64,13 @@ const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
 - `{ draftID, version, editors, ops }` gives every operation after your version through the returned version, oldest first. An empty list means you have the current text.
 - `{ summary }` gives the current snapshot if the draft was sent or replaced, the version is unknown, or any required operation is missing. Replace your confirmed state with that snapshot. Keep unsaved edits separate.
 
-The room stores the last **64 version-changing writes** per draft for catch-up, including legacy writes. The window survives a restart and is independent of the 64 sequenced replies. Earlier drafts can have edits saved before operation recording began.
+The room keeps the last **64 version-changing writes** per live draft in memory only. Legacy edits count. This log is independent of the 64 sequenced replies. A server restart or the last seat leaving clears the log. Until another edit commits, `catchUp` returns the current snapshot even for the current version. Later edits can replay from that snapshot's version. Earlier versions still get a snapshot.
 
-Apply the reply first, then process buffered and new live edits in version order. Within the same draft, drop any edit at or below the last applied version. Follow the `previousVersion` chain instead of sorting opaque version strings. On a gap, call `catchUp` again from your last confirmed version. Handle snapshots separately because Send and editor changes can keep the same version.
+Apply the reply first. Then read the buffered events in arrival order. Skip edits already covered by the reply. Apply an edit only when the draft ID matches and `previousVersion` equals your confirmed version. Never sort version strings. If you cannot match an event, call `catchUp` again from your confirmed version. Handle snapshots separately because Send and editor changes can keep the same version.
 
 For example, if catch-up returns edits A and B while the listener buffers B and C, apply A and B from the reply, skip the buffered B, then apply C.
 
-On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one.
+On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one. If a write returns `request_expired` or `stale_base`, [resync from a snapshot](#resume-an-offline-edit) before retrying.
 
 ## Recover a lost reply
 

@@ -12,7 +12,7 @@ import type {
   SummaryEvent,
   SummaryOp,
 } from "./rpc.ts"
-import { fingerprint, MAX_OPS, SharedText, type TextUpdate } from "./shared-text.ts"
+import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
@@ -78,17 +78,11 @@ export function summaryDrafts(
 
   function catchUp(draft: Draft, { room, draftID, version }: Request): SummaryCatchUp {
     const summary = view(room, draft)
-    if (summary.sentBy || draftID !== summary.draftID) return { summary }
-    const ops: SummaryOp[] = []
-    let cursor = summary.version
-    while (cursor !== version) {
-      if (ops.length === MAX_OPS) return { summary }
-      const op = draft.stored.log.at(-1 - ops.length)?.op
-      if (!op || op.version !== cursor) return { summary }
-      ops.push(op)
-      cursor = op.previousVersion
-    }
-    return { draftID, version: summary.version, editors: summary.editors, ops: ops.reverse() }
+    const { ops } = draft.doc
+    if (summary.sentBy || draftID !== summary.draftID || !ops.length) return { summary }
+    const start = version === summary.version ? ops.length : ops.findIndex((op) => op.previousVersion === version)
+    if (start < 0) return { summary }
+    return { draftID, version: summary.version, editors: summary.editors, ops: ops.slice(start) }
   }
 
   async function announce(room: RoomKey, draft: Draft) {
@@ -109,7 +103,8 @@ export function summaryDrafts(
     const cached = seats && live.get(seats)
     if (cached) {
       // A plugin reload leaves the previous implementation's methods on the cached document.
-      if (!(cached.doc instanceof SharedText)) cached.doc = new SharedText(cached.stored.log)
+      const { ops } = cached.doc
+      if (!(cached.doc instanceof SharedText)) cached.doc = new SharedText(cached.stored.log, ops)
       return cached
     }
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
@@ -141,17 +136,22 @@ export function summaryDrafts(
     return announce(room, draft)
   }
 
-  async function commit(room: RoomKey, draft: Draft, summary: Summary) {
-    const event = { room, summary, op: draft.stored.log.at(-1)?.op }
+  async function commit(room: RoomKey, draft: Draft, summary: Summary, previous: readonly SummaryOp[]) {
+    const { ops } = draft.doc
+    const op = ops === previous ? undefined : ops.at(-1)
     try {
       await persist(room, draft)
     } catch (error) {
-      // Storage can lose its reply after saving. A retry will replay the ack without announcing it.
+      // A lost storage reply and a failed save both invalidate the cached document.
       const saved = await load(room)
-      if (saved?.stored.draftID === summary.draftID && saved.doc.view.version === summary.version) await emit(event)
+      if (saved?.stored.draftID === summary.draftID) {
+        const committed = saved.doc.view.version === summary.version
+        saved.doc.ops = committed ? ops : previous
+        if (committed && op) await emit({ room, summary, op })
+      }
       throw error
     }
-    await emit(event)
+    if (op) await emit({ room, summary, op })
   }
 
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
@@ -170,12 +170,13 @@ export function summaryDrafts(
     }
     if (!hash) return "invalid_update" as const
     if (stored.sent) return "draft_sent" as const
+    const previous = doc.ops
     const log = doc.append(stored.log, seat, request, hash, stored.horizon)
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
     const summary = view(room, { stored, doc })
     if (seq === undefined) {
-      if (log !== stored.log) await commit(room, { stored: { ...stored, log }, doc }, summary)
+      if (log !== stored.log) await commit(room, { stored: { ...stored, log }, doc }, summary, previous)
       return summary
     }
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
@@ -187,8 +188,7 @@ export function summaryDrafts(
     for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]
     const next = { ...stored, log, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
     if (recent.length === MAX_REPLIES) next.horizon = next.recent[0].logLength
-    if (log === stored.log) await persist(room, { stored: next, doc })
-    else await commit(room, { stored: next, doc }, summary)
+    await commit(room, { stored: next, doc }, summary, previous)
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 

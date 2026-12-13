@@ -4,8 +4,8 @@ import type { Seat } from "./presence.ts"
 import type { DraftChange, SummaryOp, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
-export type TextUpdate = { version: string; update: string; request?: string; op?: SummaryOp }
-export const MAX_OPS = 64
+export type TextUpdate = { version: string; update: string; request?: string }
+const MAX_OPS = 64
 type Version = { version: string; state: Uint8Array; text: string }
 type TextEvent = { delta: ({ retain: number } | { delete: number } | { insert: string })[] }
 type ObservableText = ReturnType<Y.Doc["getText"]> & {
@@ -124,7 +124,10 @@ export class SharedText {
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
-  constructor(log: TextUpdate[] = []) {
+  constructor(
+    log: TextUpdate[] = [],
+    public ops: readonly SummaryOp[] = [],
+  ) {
     for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
     if (log.length) this.current = snapshot(this.doc)
   }
@@ -179,15 +182,10 @@ export class SharedText {
       version: this.current.version,
       ranges: effectiveRanges(result.delta),
     }
-    const entry: TextUpdate = { version: op.version, update, op }
+    this.ops = [...this.ops, op].slice(-MAX_OPS)
+    const entry: TextUpdate = { version: op.version, update }
     if (change.seq === undefined) entry.request = id
-    const next = [...log, entry]
-    for (let expired = 0; expired < next.length - MAX_OPS; expired++) {
-      if (!log[expired].op) continue
-      const { op: _, ...rest } = log[expired]
-      next[expired] = rest
-    }
-    return next
+    return [...log, entry]
   }
 
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
