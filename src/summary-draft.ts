@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
-import type { DraftChange, DraftRequest, Member, RoomKey, Summary, SummaryAck, SummaryEvent } from "./rpc.ts"
+import type {
+  DraftChange,
+  DraftRequest,
+  Member,
+  RoomKey,
+  Summary,
+  SummaryAck,
+  SummaryCatchUp,
+  SummaryEvent,
+  SummaryOp,
+} from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
@@ -66,6 +76,20 @@ export function summaryDrafts(
     return { draftID: stored.draftID, ...doc.view, editors: active(room) }
   }
 
+  function catchUp(draft: Draft, { room, draftID, version }: Request): SummaryCatchUp {
+    const summary = view(room, draft)
+    if (summary.sentBy || draftID !== summary.draftID) return { summary }
+    const ops: SummaryOp[] = []
+    let cursor = summary.version
+    while (cursor !== version) {
+      const op = draft.stored.log.at(-1 - ops.length)?.op
+      if (!op || op.version !== cursor) return { summary }
+      ops.push(op)
+      cursor = op.previousVersion
+    }
+    return { draftID, version: summary.version, editors: summary.editors, ops: ops.reverse() }
+  }
+
   async function announce(room: RoomKey, draft: Draft) {
     const summary = view(room, draft)
     await emit({ room, summary })
@@ -116,6 +140,19 @@ export function summaryDrafts(
     return announce(room, draft)
   }
 
+  async function commit(room: RoomKey, draft: Draft, summary: Summary) {
+    const event = { room, summary, op: draft.stored.log.at(-1)?.op }
+    try {
+      await persist(room, draft)
+    } catch (error) {
+      // Storage can lose its reply after saving. A retry will replay the ack without announcing it.
+      const saved = await load(room)
+      if (saved?.stored.draftID === summary.draftID && saved.doc.view.version === summary.version) await emit(event)
+      throw error
+    }
+    await emit(event)
+  }
+
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
     const { room, draftID, memberID, seq, requestID, expectedVersion } = request
     if (seq === undefined ? requestID !== undefined : !Number.isSafeInteger(seq) || seq < 0)
@@ -135,11 +172,11 @@ export function summaryDrafts(
     const log = doc.append(stored.log, seat, request, hash, stored.horizon)
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
-    if (seq === undefined) {
-      if (log === stored.log) return view(room, { stored, doc })
-      return save(room, { stored: { ...stored, log }, doc })
-    }
     const summary = view(room, { stored, doc })
+    if (seq === undefined) {
+      if (log !== stored.log) await commit(room, { stored: { ...stored, log }, doc }, summary)
+      return summary
+    }
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
     const committedVersion = stale ? null : log.length
     const ack = { memberID, seq, committedVersion, ...(requestID !== undefined && { requestID }) }
@@ -149,12 +186,12 @@ export function summaryDrafts(
     for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]
     const next = { ...stored, log, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
     if (recent.length === MAX_REPLIES) next.horizon = next.recent[0].logLength
-    await persist(room, { stored: next, doc })
-    if (log !== stored.log) await emit({ room, summary })
+    if (log === stored.log) await persist(room, { stored: next, doc })
+    else await commit(room, { stored: next, doc }, summary)
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
-  function act(method: "open" | "update" | "send", input: unknown) {
+  function act(method: "open" | "update" | "send" | "catchUp", input: unknown) {
     const request = input as Request
     const { room, draftID } = request
     return serial(room, async () => {
@@ -173,7 +210,9 @@ export function summaryDrafts(
         editors.set(room, ids)
         return announce(room, draft)
       }
-      if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
+      if (!draft) return "draft_sent" as const
+      if (method === "catchUp") return catchUp(draft, request)
+      if (draft.stored.draftID !== draftID) return "draft_sent" as const
       if (method === "update") return update(draft, seat, request)
       const { stored, doc } = draft
       if (stored.sent) return "draft_sent" as const

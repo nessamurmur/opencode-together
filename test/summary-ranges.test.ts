@@ -1,15 +1,23 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
-import { type Joined, type Snapshot, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
+import { type Joined, type Snapshot, type Summary, type SummaryAck, type SummaryEvent, Together } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
 if (Bun.which("opencode")) {
-  test("OpenCode replays A, saves XAB and reopens the entire multi-range edit", async () => {
+  test("OpenCode broadcasts A once across a lost reply and HTTP 503, then replays the ops after restart", async () => {
     await using server = botChatServer()
     const { client, project, baseUrl, env } = await server.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
     const at = { location }
+    const events: SummaryEvent[] = []
+    const batch = Promise.withResolvers<void>()
+    const off = client.rpc(Together).events.on("summary", ({ data }) => {
+      const event = data as unknown as SummaryEvent
+      if (event.room !== room || !event.op) return
+      events.push(event)
+      if (event.op.requestID === "batch") batch.resolve()
+    })
     async function join(host: typeof client) {
       const rpc = host.rpc(Together)
       const { memberID, secret } = (await retryUnavailable(() => rpc.join({ room }, at))) as Joined
@@ -17,6 +25,7 @@ if (Bun.which("opencode")) {
       const draft = (await rpc.open(seat, at)) as Summary
       return {
         draft,
+        since: (version: string) => rpc.catchUp({ ...seat, draftID: draft.draftID, version }, at),
         update: (change: object) =>
           rpc.update({ ...seat, draftID: draft.draftID, ...change }, at) as Promise<SummaryAck>,
       }
@@ -63,8 +72,29 @@ if (Bun.which("opencode")) {
     await expect(ada.update({ ...change, diff: left })).rejects.toMatchObject({ type: "request_id_conflict" })
     await expect(ada.update({ ...change, update: saved.update })).rejects.toMatchObject({ type: "version_mismatch" })
     expect(await ada.update(change)).toEqual({ ...saved, replayed: true })
+    await batch.promise
+    off()
+    expect(events).toHaveLength(4)
+    expect(events[0]).toMatchObject({
+      summary: { draftID: ack.draftID, text: ack.text, version: ack.version },
+      op: {
+        writer: { memberID: ack.memberID },
+        seq: ack.seq,
+        requestID: ack.requestID,
+        previousVersion: "",
+        version: ack.version,
+        ranges: [pending.diff],
+      },
+    })
+    expect(events[3].op?.ranges).toEqual([left, right])
     const next = await join((await server.start()).client)
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
+    expect(await next.since("")).toEqual({
+      draftID: saved.draftID,
+      version: saved.version,
+      editors: next.draft.editors,
+      ops: events.map(({ op }) => op),
+    })
   }, 30_000)
 
   async function editors(server: ReturnType<typeof botChatServer>) {

@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
-import type { DraftChange, TextDiff } from "./rpc.ts"
+import type { DraftChange, SummaryOp, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
-export type TextUpdate = { version: string; update: string; request?: string }
+export type TextUpdate = { version: string; update: string; request?: string; op?: SummaryOp }
+const MAX_OPS = 64
 type Version = { version: string; state: Uint8Array; text: string }
+type TextEvent = { delta: ({ retain: number } | { delete: number } | { insert: string })[] }
+type ObservableText = ReturnType<Y.Doc["getText"]> & {
+  observe(listener: (event: TextEvent) => void): void
+  unobserve(listener: (event: TextEvent) => void): void
+}
 
 declare module "../vendor/yjs/yjs.cjs" {
   interface Doc {
@@ -41,18 +47,47 @@ function snapshot(doc: Y.Doc): Version {
   return { version, state, text: doc.getText("text").toString() }
 }
 
+function effectiveRanges(delta: TextEvent["delta"]) {
+  const result: TextDiff[] = []
+  let offset = 0
+  let edit: TextDiff | undefined
+  for (const part of delta) {
+    if ("retain" in part) {
+      offset += part.retain
+      edit = undefined
+      continue
+    }
+    if (!edit) {
+      edit = { start: offset, remove: 0, insert: "" }
+      result.push(edit)
+    }
+    if ("insert" in part) edit.insert += part.insert
+    else {
+      edit.remove += part.delete
+      offset += part.delete
+    }
+  }
+  return result
+}
+
 // A state vector filters insertions but Yjs still includes every past deletion.
 // The update event contains only the insertions and deletions in this transaction.
 function transaction(doc: Y.Doc, change: () => void) {
-  const result: { delta?: Uint8Array } = {}
-  const capture = (delta: Uint8Array) => {
+  const text = doc.getText("text") as ObservableText
+  const result: { update?: Uint8Array; delta: TextEvent["delta"] } = { delta: [] }
+  const captureText = ({ delta }: TextEvent) => {
     result.delta = delta
   }
+  const capture = (update: Uint8Array) => {
+    result.update = update
+  }
+  text.observe(captureText)
   doc.on("update", capture)
   try {
     doc.transact(change)
     return result
   } finally {
+    text.unobserve(captureText)
     doc.off("update", capture)
   }
 }
@@ -129,27 +164,41 @@ export class SharedText {
     }
     const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
-    if (!result.delta) return log
+    if (!result.update) return log
     const last = log.at(-1)
     // Older logs stored the request hash in place of the snapshot version.
     if (last && last.request === undefined && last.version !== previous.version) {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
-    const update = Buffer.from(result.delta).toString("base64")
-    const entry: TextUpdate = { version: this.current.version, update }
+    const update = Buffer.from(result.update).toString("base64")
+    const op: SummaryOp = {
+      writer: seat.member,
+      ...(change.seq !== undefined && { seq: change.seq }),
+      ...(change.requestID !== undefined && { requestID: change.requestID }),
+      previousVersion: previous.version,
+      version: this.current.version,
+      ranges: effectiveRanges(result.delta),
+    }
+    const entry: TextUpdate = { version: op.version, update, op }
     if (change.seq === undefined) entry.request = id
-    return [...log, entry]
+    const next = [...log, entry]
+    const expired = log.length - MAX_OPS
+    if (log[expired]?.op) {
+      const { op: _, ...rest } = log[expired]
+      next[expired] = rest
+    }
+    return next
   }
 
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
     const edits = ranges(diff)
     if (version !== base.version || !valid(base.text, edits)) return undefined
-    if (expectedVersion !== this.current.version) return {}
+    if (expectedVersion !== this.current.version) return { update: undefined }
     // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
     const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
     if (edits.some((edit) => edit.insert) && Y.getState(this.doc.store, client)) return undefined
     const result = transaction(this.doc, () => this.edit(base, edits, client))
-    if (result.delta) this.current = snapshot(this.doc)
+    if (result.update) this.current = snapshot(this.doc)
     return result
   }
 

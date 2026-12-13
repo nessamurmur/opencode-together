@@ -30,6 +30,40 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 `send` takes the same seat, `draftID`, and optional `expectedVersion`. If Send wins the race, the room rejects the edit with `draft_sent`. If the edit wins, Send sees the entire change.
 
+## Follow committed edits
+
+Subscribe to `rpc.events.on("summary", ...)` and filter by `room`. Every event still contains the full `summary`. Each write that advances the version adds one `op` to that event, in commit order.
+
+- `writer` is the room member at commit time. Match your own write by `summary.draftID`, `writer.memberID`, and `seq`. The optional `requestID` is the original label. Anyone who receives the event can see it. Legacy writes omit both `seq` and `requestID`.
+- `previousVersion` identifies the text immediately before the commit. `version` equals `summary.version` after the commit. Use these opaque strings for replay. The acknowledgement's numeric `committedVersion` counts writes.
+- `ranges` contains the changes the room actually made, in order. All offsets count UTF-16 units in the same preceding text. Apply the list from right to left.
+
+For example, a writer deletes `abc` while a teammate inserts 🦊 after `a`. If the insertion commits first, the deletion applies to `a🦊bc`. Its two ranges keep the emoji intact.
+
+```ts
+const ranges = [
+  { start: 0, remove: 1, insert: "" },
+  { start: 3, remove: 2, insert: "" },
+]
+```
+
+An event without `op` is a snapshot. Send sets `summary.sentBy` and freezes the draft. Opening the next draft resets the text and version to `""` under a new `draftID`. A change of editors, including a rename or seat expiry, refreshes `summary.editors` and leaves the text version alone. Retries, rejected writes, no-ops, and missed conditions emit no edit.
+
+## Catch up after a disconnect
+
+Subscribe before you request catch-up. Pass the last confirmed draft ID and version, even if the version is the empty string.
+
+```ts
+const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
+```
+
+- `{ draftID, version, editors, ops }` gives every operation after your version through the returned version, oldest first. An empty list means you have the current text.
+- `{ summary }` gives the current snapshot if the draft was sent or replaced, the version is unknown, or any required operation is missing. Replace your confirmed state with that snapshot. Keep unsaved edits separate.
+
+The room stores the last **64 version-changing writes** per draft for catch-up, including legacy writes. The window survives a restart and is independent of the 64 sequenced replies. Earlier drafts can have edits saved before operation recording began.
+
+Check the draft ID and `previousVersion` before applying each live operation. Skip events already covered by the reply. On a gap, call `catchUp` again from your last confirmed version. On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one.
+
 ## Recover a lost reply
 
 Keep one counter for each `memberID` and `draftID` pair. Increment it before each new write. Use a nonnegative safe integer for `seq`. Gaps are allowed. Send writes in order. If the room accepts 7 before it sees 6, it will reject 6 as expired.

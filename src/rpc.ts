@@ -74,7 +74,20 @@ export type SummaryAck = Summary & {
   readonly committedVersion: number | null
 }
 
-export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary }
+export type SummaryOp = {
+  readonly writer: Member
+  readonly seq?: number
+  readonly requestID?: string
+  readonly previousVersion: string
+  readonly version: string
+  readonly ranges: TextDiff[]
+}
+
+export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary; readonly op?: SummaryOp }
+
+export type SummaryCatchUp =
+  | { readonly summary: Summary }
+  | (Pick<Summary, "draftID" | "version" | "editors"> & { readonly ops: readonly SummaryOp[] })
 
 export type Snapshot = {
   readonly room: RoomKey
@@ -148,6 +161,7 @@ export const Together = Rpc.define({
       errors: { ...notMember, ...editErrors },
     },
     open: { input: input(seat), output: object, errors: notMember },
+    catchUp: { input: input({ ...draft, version: string }), output: object, errors: draftErrors },
     update: {
       input: {
         ...input(draft),

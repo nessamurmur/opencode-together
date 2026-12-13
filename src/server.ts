@@ -147,6 +147,11 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           const result = await summaries.act("open", input)
           return typeof result === "string" ? error("not_member", "Not in this room; join again") : result
         },
+        catchUp: async (input, { error }) => {
+          const result = await summaries.act("catchUp", input)
+          if (result === "not_member") return error(result, "Not in this room; join again")
+          return typeof result === "string" ? error("draft_sent", "Open a draft first") : result
+        },
         update: async (input, { error }) => {
           const result = await summaries.act("update", input)
           if (result === "not_member") return error(result, "Not in this room; join again")
