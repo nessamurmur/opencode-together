@@ -334,6 +334,51 @@ async function editors() {
   }
 }
 
+for (const delayed of [false, true]) {
+  test(`a teammate sends A and only B rolls over with a ${delayed ? "delayed ack" : "replayed RPC input"}`, async () => {
+    await using d = await editors()
+    const { client, server, ada, bo } = d
+    const a = write(client, range(0, 0, "A"), range(1, 0, "B"))
+    const input = updateInput(ada, a)
+    const ack = await d.update(input)
+    await server.call("send", { ...bo, draftID: a.draftID })
+    expect(d.prompts).toEqual(["Room summary from Bo\nA"])
+    const reply = delayed ? ack : await d.update(input)
+    expect(reply.replayed).toBe(!delayed)
+    const next = (await server.call("open", ada)) as Summary
+    if (delayed) {
+      expect(client.rollover(next, "unknown").unresolved).toEqual(a)
+      const other = write(new SummaryOT(d.base, bo.memberID), range(0, 0, "X"))
+      expect(other.seq).toBe(a.seq)
+      expect(client.onAck(other, { type: "request_expired" }).status).toBe("ignored")
+      expect(client.rollover(next, other).unresolved).toEqual(a)
+      const result = client.onAck(a, reply)
+      expect(result.status).toBe("accepted")
+      expect(result.send).toBeNull()
+      expect(client.unresolved).toBeNull()
+    } else {
+      expect(client.onAck(input, reply).status).toBe("accepted")
+    }
+    const { send } = client.rollover(next, input)
+    if (!send) throw new Error("Missing B")
+    expect((await d.update(updateInput(ada, send))).text).toBe("B")
+  })
+}
+
+test("open on the same version keeps the known next commit", async () => {
+  await using d = await editors()
+  for (const letter of "AB") {
+    const edit = write(d.client, range(d.client.text.length, 0, letter))
+    expect(d.client.onAck(edit, await d.update(updateInput(d.ada, edit))).status).toBe("accepted")
+  }
+  d.client.reset((await d.server.call("open", d.ada)) as Summary)
+  const c = write(d.client, range(2, 0, "C"))
+  const ack = await d.update(updateInput(d.ada, c))
+  expect(ack.committedVersion).toBe(3)
+  expect(d.client.onAck(c, { ...ack, committedVersion: 2 }).status).toBe("invalid_ack")
+  expect(d.client.onAck(c, ack).status).toBe("accepted")
+})
+
 for (const buffered of [false, true]) {
   test(`Send sees the entire ${buffered ? "buffered" : "in-flight"} replacement across a teammate insertion`, async () => {
     await using d = await editors()
@@ -492,7 +537,7 @@ for (const outcome of ["stale_base", "saved", "unsaved"] as const) {
       const failure = await update(input)
       expect(failure).toMatchObject({ type })
       if (type === "request_expired") {
-        expect(client.onAck(a, failure).status).toBe("unresolved")
+        expect(client.onAck(input, failure).status).toBe("unresolved")
         expect(client.unresolved).toBe(a)
         expect(client.resend()).toBeNull()
         expect(client.text).toBe("AB")
@@ -500,7 +545,7 @@ for (const outcome of ["stale_base", "saved", "unsaved"] as const) {
       }
       const { summary } = await server.snapshot(ada.room)
       if (!summary) throw new Error("no snapshot")
-      client.rebase(a, summary, [range(0, 0, "X")])
+      client.rebase(input, summary, [range(0, 0, "X")])
       expect(write(client).seq).toBeGreaterThan(a.seq)
       while (client.resend()) {
         const edit = write(client)

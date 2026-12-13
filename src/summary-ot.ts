@@ -107,7 +107,7 @@ function compose(a: Op, b: Op): Op {
 }
 
 type Snapshot = Pick<Summary, "draftID" | "version" | "text"> & { committedVersion?: number | null }
-export type Edit = Readonly<{ draftID: string; version: string; expectedVersion: string; seq: number; diff: Op }>
+export type Edit = Readonly<Remote & { draftID: string; memberID: string; expectedVersion: string; seq: number }>
 export type Selection = { anchor: number; head: number }
 type Remote = { diff: Op; version: string }
 
@@ -133,14 +133,14 @@ function nextCommit(base: Snapshot) {
   return base.committedVersion == null ? undefined : base.committedVersion + 1
 }
 
-function decodeAck(raw: unknown, memberID: string, request: Edit, base: Snapshot, minimum: number) {
+function decodeAck(raw: unknown, request: Edit, base: Snapshot, minimum: number) {
   if (!raw || typeof raw !== "object") return null
   if ("type" in raw && raw.type === "request_expired") return { status: "unresolved" as const }
   const a = raw as Partial<SummaryAck>
   const n = a.committedVersion
   if (
     Object.keys(a).length !== 9 ||
-    a.memberID !== memberID ||
+    a.memberID !== request.memberID ||
     a.seq !== request.seq ||
     a.draftID !== request.draftID ||
     typeof a.replayed !== "boolean" ||
@@ -191,8 +191,8 @@ export class SummaryOT {
   private buffer: Op[] = []
   private late: Op[] | null = null
   private minimum: number
-  // Expiry leaves the write queued and blocks sends until reconciliation, which is outside this client.
-  private blocked = false
+  // Keep late results for rollover. Only reconciliation outside this client can resolve expiry.
+  private blocked: "unknown" | "expired" | "accepted" | "stale" | null = null
   private readonly waiting = new Map<string, Remote>()
   private readonly seen = new Set<string>()
 
@@ -214,9 +214,12 @@ export class SummaryOT {
 
   reset(snapshot: Snapshot) {
     if (this.blocked) return
-    this.minimum = snapshot.committedVersion ?? Number(!!snapshot.version)
-    if (snapshot.draftID !== this.base.draftID) this.seq = 0
-    this.base = snapshot
+    const changed = snapshot.draftID !== this.base.draftID
+    if (changed) this.seq = 0
+    if (changed || snapshot.version !== this.version || snapshot.committedVersion != null) {
+      this.minimum = snapshot.committedVersion ?? Number(!!snapshot.version)
+      this.base = snapshot
+    }
     this.visible = snapshot.text
     this.pending = this.late = null
     this.buffer = []
@@ -225,7 +228,7 @@ export class SummaryOT {
   }
 
   get unresolved() {
-    return this.blocked ? this.pending : null
+    return this.blocked === "unknown" || this.blocked === "expired" ? this.pending : null
   }
 
   resend() {
@@ -278,22 +281,26 @@ export class SummaryOT {
 
   private schedule() {
     const { draftID, version } = this.base
+    const { memberID } = this
     const diff = this.buffer.shift()
-    this.pending = diff ? { draftID, version, expectedVersion: version, seq: ++this.seq, diff } : null
+    this.pending = diff ? { memberID, draftID, version, expectedVersion: version, seq: ++this.seq, diff } : null
     return this.pending
   }
 
-  onAck(request: Edit, raw: unknown, selection?: Selection) {
-    if (request !== this.resend())
-      return { status: "ignored" as const, replayed: undefined, ...this.render([], null, selection) }
-    const ack = decodeAck(raw, this.memberID, request, this.base, this.minimum)
-    if (ack?.status === "unresolved") this.blocked = true
-    if (ack?.status !== "accepted")
-      return {
-        status: ack?.status ?? ("invalid_ack" as const),
-        replayed: ack?.replayed,
-        ...this.render([], null, selection),
-      }
+  private match({ draftID, memberID, seq }: Edit) {
+    const p = this.pending
+    return p && draftID === p.draftID && memberID === p.memberID && seq === p.seq ? p : null
+  }
+
+  onAck(input: Edit, raw: unknown, selection?: Selection) {
+    const request = this.match(input)
+    const idle = { replayed: undefined, ...this.render([], null, selection) }
+    if (!request || (this.blocked && this.blocked !== "unknown")) return { status: "ignored" as const, ...idle }
+    const ack = decodeAck(raw, request, this.base, this.minimum)
+    if (!ack) return { status: "invalid_ack" as const, ...idle }
+    if (ack.status === "unresolved") this.blocked = "expired"
+    else if (this.blocked) this.blocked = ack.status
+    if (ack.status !== "accepted" || this.blocked) return { ...idle, ...ack }
     this.advance(request.diff, ack.version)
     return { ...ack, ...this.drain(this.schedule(), selection) }
   }
@@ -314,13 +321,11 @@ export class SummaryOT {
 
   private throughBuffer(remote: Op) {
     const through = (queue: Op[]) =>
-      queue
-        .map((op) => {
-          const [after, queued] = transform(remote, op)
-          remote = after
-          return queued
-        })
-        .filter((op) => op.length)
+      queue.flatMap((op) => {
+        const [after, queued] = transform(remote, op)
+        remote = after
+        return queued.length ? [queued] : []
+      })
     this.buffer = through(this.buffer)
     if (this.late) this.late = through(this.late)
     return remote.toReversed()
@@ -340,8 +345,9 @@ export class SummaryOT {
   }
 
   /** After stale_base, supply exact peer ranges from the request base to the snapshot. */
-  rebase(request: Edit, snapshot: Snapshot, ranges: Op, selection?: Selection) {
-    if (request !== this.resend() || snapshot.draftID !== request.draftID) return this.render([], null, selection)
+  rebase(input: Edit, snapshot: Snapshot, ranges: Op, selection?: Selection) {
+    const request = this.match(input)
+    if (!request || this.blocked || snapshot.draftID !== request.draftID) return this.render([], null, selection)
     this.buffer.unshift(request.diff)
     this.seen.add(this.version)
     this.minimum = snapshot.committedVersion ?? this.minimum + 1
@@ -359,8 +365,9 @@ export class SummaryOT {
   }
 
   /** Roll back a permanent rejection. For an uncertain write use resend(). */
-  onReject(request: Edit, selection?: Selection) {
-    if (request !== this.resend()) return this.render([], null, selection)
+  onReject(input: Edit, selection?: Selection) {
+    const request = this.match(input)
+    if (!request || this.blocked) return this.render([], null, selection)
     this.cancelSubmitBoundary()
     let offset = 0
     const inverse = request.diff.map(({ start, remove, insert }) => {
@@ -372,22 +379,20 @@ export class SummaryOT {
   }
 
   rollover(next: Snapshot, outcome: Edit | "unsaved" | "unknown", selection?: Selection) {
-    if (outcome === "unknown" && this.pending) this.blocked = true
-    if (this.blocked) return { ...this.render([], null, selection), unresolved: this.pending }
+    if (outcome === "unknown" && this.pending) this.blocked ??= "unknown"
+    const saved = typeof outcome !== "string" && this.match(outcome)
+    if (this.blocked === "expired" || (this.blocked === "unknown" && !saved && outcome !== "unsaved"))
+      return { ...this.render([], null, selection), unresolved: this.pending }
     let length = this.base.text.length
-    if (this.pending) {
-      if (outcome === this.pending) {
-        for (const r of this.pending.diff) length += r.insert.length - r.remove
-      } else this.buffer.unshift(this.pending.diff)
-    }
-    if (this.late) this.buffer.push(...this.late)
-    const late = this.buffer.reduce(compose, [])
-    const [clear] = transform([{ start: 0, remove: length, insert: "" }], late)
-    const insert = late.map((part) => part.insert).join("")
-    const changes = clear.toReversed()
+    if (this.pending && (this.blocked === "accepted" || saved)) {
+      for (const r of this.pending.diff) length += r.insert.length - r.remove
+    } else if (this.pending) this.buffer.unshift(this.pending.diff)
+    const late = this.buffer.concat(this.late ?? []).reduce(compose, [])
+    const changes = transform([{ start: 0, remove: length, insert: "" }], late)[0].toReversed()
     if (next.text) changes.push({ start: 0, remove: 0, insert: next.text })
+    this.blocked = null
     this.reset(next)
-    const points = [...insert]
+    const points = late.flatMap(({ insert }) => [...insert])
     for (let i = 0; i < points.length; i += limit)
       this.applyLocal({ start: this.text.length, remove: 0, insert: points.slice(i, i + limit).join("") })
     return { changes, send: this.pending, unresolved: null, selection: selection && changes.reduce(move, selection) }

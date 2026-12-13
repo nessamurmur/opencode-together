@@ -85,12 +85,13 @@ export class DraftServer {
 
 /** Advance the reply horizon without changing the draft. */
 export function evict(server: DraftServer) {
-  for (let seq = 1; seq <= 65; seq++) peer(server, [{ start: 0, remove: 0, insert: "" }], seq, 2)
+  for (let seq = 1; seq <= 65; seq++)
+    peer(server, [{ start: 0, remove: 0, insert: "" }], server.log.length * 65 + seq, 2)
 }
 
 export function peer(server: DraftServer, diff: Edit["diff"], seq = 1, writer = 1) {
   const { draftID, version } = server.snapshot
-  const request = { draftID, version, expectedVersion: version, seq, diff }
+  const request = { memberID: String(writer), draftID, version, expectedVersion: version, seq, diff }
   const ack = server.submit(writer, request)
   if ("type" in ack || ack.committedVersion === null) throw new Error("Peer write failed")
   return { request, version: ack.version }
