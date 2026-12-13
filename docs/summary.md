@@ -33,7 +33,7 @@ If storage saves an edit but loses the acknowledgement, the server releases the 
 
 `catchUp` requires `room`, `memberID`, `secret`, `draftID`, and `version`. The server reads the lifetime, order, roster, and operations together. For a live draft with retained history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. Requesting the current version with retained history returns `ops: []`. If the draft exists but the history is incomplete, the reply contains a snapshot with the current members.
 
-The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, a lost storage acknowledgement, a plugin reload, or loss of the last seat clears that history. Losing the RPC reply after storage acknowledges the save leaves the history intact.
+The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, a lost storage acknowledgement, a reload of the plugin that owns the room, or loss of the last seat clears that history. Losing the RPC reply after storage acknowledges the save leaves the history intact.
 
 After a restart, catch-up for an existing draft returns a snapshot until a new edit starts the replay history. A sent or replaced draft or an unknown version also yields a snapshot. If the room has no draft, the server returns `draft_sent`.
 

@@ -10,9 +10,14 @@ export type Owner = {
   map: number
   maps: number
   pos: Pos
+  owner: string
+  editors: number
+  seated: number
   lives: number
   elife: number
   job: string
+  clean: string
+  owed: boolean
   held: boolean
   saved: number
   admit: number
@@ -44,9 +49,14 @@ export function ownerInit(): Owner {
     map: 1,
     maps: 1,
     pos: { map: 1, owner: "home", life: 1, order: 5 },
+    owner: "home",
+    editors: 2,
+    seated: 2,
     lives: 1,
     elife: 0,
     job: "none",
+    clean: "none",
+    owed: false,
     held: false,
     saved: 0,
     admit: 1,
@@ -75,6 +85,7 @@ export const ownerDefined = {
     "map",
     "maps",
     "pos",
+    "owner",
     "lives",
     "elife",
     "job",
@@ -93,11 +104,13 @@ export const ownerDefined = {
     "phys",
     "map",
     "pos",
+    "owner",
     "lives",
     "elife",
     "job",
     "docOps",
     "docImpl",
+    "seated",
     "steps",
     "out",
     "oLife",
@@ -106,11 +119,13 @@ export const ownerDefined = {
     "seen",
     "old",
   ],
-  Expire: ["live", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old"],
-  Announce: ["pos", "lives", "elife", "job", "docOps", "docImpl", "out", "oOrder", "seen"],
-  AdmitEdit: ["pos", "lives", "elife", "held", "saved", "admit", "cache", "cmap", "docOps", "docImpl", "steps", "out"],
+  Expire: ["live", "seated", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old"],
+  Announce: ["pos", "owner", "lives", "elife", "job", "clean", "owed", "docOps", "docImpl", "out", "oOrder", "seen"],
+  Cleanup: ["pos", "editors", "clean", "out", "oOrder", "seen"],
+  AdmitEdit: ["pos", "owner", "lives", "elife", "held", "saved", "admit", "cache", "cmap", "docOps", "docImpl", "steps", "out"],
   ReleaseSave: [
     "pos",
+    "owner",
     "lives",
     "elife",
     "held",
@@ -124,10 +139,11 @@ export const ownerDefined = {
     "seen",
     "published",
   ],
-  CatchUp: ["pos", "lives", "elife", "cache", "cmap", "docOps", "docImpl", "out", "seen", "steps"],
-  Sweep: ["phys", "map", "pos", "lives", "elife", "job", "docOps", "docImpl", "steps", "out"],
+  CatchUp: ["pos", "owner", "lives", "elife", "cache", "cmap", "docOps", "docImpl", "out", "seen", "steps"],
+  Sweep: ["phys", "map", "pos", "owner", "lives", "elife", "job", "owed", "docOps", "docImpl", "steps", "out"],
   Stop: ["up", "pos", "docOps", "stopOk", "steps", "out", "oLife", "oOrder", "oHist", "seen", "old"],
   Setup: ["up", "impl", "steps", "out"],
+  Snapshot: ["pos", "owner", "steps", "out"],
 } as const
 
 export type OwnerAction = keyof typeof ownerDefined
@@ -165,8 +181,10 @@ function stamped(s: Owner, by: string, mp: number, lv: number, ch: string, cm: n
   }
 }
 
-export function recordedAnnouncer(s: Owner, _copy: string) {
-  return s.pos.life !== 0 && s.up.includes(s.pos.owner) ? s.pos.owner : "none"
+export function recordedAnnouncer(s: Owner, copy: string) {
+  if (s.owner !== "none" && s.up.includes(s.owner)) return s.owner
+  if (s.owner === "none" && s.live === 0) return copy
+  return "none"
 }
 
 export function sweeperAnnounces(_s: Owner, copy: string) {
@@ -181,13 +199,28 @@ function apply(state: Owner, patch: Patch): Owner {
   return { ...state, ...patch }
 }
 
+function nextSeated(seated: number, live: number, newLive: number, dropEditors: number) {
+  const removed = live - newLive
+  const spare = live - seated
+  const drop = Math.max(0, Math.min(seated, removed, Math.max(dropEditors, removed - spare)))
+  return seated - drop
+}
+
+function keptOwner(current: string, by: string, life: number) {
+  if (life === 0) return "none"
+  if (current === "none") return by
+  return current
+}
+
 export function ownerAct(
   state: Owner,
   action: OwnerAction,
   copy = "home",
   announcer: Announcer = recordedAnnouncer,
+  announces = true,
+  dropEditors = 0,
 ): Owner {
-  return apply(state, ownerFields(state, action, copy, announcer))
+  return apply(state, ownerFields(state, action, copy, announcer, announces, dropEditors))
 }
 
 export function ownerFields(
@@ -195,11 +228,19 @@ export function ownerFields(
   action: OwnerAction,
   copy = "home",
   announcer: Announcer = recordedAnnouncer,
+  announces = true,
+  dropEditors = 0,
 ) {
   const s = state
   if (action === "Expire") {
     const live = Math.max(0, s.live - 1)
-    return pick(action, s, { live, steps: s.steps + 1, out: noOut(), ...(live === 0 ? turn(s) : {}) })
+    return pick(action, s, {
+      live,
+      seated: nextSeated(s.seated, s.live, live, dropEditors),
+      steps: s.steps + 1,
+      out: noOut(),
+      ...(live === 0 ? turn(s) : {}),
+    })
   }
   if (action === "Stop") {
     const hit = stopsRoom(s, copy)
@@ -222,25 +263,31 @@ export function ownerFields(
   if (action === "Setup") {
     return pick(action, s, { up: s.up.includes(copy) ? s.up : [...s.up, copy], steps: s.steps + 1, out: noOut() })
   }
+  if (action === "Snapshot") {
+    return pick(action, s, { pos: noPos(), owner: "none", steps: s.steps + 1, out: noOut() })
+  }
   if (action === "Sweep") {
     const map = s.live === 0 ? 0 : s.map
     const by = announcer(s, copy)
+    const tell = announces && by !== "none"
     const stamp = stamped(s, by, map, s.live, s.cache, s.cmap, s.docOps, s.docImpl)
     return pick(action, s, {
       phys: s.live,
       map,
+      owed: by !== "none",
       steps: s.steps + 1,
       out: noOut(),
-      ...(by === "none"
-        ? {}
-        : {
+      job: tell ? by : "none",
+      ...(tell
+        ? {
             pos: stamp.pos,
             lives: stamp.lives,
             elife: stamp.elife,
             docOps: stamp.docOps,
             docImpl: stamp.docImpl,
-            job: by,
-          }),
+            owner: keptOwner(s.owner, by, stamp.pos.life),
+          }
+        : {}),
     })
   }
   if (action === "Announce") {
@@ -250,14 +297,30 @@ export function ownerFields(
     const life = occ ? pos.life : stamp.elife
     return pick(action, s, {
       pos,
+      owner: keptOwner(s.owner, s.job, pos.life),
       lives: stamp.lives,
       elife: stamp.elife,
       job: "none",
+      clean: s.editors > s.seated && (s.live > 0 || s.job === "home") ? s.job : "none",
+      owed: false,
       docOps: stamp.docOps,
       docImpl: stamp.docImpl,
       out: { kind: "presence", life, order: pos.order, occ, ops: [], via: s.job },
       oOrder: occ ? s.oOrder + 1 : s.oOrder,
       seen: s.seen === 0 ? life : s.seen,
+    })
+  }
+  if (action === "Cleanup") {
+    const inc = s.live > 0 && s.pos.life !== 0
+    const pos = inc ? { ...s.pos, order: s.pos.order + 1 } : s.pos
+    const life = inc ? pos.life : s.elife
+    return pick(action, s, {
+      pos,
+      editors: s.seated,
+      clean: "none",
+      out: { kind: "summary", life, order: inc ? pos.order : 0, occ: inc, ops: [], via: s.clean },
+      oOrder: inc ? s.oOrder + 1 : s.oOrder,
+      seen: s.seen === 0 && life !== 0 ? life : s.seen,
     })
   }
   if (action === "AdmitEdit") {
@@ -269,6 +332,7 @@ export function ownerFields(
       elife: stamp.elife,
       docOps: [...stamp.docOps, s.version + 1],
       docImpl: stamp.docImpl,
+      owner: keptOwner(s.owner, "home", stamp.pos.life),
       saved: stamp.pos.life,
       cache: "held",
       cmap: s.map,
@@ -291,6 +355,7 @@ export function ownerFields(
       elife: stamp.elife,
       docOps: stamp.docOps,
       docImpl: stamp.docImpl,
+      owner: keptOwner(s.owner, "home", pos.life),
       cache: ch,
       held: false,
       version: s.version + 1,
@@ -315,6 +380,7 @@ export function ownerFields(
       elife: stamp.elife,
       docOps: stamp.docOps,
       docImpl: stamp.docImpl,
+      owner: keptOwner(s.owner, "home", stamp.pos.life),
       cache: ch,
       cmap: cm,
       out: {
@@ -345,6 +411,8 @@ export function ownerFields(
       elife: stamp.elife,
       docOps: stamp.docOps,
       docImpl: stamp.docImpl,
+      owner: action === "Leave" ? (stamp.pos.life === 0 ? "none" : s.owner) : keptOwner(s.owner, "home", stamp.pos.life),
+      ...(action === "Leave" ? { seated: nextSeated(s.seated, s.live, live, dropEditors) } : {}),
       job: "home",
       steps: s.steps + 1,
       out: noOut(),
@@ -365,17 +433,32 @@ export type Queue = {
   seenE: number
   past: number[]
   carried: boolean
+  dropped: number
+  kept: boolean
   steps: number
 }
 
 export function queueInit(): Queue {
-  return { live: true, mapOn: true, q: 0, mapCur: 0, tailCur: 0, lives: 0, seenE: 0, past: [], carried: true, steps: 0 }
+  return {
+    live: true,
+    mapOn: true,
+    q: 0,
+    mapCur: 0,
+    tailCur: 0,
+    lives: 0,
+    seenE: 0,
+    past: [],
+    carried: true,
+    dropped: 0,
+    kept: false,
+    steps: 0,
+  }
 }
 
 export const queueDefined = {
   Leave: ["q", "steps", "live", "mapOn", "mapCur", "tailCur", "lives", "seenE", "carried"],
   Expire: ["live", "steps"],
-  Sweep: ["q", "steps", "live", "mapOn", "mapCur", "tailCur", "lives", "seenE", "carried"],
+  Sweep: ["q", "steps", "live", "mapOn", "mapCur", "tailCur", "lives", "seenE", "past", "carried", "dropped", "kept"],
   Join: ["live", "mapOn", "q", "mapCur", "tailCur", "seenE", "past", "steps"],
   Enqueue: ["q", "steps"],
   Drain: ["q", "mapCur", "tailCur", "lives", "seenE", "past", "carried"],
@@ -419,8 +502,9 @@ export function queueFields(state: Queue, action: QueueAction, records = true, c
   }
   if (action === "Expire") return qpick(action, s, { live: false, steps: s.steps + 1 })
   if (action === "Sweep") {
-    const inherited = s.tailCur !== 0 ? s.tailCur : s.mapCur
+    const inherited = s.tailCur !== 0 ? s.tailCur : 0
     const stamp = emptyStamp(s, false, 0, s.q + 1, inherited, records)
+    const kept = s.tailCur !== 0
     return qpick(action, s, {
       q: s.q + 1,
       steps: s.steps + 1,
@@ -429,8 +513,11 @@ export function queueFields(state: Queue, action: QueueAction, records = true, c
       mapCur: stamp.mapCur,
       tailCur: stamp.tailCur,
       lives: stamp.lives,
-      seenE: s.seenE === 0 ? stamp.l : s.seenE,
-      carried: stamp.carried,
+      dropped: s.mapCur,
+      kept,
+      seenE: stamp.l,
+      past: s.seenE === 0 || s.seenE === stamp.l ? s.past : [...s.past, s.seenE],
+      carried: s.carried && (kept || s.mapCur === 0 || stamp.l !== s.mapCur),
     })
   }
   if (action === "Join") {
