@@ -105,6 +105,10 @@ async function together(run) {
     expect(heading.textContent).toBe("Editing · Ada, Bo")
     expect(terminal.summary.editors.map((m) => m.name)).toEqual(["Ada", "Bo"])
     await run({
+      settle: async () => {
+        await Bun.sleep(0)
+        await desktop.settled()
+      },
       desktop,
       chat,
       advance: (ms) => {
@@ -135,19 +139,19 @@ async function together(run) {
 }
 
 test("Desktop and terminal edits converge and simultaneous sends deliver one prompt", async () => {
-  await together(async ({ heading, input, send, type, editor, read, prompts }) => {
+  await together(async ({ settle, heading, input, send, type, editor, read, prompts }) => {
     editor.change("room")
-    await Bun.sleep(0)
+    await settle()
     expect(input.value).toBe("room")
     editor.change("Hello room")
     type("room 🌵")
     type("room 🌴")
-    await Bun.sleep(0)
+    await settle()
     expect(input.value).toBe("Hello room 🌴")
     expect(read().text).toBe(input.value)
     send.click()
     editor.send()
-    await Bun.sleep(0)
+    await settle()
     const name = read().summary.sentBy.name
     expect(heading.textContent).toBe(`Sent by ${name}`)
     expect(input.readOnly).toBe(true)
@@ -156,31 +160,31 @@ test("Desktop and terminal edits converge and simultaneous sends deliver one pro
 })
 
 test("remounting a visible Summary preserves the sender until the user selects it again", async () => {
-  await together(async ({ desktop, page, type, send, heading, input }) => {
+  await together(async ({ settle, desktop, page, type, send, heading, input }) => {
     page.hidden = true
     expect(desktop.visible()).toBe(false)
     page.hidden = false
     type("Ready")
-    await Bun.sleep(0)
+    await settle()
     send.click()
-    await Bun.sleep(0)
+    await settle()
     expect(desktop.visible()).toBe(true)
     const replacement = new Element()
     desktop.visit(replacement)
-    await Bun.sleep(0)
+    await settle()
     expect(heading.textContent).toBe("Sent by Bo")
     expect(input.value).toBe("Ready")
     desktop.visit(replacement)
-    await Bun.sleep(0)
+    await settle()
     expect(input.readOnly).toBe(false)
     expect(input.value).toBe("")
   })
 })
 
 test("Desktop asks for review if a terminal edit beats the version check", async () => {
-  await together(async ({ heading, note, input, send, type, read, prompts, rpc, ada }) => {
+  await together(async ({ settle, heading, note, input, send, type, read, prompts, rpc, ada }) => {
     type("Monday")
-    await Bun.sleep(0)
+    await settle()
     const deliver = rpc.send
     rpc.send = async (request) => {
       rpc.send = deliver
@@ -189,12 +193,12 @@ test("Desktop asks for review if a terminal edit beats the version check", async
       return deliver(request)
     }
     send.click()
-    await Bun.sleep(0)
+    await settle()
     expect(prompts).toEqual([])
     expect(input.value).toBe("Friday")
     expect(note.textContent).toContain("Review")
     send.click()
-    await Bun.sleep(0)
+    await settle()
     expect(heading.textContent).toBe("Sent by Bo")
     expect(read().summary.sentBy.name).toBe("Bo")
     expect(prompts).toEqual(["Room summary from Bo\nFriday"])
@@ -202,14 +206,14 @@ test("Desktop asks for review if a terminal edit beats the version check", async
 })
 
 test("Desktop carries typing that missed a terminal send to the next draft", async () => {
-  await together(async ({ note, input, type, read, prompts, rpc, ada }) => {
+  await together(async ({ settle, note, input, type, read, prompts, rpc, ada }) => {
     type("Monday")
-    await Bun.sleep(0)
+    await settle()
     const { draftID, version } = read().summary
     const sending = rpc.send({ ...ada, draftID, expectedVersion: version })
     type("Monday afternoon")
     await sending
-    await Bun.sleep(0)
+    await settle()
     expect(prompts).toEqual(["Room summary from Ada\nMonday"])
     expect(note.textContent).toContain("new draft")
     expect(input.value).toBe(" afternoon")
@@ -218,9 +222,9 @@ test("Desktop carries typing that missed a terminal send to the next draft", asy
 })
 
 test("a pending Desktop insertion stays beside unchanged words between two remote edits", async () => {
-  await together(async ({ input, type, editor, rpc, ada }) => {
+  await together(async ({ settle, input, type, editor, rpc, ada }) => {
     editor.change("cat dog owl")
-    await Bun.sleep(0)
+    await settle()
     const update = rpc.update
     const started = Promise.withResolvers()
     const resume = Promise.withResolvers()
@@ -238,17 +242,16 @@ test("a pending Desktop insertion stays beside unchanged words between two remot
     await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 3, insert: "fox" } })
     await rpc.update({ ...ada, draftID, version, diff: { start: 8, remove: 3, insert: "bat" } })
     resume.resolve()
-    await Bun.sleep(0)
+    await settle()
     expect(input.value).toBe("fox big dog bat!")
     expect((await rpc.snapshot(ada)).summary.text).toBe("fox big dog bat!")
   })
 })
 
 function queuedEdit(before, local, first, second, expected) {
-  return together(async ({ input, type, editor, rpc, ada }) => {
-    // Delete the trailing mark first so the next keystroke queues behind a real save.
+  return together(async ({ settle, input, type, editor, rpc, ada }) => {
     editor.change(`${before}!`)
-    await Bun.sleep(0)
+    await settle()
     const { memberID, secret } = await rpc.join({ room: ada.room, name: "Cy" })
     const cy = { room: ada.room, memberID, secret }
     const update = rpc.update
@@ -261,7 +264,7 @@ function queuedEdit(before, local, first, second, expected) {
       return update(request)
     }
     type(before)
-    await Bun.sleep(0)
+    await settle()
     await rpc.leave(cy)
     expect((await rpc.snapshot(ada)).summary.text).toBe(expected)
     expect(input.value).toBe(expected)
@@ -287,27 +290,27 @@ test("insertions after b and c stay in order inside a replacement", () =>
   queuedEdit("abcde", "abc?de", { start: 1, remove: 3, insert: "X" }, { start: 2, remove: 0, insert: "!" }, "a!?Xe"))
 
 test("a selection follows the second of two repeated words after a third is inserted before both", async () => {
-  await together(async ({ input, type, read, rpc, ada }) => {
+  await together(async ({ settle, input, type, read, rpc, ada }) => {
     type("dog dog")
-    await Bun.sleep(0)
+    await settle()
     input.setSelectionRange(4, 7)
     const { draftID, version } = read().summary
     await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "dog " } })
-    await Bun.sleep(0)
+    await settle()
     expect(input.value).toBe("dog dog dog")
     expect([input.selectionStart, input.selectionEnd]).toEqual([8, 11])
   })
 })
 
 test("remote edits on both sides of the Desktop caret keep it collapsed", async () => {
-  await together(async ({ input, editor, read, rpc, ada }) => {
+  await together(async ({ settle, input, editor, read, rpc, ada }) => {
     editor.change("cat dog owl")
-    await Bun.sleep(0)
+    await settle()
     input.setSelectionRange(4, 4)
     const { draftID, version } = read().summary
     await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 3, insert: "little fox" } })
     await rpc.update({ ...ada, draftID, version, diff: { start: 8, remove: 3, insert: "bat" } })
-    await Bun.sleep(0)
+    await settle()
     expect(input.value).toBe("little fox dog bat")
     expect([input.selectionStart, input.selectionEnd]).toEqual([11, 11])
   })
@@ -316,9 +319,9 @@ test("remote edits on both sides of the Desktop caret keep it collapsed", async 
 test.each(["save failure", "session switch", "rename", "seat expiry"])(
   "Desktop retries the same range and keeps later typing after a %s",
   async (cause) => {
-    await together(async ({ type, rpc, ada, read, session, page, desktop, chat, advance }) => {
+    await together(async ({ settle, type, rpc, ada, read, session, page, desktop, chat, advance }) => {
       type("dog dog")
-      await Bun.sleep(0)
+      await settle()
       const { draftID, version } = read().summary
       const update = rpc.update
       const attempts = []
@@ -330,9 +333,9 @@ test.each(["save failure", "session switch", "rename", "seat expiry"])(
         return update(request)
       }
       type("cat dog")
-      await Bun.sleep(0)
+      await settle()
       type("cat dog!")
-      await Bun.sleep(0)
+      await settle()
       let current = desktop
       if (cause === "session switch") {
         await desktop.stop()
@@ -347,7 +350,7 @@ test.each(["save failure", "session switch", "rename", "seat expiry"])(
         offline = false
       }
       await update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "big " } })
-      await Bun.sleep(0)
+      await settle()
       const retry = attempts.length
       offline = false
       const name = cause === "rename" ? "Bob" : "Bo"
@@ -355,7 +358,7 @@ test.each(["save failure", "session switch", "rename", "seat expiry"])(
       try {
         if (!joined) current.visit(page)
         if (current !== desktop) current.visit(new Element())
-        await Bun.sleep(0)
+        await current.settled()
         const edit = { draftID, version, diff: { start: 0, remove: 3, insert: "cat" } }
         expect(attempts[0]).toEqual(edit)
         expect(attempts[retry]).toEqual(edit)
@@ -369,10 +372,61 @@ test.each(["save failure", "session switch", "rename", "seat expiry"])(
   },
 )
 
+test("replacing pending typing leaves a teammate's insertion between its characters", async () => {
+  await together(async ({ type, settle, rpc, ada, input }) => {
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      const { draftID, version } = await update(request)
+      type("X")
+      return update({ ...ada, draftID, version, diff: { start: 1, remove: 0, insert: "!" } })
+    }
+    type("ab")
+    await settle()
+    expect((await rpc.snapshot(ada)).summary.text).toBe("!X")
+    expect(input.value).toBe("!X")
+  })
+})
+
+test("a lost reply before rejoining saves the insertion only once", async () => {
+  await together(async ({ type, settle, chat, desktop, rpc, ada }) => {
+    const update = rpc.update
+    rpc.update = async (request) => {
+      await update(request)
+      throw new Error("lost reply")
+    }
+    type("A")
+    type("AB")
+    await settle()
+    await chat.stop()
+    await settle()
+    rpc.update = update
+    const { memberID, secret } = await desktop.rpc.join({ room: ada.room, name: "Bo" })
+    await settle()
+    expect((await rpc.snapshot(ada)).summary.text).toBe("AB")
+    await rpc.leave({ room: ada.room, memberID, secret })
+  })
+})
+
+test("backspace removes the selected occurrence of a repeated character", async () => {
+  await together(async ({ type, settle, input, rpc, ada, read }) => {
+    type("aa")
+    await settle()
+    const { draftID, version } = read().summary
+    input.setSelectionRange(1, 1)
+    input.onbeforeinput({ inputType: "deleteContentBackward" })
+    input.setSelectionRange(0, 0)
+    type("a")
+    await rpc.update({ ...ada, draftID, version, diff: { start: 1, remove: 0, insert: "!" } })
+    await settle()
+    expect(input.value).toBe("!a")
+  })
+})
+
 test.each(["invalid_update", "oversized"])("Enter keeps the valid draft after a rejected %s paste", async (reason) => {
-  await together(async ({ input, type, prompts, rpc }) => {
+  await together(async ({ settle, input, type, prompts, rpc }) => {
     type("Ready")
-    await Bun.sleep(0)
+    await settle()
     rpc.update = async () => {
       throw Object.assign(new Error(reason), { type: reason === "oversized" ? "rpc.invalid_input" : reason })
     }
@@ -393,7 +447,7 @@ test.each(["invalid_update", "oversized"])("Enter keeps the valid draft after a 
       input.oninput(event)
     }
     input.onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} })
-    await Bun.sleep(0)
+    await settle()
     expect(prompts).toEqual(["Room summary from Bo\nReady"])
   })
 })
