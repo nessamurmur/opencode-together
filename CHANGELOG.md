@@ -4,6 +4,9 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Clients can [save several summary ranges together](docs/summary.md) and retry with the same per-seat `seq`. The draft keeps 64 replies. Older or skipped numbers return `request_expired`. New writes with a `seq` and a base before the version horizon return `stale_base`.
+- The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
+
 - Deleting a bot cancels the routines OpenCode can find, even after you remove its chat. If automations are off, deletion requires a record that the bot never scheduled a routine. A failed deletion keeps that record so you can retry.
 - Deleting text in an older summary preserves teammates’ new edits. The room rejects conflicting insertion IDs and edits that split emoji. Repeated replacements use less storage.
 - When you stop sharing a temporary room, Together removes chat agents it can identify from the room's bot records or chat memory folders. If cleanup fails, you can retry **Stop sharing**.

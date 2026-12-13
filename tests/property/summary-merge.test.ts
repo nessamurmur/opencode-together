@@ -30,7 +30,7 @@ function merge(base: string, edits: (TextDiff & { writer?: number })[]) {
   const writers = edits.map((_, i) => join(room, "room", String(i), 0))
   const changes = edits.map(({ writer, ...diff }, i) => ({ seat: writers[writer ?? i], diff }))
   const replica = new Y.Doc()
-  let agreed: string | undefined
+  let agreed: SharedText["view"] | undefined
   try {
     for (const order of orders(changes)) {
       const server = new SharedText(initial)
@@ -40,12 +40,11 @@ function merge(base: string, edits: (TextDiff & { writer?: number })[]) {
         if (!next) throw new Error("Rejected valid edit")
         log = next
       }
-      const { text, update } = server.view
-      agreed ??= text
-      expect(text).toBe(agreed)
-      expect(new SharedText(log).view.text).toBe(agreed)
-      Y.applyUpdate(replica, Buffer.from(update, "base64"))
-      expect(replica.getText("text").toString()).toBe(agreed)
+      agreed ??= server.view
+      expect(server.view).toEqual(agreed)
+      expect(new SharedText(log).view).toEqual(agreed)
+      Y.applyUpdate(replica, Buffer.from(server.view.update, "base64"))
+      expect(replica.getText("text").toString()).toBe(agreed.text)
     }
     return replica.getText("text").toString()
   } finally {
@@ -54,11 +53,11 @@ function merge(base: string, edits: (TextDiff & { writer?: number })[]) {
 }
 
 const text = gs.oneOf(
-  gs.sampledFrom(["a", "aa", "🦊🦊", "e\u0301", "日", ""]),
+  gs.sampledFrom(["a", "aa", "🦊🦊", "e\u0301", "日", "�a", ""]),
   gs.text({ codec: "utf-8", maxSize: 16 }),
 )
 
-test("concurrent edits converge in every delivery order and keep each insertion and untouched character once", () =>
+test("up to four range edits converge in every delivery order and keep each insertion and untouched character once", () =>
   hegel.test((tc) => {
     const base = tc.draw(text, "base")
     const gaps = [0]
@@ -72,6 +71,22 @@ test("concurrent edits converge in every delivery order and keep each insertion 
     const expected = orders(edits).map((order) => expectedForTieOrder(base, order))
     expect(expected).toContain(merge(base, edits))
   }))
+
+test("replacing A and appending a mark converge in both orders", () => {
+  const result = merge("A", [
+    { start: 0, remove: 1, insert: "B" },
+    { start: 1, remove: 0, insert: "!" },
+  ])
+  expect(["!B", "B!"]).toContain(result)
+})
+
+test("a literal replacement character beside a deletion merges in both orders", () => {
+  const result = merge("�a", [
+    { start: 0, remove: 2, insert: "B" },
+    { start: 1, remove: 1, insert: "!" },
+  ])
+  expect(["!B", "B!"]).toContain(result)
+})
 
 test("a deletion from an older version preserves every concurrent insertion", () =>
   hegel.test((tc) => {
@@ -182,25 +197,4 @@ test("editing both sides of a long identifier keeps the entire new suffix", () =
 test("different changes from one seat on the same version converge too", () => {
   const edits = ["A", "B"].map((insert) => ({ writer: 0, start: 0, remove: 0, insert }))
   expect(["AB", "BA"]).toContain(merge("", edits))
-})
-
-test("an occupied Yjs ID cannot turn a replacement into a deletion", () => {
-  const writer = join(new Map(), "room", "Ada", 0)
-  const source = new SharedText()
-  const log = source.append([], writer, { version: "", diff: { start: 0, remove: 0, insert: "a" } })
-  if (!log) throw new Error("Rejected base")
-  const change = { version: source.view.version, diff: { start: 0, remove: 1, insert: "b" } }
-  const branch = new SharedText(log)
-  const replacement = branch.append(log, writer, change)?.at(-1)
-  if (!replacement) throw new Error("Rejected replacement")
-  const occupied = new Y.Doc()
-  occupied.clientID = Y.decodeUpdate(Buffer.from(replacement.update, "base64")).structs[0].id.client
-  occupied.getText("text").insert(0, "x")
-  const update = Buffer.from(Y.encodeStateAsUpdate(occupied)).toString("base64")
-  occupied.destroy()
-  const next = source.append(log, writer, { update })
-  if (!next) throw new Error("Rejected Yjs update")
-  const before = source.view
-  expect(source.append(next, writer, change)).toBeUndefined()
-  expect(source.view).toEqual(before)
 })

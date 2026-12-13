@@ -54,6 +54,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
+| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
@@ -99,6 +100,16 @@ Turn it into a sentence in the code's words ("`classify('http://a.ts.net.:4096')
 
    A property no small break can make fail is not worth keeping. Sharpen it or drop it.
 4. Run `bun run lint` and `bun test`, and add a row to the table above.
+
+## Check the summary retry key
+
+In the scratch copy, match replies by the optional label instead of `seq`. The duplicate in the gap test must fail because two edits without labels match the same reply.
+
+```sh
+bun install --frozen-lockfile
+sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
+bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
+```
 
 ## Keeping this skill true
 
