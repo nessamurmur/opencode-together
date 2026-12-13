@@ -91,10 +91,13 @@ export async function startRoom(
     events,
     touched,
     stop: () => stop?.(),
+    // OpenCode's location.reload tears down the plugin and runs its entry again. Keep the host,
+    // including storage and in-flight RPCs. A new build also evaluates fresh server modules.
     async reload(fresh = true) {
-      // OpenCode's location.reload tears down the plugin and runs its entry again. Keep the host,
-      // including storage and in-flight RPCs. A new build also evaluates fresh server modules.
       await stop?.()
+      await this.start(fresh)
+    },
+    async start(fresh = true) {
       if (fresh) entry = await freshPlugin()
       registering = true
       stop = await setup(entry)

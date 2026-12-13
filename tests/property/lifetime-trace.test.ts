@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { EXPIRY_MS } from "../../src/presence.ts"
+import { beat, EXPIRY_MS, type Presence } from "../../src/presence.ts"
 import type { Joined, PresenceEvent, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
 import {
   type Owner,
@@ -22,6 +22,8 @@ type Step =
   | "snapshot"
   | "reload-owner"
   | "reload-other"
+  | "stop-owner"
+  | "setup-owner"
   | "leave"
   | "depart"
   | "catch-up"
@@ -35,6 +37,19 @@ const steps: readonly Step[] = [
   "snapshot",
   "reload-owner",
   "reload-other",
+  "stop-owner",
+  "setup-owner",
+  "leave",
+  "depart",
+  "catch-up",
+  "save",
+  "join",
+]
+// Home serves every request to the room, so while it is down only time, sweeps and the other copy act.
+const homeOnly: readonly Step[] = [
+  "snapshot",
+  "reload-owner",
+  "stop-owner",
   "leave",
   "depart",
   "catch-up",
@@ -95,12 +110,15 @@ function editorCleanupOrder(message: string): never {
   throw new Error(message)
 }
 
+function stoppedOwnerAnnounce(message: string): never {
+  throw new Error(message)
+}
+
 function traceMismatch(message: string): never {
   throw new Error(message)
 }
 
-const presence = () =>
-  Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Map<string, Map<string, { lastSeen: number }>>
+const presence = () => Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Presence
 const registry = () =>
   Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as {
     queue: Map<string, Promise<void> | undefined>
@@ -148,9 +166,10 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
   let draftID = ""
   let version = ""
   let text = ""
+  let homeUp = true
   const seats: { seat: Joined; editor: boolean }[] = []
 
-  const fail = (kind: "reload" | "drained" | "cleanup" | "trace", detail: string): never => {
+  const fail = (kind: "reload" | "drained" | "cleanup" | "stopped" | "trace", detail: string): never => {
     const caught = ownerAct(owner, "CatchUp")
     const message = [
       detail,
@@ -163,6 +182,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
     if (kind === "reload") reloadSweepOrder(message)
     if (kind === "drained") drainedSweepLife(message)
     if (kind === "cleanup") editorCleanupOrder(message)
+    if (kind === "stopped") stoppedOwnerAnnounce(message)
     traceMismatch(message)
   }
 
@@ -214,6 +234,14 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
       fail(
         "cleanup",
         `with two editors, expiring one: server presence order ${observed[0]?.order} and editor cleanup order ${cleanup.order}, model predicts catch-up at ${modelEvent.order}`,
+      )
+    }
+    if (!homeUp && observed.length > predicted.length) {
+      const emitted = observed.map((event) => `${event.kind} order ${event.order} via ${event.via}`).join(", ")
+      const order = registry().positions.get(room)?.cursor.order
+      fail(
+        "stopped",
+        `while home is down, a sweep emits ${emitted} (server position at order ${order}); model predicts ${predicted.length} events`,
       )
     }
     if (observed.length > predicted.length && owner.oOrder === 0 && observed.some((event) => event.order === 1)) {
@@ -310,11 +338,13 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
     for (const action of actions) {
       lastObserved = []
       lastPredicted = []
+      if (action === "setup-owner" ? homeUp : !homeUp && homeOnly.includes(action)) continue
       if (action === "expire-one") {
         const survivor = seats.find((seat) => seat.editor) ?? seats[0]
         home.clock.now += 10_000
         other.clock.now = home.clock.now
-        if (survivor) await home.beat(survivor.seat)
+        // Heartbeats are not model steps. This one only picks the seat that survives, even while home is down.
+        if (survivor) beat(presence(), survivor.seat, home.clock.now)
         home.clock.now += EXPIRY_MS - 1
         other.clock.now = home.clock.now
         const map = presence().get(room)
@@ -393,6 +423,18 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
         owner = ownerAct(owner, "Stop", "other")
         owner = ownerAct(owner, "Setup", "other")
         compareOccupied(take(), [])
+      } else if (action === "stop-owner") {
+        sweeps.delete("home")
+        await home.stop()
+        homeUp = false
+        owner = ownerAct(owner, "Stop", "home")
+        compareOccupied(take(), [])
+      } else if (action === "setup-owner") {
+        current = "home"
+        await home.start()
+        homeUp = true
+        owner = ownerAct(owner, "Setup", "home")
+        compareOccupied(take(), [])
       } else if (action === "leave" || action === "depart") {
         const leaving = action === "depart" ? [...seats] : seats.slice(-1)
         const predicted: Predicted[] = []
@@ -462,6 +504,10 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
 
 test("a foreign sweep after reload emits presence and catch-up at order 1", async () => {
   await runTrace(false, ["reload-owner", "expire-one", "catch-up"])
+})
+
+test("a sweep while home is down announces nothing, and catch-up after setup reports order 0", async () => {
+  await runTrace(false, ["stop-owner", "expire-one", "setup-owner", "catch-up"])
 })
 
 test("a sweep after the empty snapshot drains starts a fresh lifetime", async () => {
