@@ -2,6 +2,8 @@ import type { Plugin } from "@opencode/plugin/tui"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
+import { reportByline } from "../bots/reports.ts"
+import { reportTitle } from "../chat.ts"
 import { Diff } from "./diff.tsx"
 import { Plan } from "./plan.tsx"
 import { rpcMessage, type Seat } from "./seat.ts"
@@ -15,7 +17,10 @@ const body = (text: string) => (process.env.TMUX ? text.replace(/\u200d(?=\p{Ext
 const atBottom = (log: ScrollBoxRenderable) => log.scrollTop + log.viewport.height >= log.scrollHeight
 const drafts = new Map<string, string>()
 
+export const roomSeats = new WeakMap<Plugin.Context, Accessor<Pick<Seat, "snapshot"> | undefined>>()
+
 export function createChat(ctx: Plugin.Context, view: Accessor<View>, currentSeat: Accessor<Seat | undefined>) {
+  roomSeats.set(ctx, currentSeat)
   const [tab, select] = createSignal<RoomTab>("Chat")
   const [shortcuts, setShortcuts] = createSignal<TabShortcut[]>()
   const [count, setCount] = createSignal(0)
@@ -306,11 +311,15 @@ export function Chat(props: {
         </Show>
         <For each={room()?.messages}>
           {(m, i) => {
+            const title = reportTitle(m)
+            const time = new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+            // Reserve the report ID, one letter of the name, the gap and both margins.
+            const showTime = () => !title || props.width >= 24 + Bun.stringWidth(time)
             const mine = () => m.from.memberID === room()?.me
             const divider = () => m.id === props.first
             const header = () => {
               const prev = room()?.messages[i() - 1]
-              return divider() || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000
+              return title || divider() || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000
             }
             return (
               <>
@@ -320,18 +329,23 @@ export function Chat(props: {
                   </text>
                 </Show>
                 <box
-                  backgroundColor={mine() ? tint() : undefined}
+                  backgroundColor={mine() || title ? tint() : undefined}
                   marginTop={header() && i() > 0 && !divider() && rows() > 14 ? 1 : 0}
                 >
                   <Show when={header()}>
                     <box flexDirection="row" gap={1}>
-                      <text fg={theme.text.base} flexGrow={1} truncate wrapMode="none">
-                        <b>{label()(m.from, "message")}</b>
+                      <text fg={theme.text.base} flexGrow={1} truncate={!title} wrapMode="none">
+                        <b>{title ? reportByline(m.from) : label()(m.from, "message")}</b>
                       </text>
-                      <text fg={muted(ctx)} flexShrink={0}>
-                        {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                      <text fg={muted(ctx)} flexShrink={0} visible={showTime()}>
+                        {time}
                       </text>
                     </box>
+                  </Show>
+                  <Show when={title}>
+                    <text fg={accent(ctx)} paddingLeft={2} wrapMode="word">
+                      <b>{body(title ?? "")}</b>
+                    </text>
                   </Show>
                   <text fg={theme.text.base} paddingLeft={2} wrapMode="word" content={body(m.text)} />
                 </box>

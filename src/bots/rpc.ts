@@ -12,7 +12,18 @@ export function skillText(skills: string | undefined) {
 const object = { type: "object" } as const
 const text = { type: "string", minLength: 1 } as const
 
+export type BotGrant = { room: string; memberID: string; botKey: string }
+export type BotPrompt = BotGrant & { sessionID: string; text: string }
+
 export const botMethods = {
+  promptBot: {
+    input: {
+      ...object,
+      properties: { room: text, memberID: text, botKey: text, sessionID: text, text },
+      required: ["room", "memberID", "botKey", "sessionID", "text"],
+    },
+    output: object,
+  },
   listBots: { input: object, output: object },
   createBot: {
     input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
@@ -34,4 +45,5 @@ export const memoryTools = [
   "routine_pause",
   "routine_delete",
   "skill_write",
+  "report_post",
 ] as const

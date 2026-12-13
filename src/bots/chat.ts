@@ -6,21 +6,27 @@ import type {
   SessionMessageInfo,
 } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
-import { type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
+import type { Snapshot } from "../rpc.ts"
+import { type BotGrant, type BotList, type BotListRequest, botMethods, memoryTools } from "./rpc.ts"
 import type { Bot } from "./store.ts"
 
-const previousTools = memoryTools.filter((name) => name !== "skill_write")
+const toolSets = [
+  memoryTools,
+  memoryTools.filter((name) => name !== "report_post"),
+  memoryTools.filter((name) => name !== "skill_write"),
+  memoryTools.filter((name) => name !== "skill_write" && name !== "report_post"),
+]
 
 function validPermissions(rules: SessionCreateInput["permissions"]) {
   if (!rules?.length || rules[0].action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") return false
   if (rules.length === 1) return true
-  const names = rules.length === previousTools.length + 1 ? previousTools : memoryTools
-  return (
-    rules.length === names.length + 1 &&
-    names.every((name, i) => {
-      const rule = rules[i + 1]
-      return rule.action === name && rule.effect === "allow" && rule.resource === "*"
-    })
+  return toolSets.some(
+    (names) =>
+      rules.length === names.length + 1 &&
+      names.every((name, i) => {
+        const rule = rules[i + 1]
+        return rule.action === name && rule.effect === "allow" && rule.resource === "*"
+      }),
   )
 }
 
@@ -75,4 +81,17 @@ export async function messagesSince(client: OpenCodeClient, sessionID: string, n
     cursor = page.cursor.next ?? undefined
   } while (cursor)
   return fresh.reverse()
+}
+
+export async function promptBot(
+  client: OpenCodeClient,
+  session: { id: string; location: LocationRef },
+  text: string,
+  room: string,
+  snapshot?: () => Promise<Snapshot & { botGrant?: BotGrant }>,
+) {
+  const grant = (await snapshot?.())?.botGrant
+  if (!grant || grant.room !== room) throw new Error("Join this room before messaging the bot.")
+  const rpc = client.rpc({ id: "together", methods: botMethods, events: {} })
+  await rpc.promptBot({ ...grant, sessionID: session.id, text }, { location: session.location })
 }

@@ -5,6 +5,7 @@ import "@opentui/solid/preload"
 
 const { testRender } = await import("@opentui/solid")
 const { prepareStackTrace, stackTraceLimit } = Error
+const { roomSeats } = await import("../src/tui/chat.tsx")
 const { BotView } = await import("../src/tui/bot-view.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
@@ -19,6 +20,7 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
   let skillReply: { skills?: string } = {}
   const ctx = {
     ui: {
+      router: { current: () => ({ type: "session", sessionID: "room" }) },
       dialog: {
         show: (render: typeof renderSkills) => {
           renderSkills = render
@@ -32,9 +34,6 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
       },
     },
     client: {
-      rpc: () => ({
-        listBots: ({ skillsFor }: { skillsFor: string }) => (skillsFor === "one" ? skillReply : {}),
-      }),
       model: { default: async () => ({ data: { id: "train" } }) },
       message: {
         async list({ sessionID }: { sessionID: string }) {
@@ -42,12 +41,13 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
           return { data: messages, cursor: {} }
         },
       },
-      session: {
-        async prompt(input: unknown) {
+      rpc: () => ({
+        listBots: ({ skillsFor }: { skillsFor: string }) => (skillsFor === "one" ? skillReply : {}),
+        async promptBot(input: unknown) {
           if (offline) throw new Error("Offline")
           prompts.push(input)
         },
-      },
+      }),
     },
     theme: { text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } } },
     keymap: {
@@ -56,6 +56,9 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
       },
     },
   } as unknown as Plugin.Context
+  const botGrant = { room: "room", memberID: "member", botKey: "grant" }
+  const seat = { snapshot: async () => ({ room: "room", members: [], messages: [], botGrant }) }
+  roomSeats.set(ctx, () => seat)
   let deleted = false
   const bot = { id: "one", name: "Scout", job: "Check links" }
   await using screen = await testRender(
@@ -146,6 +149,24 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("No routines yet.")
   expect(screen.captureCharFrame()).not.toContain("Looks good")
+  keys.get("alt+4")?.()
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("No reports yet.")
+  const report = (title: string, status = "completed") => ({
+    type: "tool",
+    name: "report_post",
+    state: { status, input: { title, body: "First line\nMore detail" } },
+  })
+  messages.unshift({
+    type: "assistant",
+    id: "reports",
+    time: { completed: 1 },
+    content: [report("Earlier"), report("Latest"), report("Failed", "error")],
+  })
+  listen({ details: { type: "session.step.ended", data: { sessionID: "shared" } } })
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(/Latest\s+First line\s+More detail\s+Earlier/)
+  expect(screen.captureCharFrame()).not.toContain("Failed")
   keys.get("alt+1")?.()
   await screen.flush()
   screen.mockInput.pressEnter()
@@ -155,7 +176,7 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
   offline = false
   screen.mockInput.pressEnter()
   await screen.flush()
-  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?" }])
+  expect(prompts).toEqual([{ sessionID: "shared", text: "Any more?", ...botGrant }])
   expect(screen.captureCharFrame()).not.toContain("Any more?")
   deleted = true
   await screen.mockInput.typeText("Still there?")

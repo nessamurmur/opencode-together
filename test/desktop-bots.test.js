@@ -6,11 +6,22 @@ import { memoryTools } from "../src/bots/rpc.ts"
 import { botHandlers } from "../src/bots/server.ts"
 import { localBotStore } from "../src/bots/store.ts"
 import { botSection, botTarget, sessionList } from "../src/desktop/bots.js"
+import { createView } from "../src/desktop/panel.js"
+import { createRoom } from "../src/desktop/room.js"
 
-class Element {
+class Element extends EventTarget {
   children = []
+  value = ""
+  style = { setProperty() {} }
+  classList = { toggle() {}, remove() {} }
+  setAttribute(key, value) {
+    this[key] = value
+  }
   append(...children) {
     this.children.push(...children)
+  }
+  prepend(...children) {
+    this.children.unshift(...children)
   }
   replaceChildren(...children) {
     this.children = children
@@ -41,6 +52,40 @@ class Element {
     this.replaceChildren(text)
   }
 }
+
+test("Desktop distinguishes reports from same-name bots", () => {
+  const { document, window, ResizeObserver } = globalThis
+  globalThis.document = { createElement: () => new Element(), createDocumentFragment: () => new Element() }
+  globalThis.window = new EventTarget()
+  globalThis.ResizeObserver = class {
+    observe() {}
+  }
+  try {
+    const root = new Element()
+    const messages = ["a", "b"].map((id) => ({
+      id,
+      at: 0,
+      from: { name: "Scout", memberID: `ses_bot_${id.repeat(8)}-0000-4000-8000-${id.repeat(12)}`, colour: {} },
+      reportTitle: "Departures",
+      text: "On time",
+    }))
+    const room = { state: { status: "joined", members: [], messages }, subscribe() {} }
+    createView({
+      ctx: { sessions: { current() {} }, ui: { Icon: () => "" }, appearance: { mode: () => "dark" } },
+      seat: { room, drafts: {} },
+      root,
+      panel: { placement: () => "mobile", visible: () => false },
+      createEffect: (run) => run(),
+      onCleanup() {},
+    })
+    expect(root.textContent.match(/Report by .*?Scout/g)).toEqual([
+      "Report by #aaaaaaaa Scout",
+      "Report by #bbbbbbbb Scout",
+    ])
+  } finally {
+    Object.assign(globalThis, { document, window, ResizeObserver })
+  }
+})
 
 test("Desktop checks skill support, shows store order and opens and deletes bots with duplicate names", async () => {
   const dir = await mkdtemp(join(tmpdir(), "desktop-bots-"))
@@ -101,6 +146,8 @@ test("Desktop checks skill support, shows store order and opens and deletes bots
     expect(opened.textContent).toContain("Check links")
     await Bun.sleep(0)
     expect(opened.textContent).toContain("This server does not support bot chat.")
+    opened.children[2].children[3].onclick()
+    expect(opened.children[5].textContent).toContain("This server does not support bot chat.")
     opened.close()
     await remove.onclick()
     expect(question).toMatchObject({ title: "Delete Finch?", description: "Check links", confirm: "Delete" })
@@ -133,6 +180,21 @@ test("switching sidebar layouts keeps the session server and a draft never falls
 test("Desktop restores shared chat and removes a deleted bot on return", async () => {
   const previous = globalThis.document
   globalThis.document = { body: new Element(), createElement: () => new Element() }
+  const botGrant = { room: "room", memberID: "member", botKey: "grant" }
+  const room = createRoom({
+    room: "room",
+    location: {},
+    rpc: {
+      events: { on: () => () => {} },
+      join: async () => ({ memberID: "member", secret: "seat", members: [], messages: [] }),
+      snapshot: async (credentials) => {
+        expect(credentials).toEqual({ room: "room", memberID: "member", secret: "seat" })
+        return { botGrant }
+      },
+      leave: async () => {},
+    },
+  })
+  room.start()
   try {
     const bot = { id: "one", name: "Scout", job: "Check links" }
     const location = { directory: "work" }
@@ -143,7 +205,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
       permissions: [
         { action: "*", resource: "*", effect: "deny" },
         ...memoryTools
-          .filter((name) => name !== "skill_write")
+          .filter((name) => name !== "skill_write" && name !== "report_post")
           .map((action) => ({ action, resource: "*", effect: "allow" })),
       ],
     }
@@ -168,8 +230,8 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
         session: {
           create: (input) => ({ ...input, time: { archived: archived.length }, model: "train" }),
           update: (input) => archived.push(input),
-          prompt: (input) => prompts.push(input),
         },
+        rpc: () => ({ promptBot: (input) => prompts.push(input) }),
         agent: { list: () => ({ data: [{ id: "scout", system: bot.job }] }) },
         message: {
           list: ({ sessionID, cursor = 0 }) => ({
@@ -179,7 +241,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
         },
       },
     }
-    const { section, refresh } = botSection({ sessions: { current: () => ({ server }) } }, rpc, location)
+    const { section, refresh } = botSection({ sessions: { current: () => ({ server, id: "room" }) } }, rpc, location)
     await refresh()
     const open = async () => {
       section.children[3].children[0].children[0].onclick()
@@ -205,12 +267,15 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     expect(dialog.textContent).toContain("No routines yet.")
     await press("Tab")
     await press("Tab")
+    expect(dialog.children[5].hidden).toBe(false)
+    expect(dialog.children[5].textContent).toBe("No reports yet.")
     await press("Tab")
     expect(document.activeElement).toBe(field)
     await press("Enter")
-    expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link" }])
+    expect(prompts).toEqual([{ sessionID: "shared", text: "Check this link", ...botGrant }])
     expect(field.value).toBe("")
     chat.permissions.push({ action: "skill_write", resource: "*", effect: "allow" })
+    chat.permissions.push({ action: "report_post", resource: "*", effect: "allow" })
     const event = (type, delta, sessionID = "shared") =>
       listener({ details: { type, data: { sessionID, assistantMessageID: "reply", delta } } })
     messages.unshift({ type: "user", id: "first", text: "Check this link" })
@@ -242,9 +307,25 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     event("server.connected")
     await Bun.sleep(0)
     expect(dialog.textContent).toContain("Looks good.Member  What about this one?")
+    const report = (title, status = "completed") => ({
+      type: "tool",
+      name: "report_post",
+      state: { status, input: { title, body: "First line\nMore detail" } },
+    })
+    messages.unshift({
+      type: "assistant",
+      id: "reports",
+      time: { completed: 1 },
+      content: [report("Earlier"), report("Latest"), report("Failed", "error")],
+    })
+    event("session.step.ended")
+    await Bun.sleep(0)
+    const expected = "Latest\nFirst line\nMore detailEarlier\nFirst line\nMore detail"
+    expect(dialog.children[5].textContent).toBe(expected)
     await press("Escape")
     expect(listener).toBeUndefined()
     const reopened = await open()
+    expect(reopened.children[5].textContent).toBe(expected)
     expect(reopened.textContent).toMatch(/Member {2}Check this linkScout {2}\[memory_read\]\s+Looks good\./)
     const draft = document.activeElement
     draft.value = "Still there?"
@@ -263,6 +344,7 @@ test("Desktop restores shared chat and removes a deleted bot on return", async (
     expect(section.textContent).toContain("No bots yet.")
     expect(listener).toBeUndefined()
   } finally {
+    await room.stop()
     globalThis.document = previous
   }
 })

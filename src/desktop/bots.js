@@ -76,7 +76,8 @@ export function botSection(ctx, rpc, location) {
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job))
     view.onclick = () => {
-      dialog = botChat({ client, data, rpc, location, bot }, () => {
+      const room = ctx.sessions.current()?.id
+      dialog = botChat({ client, data, rpc, location, bot, room }, () => {
         dialog = undefined
         if (section.isConnected) void refresh()
       })

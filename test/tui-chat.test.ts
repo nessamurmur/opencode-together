@@ -113,6 +113,7 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
   }
   return {
     render,
+    messages,
     select,
     drag,
     fullscreen,
@@ -130,6 +131,40 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
 }
 
 const dimensions = { width: 160, height: 32 }
+
+for (const [width, name] of [
+  [24, "Scout"],
+  [34, "Station Announcer"],
+] as const) {
+  test(`the terminal distinguishes reports from same-name bots at ${width} columns`, async () => {
+    const chat = openChat()
+    for (const id of ["a", "b"]) {
+      const from = { ...me, name, memberID: `ses_bot_${id.repeat(8)}-0000-4000-8000-${id.repeat(12)}` }
+      const card = { from, at: 10, id, reportTitle: "Departures", text: "On time" }
+      chat.messages.push(card)
+    }
+    await using screen = await testRender(chat.render, dimensions)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain(`Report by #aaaaaaaa ${name}`)
+    expect(screen.captureCharFrame()).toContain(`Report by #bbbbbbbb ${name}`)
+    chat.drag(width)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toMatch(/#aaaaaaaa.*#bbbbbbbb/s)
+  })
+}
+
+test("two reports from one bot each show the author, title and first line", async () => {
+  const chat = openChat()
+  const from = { ...me, name: "Scout", memberID: "ses_bot_11111111-0000-4000-8000-0000abcdef12" }
+  const first = { from, at: 10, id: "a", reportTitle: "Departures", text: "On time" }
+  const second = { from, at: 10, id: "b", reportTitle: "Arrivals", text: "One delay" }
+  chat.messages.push(first, second)
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  expect(screen.captureCharFrame()).toMatch(
+    /Report by #abcdef12 Scout.*Departures.*On time.*Report by #abcdef12 Scout.*Arrivals.*One delay/s,
+  )
+})
 
 test("Alt+3 shows the agent's next todo list without reopening Plan", async () => {
   const chat = openChat()

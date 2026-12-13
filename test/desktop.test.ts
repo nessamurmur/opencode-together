@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test"
+import { runInNewContext } from "node:vm"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { RoomRpc } from "../src/desktop.cjs"
 import { createRoom, MAX_MESSAGES, mergeMessages, problemText, retryUnavailable, submitDraft } from "../src/desktop.cjs"
 import type { ChatEvent, ChatMessage, Member, PresenceEvent } from "../src/rpc.ts"
+
+test("the Desktop renderer can load the plugin without a process global", async () => {
+  const bundle = await Bun.file(new URL("../src/desktop.cjs", import.meta.url)).text()
+  const setup = runInNewContext(`${bundle}\nmodule.exports.default.setup`, { module: {}, require })
+  expect(typeof setup).toBe("function")
+})
 
 const member = (name: string, memberID = name): Member => ({
   memberID,

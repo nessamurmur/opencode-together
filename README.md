@@ -90,6 +90,10 @@ Run `bun scripts/bot-routines.ts` with OpenCode 2.5.1 to try scheduled prompts o
 
 In **Chat**, ask a bot to save a fact, search its notes, or create, list, pause, and delete routines. The terminal and Desktop show each tool call. Bots cannot use native OpenCode tools.
 
+Open a bot from a saved session and ask it to post a report. Only the room you sent the request from gets the card. It shows the bot's short ID and name, the title, and the first line. To post a report, use a bot whose name is at most 24 characters long. Keep the title to one line of up to 160 characters and the first line of the body to 1,800 characters.
+
+Open **Reports** with **Alt+4** to read the full reports, newest first. Everyone on the server can read the bot's reports across rooms.
+
 Ask a bot in **Chat** to save or revise a skill. Only that bot receives the instructions on its next run. Press **Alt+S** in the bot view or choose **Skills** beside the bot in Desktop to read them. Both readers tell you if the server lacks skill support.
 
 Each `skills/<name>/SKILL.md` holds up to 8,192 UTF-8 bytes. Start with a flat YAML block between `---` lines, then write the instructions. Put each field on its own unindented line and use each key once. The `name` must match the folder and the `description` must be nonempty text. An invalid revision leaves the saved skill intact.
@@ -233,7 +237,7 @@ Each slice should be something two real people can use.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-With OpenCode 2.5.1 installed, run `bun test test/hands-opencode.test.ts` to try the four VM tools on a project copy. The test grants VM access explicitly and uses a fake backend if Firecracker is unavailable. Regular bot chat has memory, routine and skill tools only.
+With OpenCode 2.5.1 installed, run `bun test test/hands-opencode.test.ts` to try the four VM tools on a project copy. The test grants VM access explicitly and uses a fake backend if Firecracker is unavailable. Regular bot chat has memory, routine and skill tools. A room prompt also enables reports. VM tools require a separate grant.
 
 The copy keeps file execute bits and makes directories private. It skips files and directories whose names contain a colon or backslash. The first successful tool result tells the bot if that happened. `vm_patch` rejects files that aren't valid UTF-8 and leaves them unchanged.
 

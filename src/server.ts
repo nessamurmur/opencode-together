@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Plugin, type StorageEntry } from "@opencode/plugin"
+import type { BotGrant } from "./bots/rpc.ts"
 import { chatKey, chatPrefix, parseText, retain, tooOld } from "./chat.ts"
 import {
   authenticate,
@@ -27,13 +28,17 @@ import { summaryDrafts } from "./summary-draft.ts"
 // Each project directory loads its own copy of this module, and a hot reload drops module state.
 // globalThis is the one place every copy in the process shares, so live presence lives there.
 const PRESENCE = Symbol.for("opencode-together/presence@1")
+const BOT_KEYS = Symbol.for("opencode-together/bot-keys@1")
 const DRAFTS = Symbol.for("opencode-together/drafts@1")
 const shared = globalThis as typeof globalThis & {
   [PRESENCE]?: Presence
+  [BOT_KEYS]?: WeakMap<Seat, string>
   [DRAFTS]?: WeakMap<Map<string, Seat>, SharedText>
 }
 shared[PRESENCE] ??= new Map()
 const presence = shared[PRESENCE]
+shared[BOT_KEYS] ??= new WeakMap()
+const botKeys = shared[BOT_KEYS]
 shared[DRAFTS] ??= new WeakMap()
 const drafts = shared[DRAFTS]
 
@@ -67,6 +72,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         return keep
       }
 
+      const post = async (room: RoomKey, content: Pick<ChatMessage, "from" | "text">, at = now()) => {
+        const message = { id: `${String(sent++).padStart(10, "0")}-${randomUUID()}`, at, ...content }
+        await ctx.storage.set(chatKey(room, message), message)
+        await history(room)
+        await registration.events.emit("chat", { room, message } satisfies ChatEvent)
+        return { message }
+      }
+
       const summaries = summaryDrafts(ctx, presence, now, (event) => registration.events.emit("summary", event))
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
@@ -86,10 +99,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ])
       }
 
+      const canPrompt = ({ room, memberID, botKey }: BotGrant) => {
+        const seat = presence.get(room)?.get(memberID)
+        return !!seat && botKeys.get(seat) === botKey && roster(presence, room, now()).includes(seat.member)
+      }
+
       // The host checks required keys, types and lengths against rpc.ts before a handler runs. A room key may still
       // hold any character, so chat.ts encodes it where it becomes a storage key.
       const registration = await ctx.rpc.register(Together, {
-        ...(await (await import("./bots/server.ts")).setupBots(ctx)),
+        ...(await (await import("./bots/server.ts")).setupBots(ctx, post, canPrompt)),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
@@ -112,16 +130,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (!seat) return error("not_member", "Not in this room; join again")
           const text = parseText(raw)
           if (text === undefined) return error("invalid_text", "Say 1 to 2,000 characters")
-          const message: ChatMessage = {
-            id: `${String(sent++).padStart(10, "0")}-${randomUUID()}`,
-            at,
-            from: seat.member,
-            text,
-          }
-          await ctx.storage.set(chatKey(credentials.room, message), message)
-          await history(credentials.room)
-          await registration.events.emit("chat", { room: credentials.room, message } satisfies ChatEvent)
-          return { message }
+          return post(credentials.room, { from: seat.member, text }, at)
         },
         updateText: async (input, { error }) => {
           const change = input as Credentials & TextChange
@@ -155,9 +164,12 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         snapshot: async (input, { error }) => {
           const { room, memberID, secret } = input as Partial<Credentials> & { room: RoomKey }
           if (memberID !== undefined || secret !== undefined) {
-            if (!memberID || !secret || !authenticate(presence, { room, memberID, secret }, now())) {
-              return error("not_member", "Not in this room; join again")
-            }
+            const seat = memberID && secret && authenticate(presence, { room, memberID, secret }, now())
+            if (!seat) return error("not_member", "Not in this room; join again")
+            // The bot RPC only needs permission to prompt. Keep the seat secret in the room client.
+            const botKey = botKeys.get(seat) ?? randomUUID()
+            botKeys.set(seat, botKey)
+            return { ...(await snapshot(room)), botGrant: { room, memberID, botKey } }
           }
           return snapshot(room)
         },

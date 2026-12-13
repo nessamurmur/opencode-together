@@ -5,6 +5,11 @@ import { setupBots } from "../src/bots/server.ts"
 export default Plugin.define({
   id: "together",
   async setup(ctx) {
-    await ctx.rpc.register(Rpc.define({ id: "together", methods: botMethods, events: {} }), await setupBots(ctx))
+    await ctx.rpc.register(
+      Rpc.define({ id: "together", methods: botMethods, events: {} }),
+      await setupBots(ctx, async () => {
+        throw new Error("No room")
+      }),
+    )
   },
 })

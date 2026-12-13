@@ -57,6 +57,39 @@ function el(tag, cls = "", ...children) {
 }
 var init_dom = () => {};
 
+// src/bots/reports.ts
+function reportByline({ memberID, name }) {
+  return `Report by #${memberID.slice(-8)} ${name}`;
+}
+function parseReport({ title, body }) {
+  if (typeof title !== "string" || typeof body !== "string")
+    return;
+  if (unsafe.test(title) || unsafe.test(body))
+    return;
+  const heading = title.trim();
+  const text = body.trim().replace(/\r\n?/g, `
+`);
+  if (!heading || !text || /\p{Cc}/u.test(title) || /(?![\n\t])\p{Cc}/u.test(text))
+    return;
+  if ([...heading].length > 160 || [...text.split(`
+`, 1)[0]].length > 1800)
+    return;
+  return { title: heading, body: text };
+}
+function reports(message) {
+  if (message.type !== "assistant")
+    return [];
+  return message.content.flatMap((part) => {
+    if (part.type !== "tool" || part.name !== "report_post" || part.state.status !== "completed")
+      return [];
+    return parseReport(part.state.input) ?? [];
+  });
+}
+var unsafe;
+var init_reports = __esm(() => {
+  unsafe = /[\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
+});
+
 // src/desktop/room.js
 async function retryUnavailable(call, { attempts = 20, delayMs = 250, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
   for (let attempt = 1;; attempt++) {
@@ -90,6 +123,11 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
       listener(state);
   };
   const credentials = () => ({ room, memberID: seat.memberID, secret: seat.secret });
+  const snapshot = async () => {
+    if (!seat || stopped)
+      throw new Error("Not in the room yet");
+    return rpc.snapshot(credentials(), location);
+  };
   const take = (snapshot) => set({ members: snapshot.members, messages: mergeMessages(state.messages, snapshot.messages) });
   async function join() {
     try {
@@ -148,6 +186,7 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
       return () => listeners.delete(listener);
     },
     start() {
+      roomSnapshots.set(room, snapshot);
       const forThisRoom = (handler) => (event) => {
         if (event.data?.room === room)
           handler(event.data);
@@ -169,6 +208,8 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
     },
     async stop() {
       stopped = true;
+      if (roomSnapshots.get(room) === snapshot)
+        roomSnapshots.delete(room);
       clearInterval(timer);
       for (const off of unsubscribe.splice(0))
         off();
@@ -179,8 +220,9 @@ function createRoom({ rpc, room, location, name, beatMs = 5000, retry = retryUna
     }
   };
 }
-var MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
+var roomSnapshots, MAX_MESSAGES = 500, typeOf = (error) => typeof error === "object" && error !== null ? error.type : undefined, any, Together;
 var init_room = __esm(() => {
+  roomSnapshots = new Map;
   any = { type: "object" };
   Together = {
     id: "together",
@@ -206,6 +248,14 @@ var init_rpc = __esm(() => {
   object = { type: "object" };
   text = { type: "string", minLength: 1 };
   botMethods = {
+    promptBot: {
+      input: {
+        ...object,
+        properties: { room: text, memberID: text, botKey: text, sessionID: text, text },
+        required: ["room", "memberID", "botKey", "sessionID", "text"]
+      },
+      output: object
+    },
     listBots: { input: object, output: object },
     createBot: {
       input: { ...object, properties: { name: text, job: text }, required: ["name", "job"] },
@@ -225,7 +275,8 @@ var init_rpc = __esm(() => {
     "routine_list",
     "routine_pause",
     "routine_delete",
-    "skill_write"
+    "skill_write",
+    "report_post"
   ];
 });
 
@@ -249,11 +300,10 @@ function validPermissions(rules) {
     return false;
   if (rules.length === 1)
     return true;
-  const names = rules.length === previousTools.length + 1 ? previousTools : memoryTools;
-  return rules.length === names.length + 1 && names.every((name, i) => {
+  return toolSets.some((names) => rules.length === names.length + 1 && names.every((name, i) => {
     const rule = rules[i + 1];
     return rule.action === name && rule.effect === "allow" && rule.resource === "*";
-  });
+  }));
 }
 async function openBotChat(client, bot, location, rpc = client.rpc({ id: "together", methods: botMethods, events: {} })) {
   const request = { chatFor: bot.id };
@@ -294,14 +344,26 @@ function assistantText(message) {
   });
   return [parts.join("").trim(), message.error?.message].filter(Boolean).join(" ");
 }
-var previousTools;
+async function promptBot(client, session, text, room, snapshot) {
+  const grant = (await snapshot?.())?.botGrant;
+  if (!grant || grant.room !== room)
+    throw new Error("Join this room before messaging the bot.");
+  const rpc = client.rpc({ id: "together", methods: botMethods, events: {} });
+  await rpc.promptBot({ ...grant, sessionID: session.id, text }, { location: session.location });
+}
+var toolSets;
 var init_chat = __esm(() => {
   init_rpc();
-  previousTools = memoryTools.filter((name) => name !== "skill_write");
+  toolSets = [
+    memoryTools,
+    memoryTools.filter((name) => name !== "report_post"),
+    memoryTools.filter((name) => name !== "skill_write"),
+    memoryTools.filter((name) => name !== "skill_write" && name !== "report_post")
+  ];
 });
 
 // src/desktop/bot-chat.js
-function botChat({ client, data, rpc, location, bot }, back) {
+function botChat({ client, data, rpc, location, bot, room }, back) {
   const tabs = ["Chat", "Routines", "Computer", "Reports"];
   const hints = ["No messages yet.", "No routines yet.", "No computer running.", "No reports yet."];
   const open = () => openBotChat(client, bot, location, rpc);
@@ -324,10 +386,13 @@ function botChat({ client, data, rpc, location, bot }, back) {
   const compose = el("div", "", el("p", "", "Everyone on this server can read this chat."), field);
   const chat = el("div", "chat", log, error, compose);
   const empty = el("p", "empty");
+  const reportStatus = el("p", "", "Opening chat…");
+  const reportList = el("div");
+  const reportLog = el("div", "log", reportStatus, reportList);
   const header = el("header", "", el("strong", "", bot.name), close);
   const footer = el("footer", "", "tab next    Alt+1–4    esc back");
   const dialog = el("dialog", "together-bots together-bot-chat", header, el("p", "job", bot.job));
-  dialog.append(nav, chat, empty, footer);
+  dialog.append(nav, chat, empty, reportLog, footer);
   dialog.ariaLabel = bot.name;
   nav.hidden = compose.hidden = true;
   let tab = 0;
@@ -336,7 +401,8 @@ function botChat({ client, data, rpc, location, bot }, back) {
     for (const [index, button] of buttons.entries())
       button.ariaPressed = String(i === index);
     chat.hidden = i !== 0;
-    empty.textContent = i ? hints[i] : "";
+    reportLog.hidden = i !== 3;
+    empty.textContent = i === 1 || i === 2 ? hints[i] : "";
     if (!i && !compose.hidden)
       field.focus();
     else
@@ -345,11 +411,11 @@ function botChat({ client, data, rpc, location, bot }, back) {
   let sessionID, newest, stream, unsubscribe;
   let version = 0;
   let sending = false;
-  function showError(cause) {
+  function loadError(cause) {
     nav.hidden = false;
     if (compose.hidden)
       saved.textContent = hints[0];
-    error.textContent = cause?.message ?? String(cause);
+    reportStatus.textContent = error.textContent = cause?.message ?? String(cause);
   }
   async function send() {
     const value = field.value;
@@ -361,11 +427,11 @@ function botChat({ client, data, rpc, location, bot }, back) {
       const session = await open();
       if (!session.model && !(await client.model.default({ location: session.location })).data)
         throw new Error("Choose a model for this project before sending.");
-      await client.session.prompt({ sessionID: session.id, text: value.trim() });
+      await promptBot(client, session, value.trim(), room, roomSnapshots.get(room));
       if (field.value === value)
         field.value = "";
     } catch (cause) {
-      showError(cause);
+      error.textContent = cause?.message ?? String(cause);
     }
     sending = false;
   }
@@ -404,17 +470,21 @@ function botChat({ client, data, rpc, location, bot }, back) {
           saved.append(el("p", "", m.error.message));
         if (m.type !== "assistant")
           continue;
+        for (const { title, body } of reports(m))
+          reportList.prepend(el("p", "", el("b", "", title), `
+`, body));
         saved.append(el("p", "", el("b", "", bot.name), "  ", assistantText(m)));
         if (m.id === stream)
           live.textContent = "";
       }
       if (!saved.childElementCount)
         saved.textContent = hints[0];
+      reportStatus.textContent = reportList.childElementCount ? "" : hints[3];
       if (follow)
         log.scrollTop = log.scrollHeight;
     } catch (cause) {
       if (request === version)
-        showError(cause);
+        loadError(cause);
     }
   }
   dialog.onkeydown = (event) => {
@@ -427,9 +497,10 @@ function botChat({ client, data, rpc, location, bot }, back) {
       dialog.close();
     else if (key === "Enter" && event.target === field)
       send();
-    else if (!tab && (key === "PageUp" || key === "PageDown"))
-      log.scrollBy(0, log.clientHeight * (key === "PageUp" ? -1 : 1));
-    else
+    else if ((!tab || tab === 3) && (key === "PageUp" || key === "PageDown")) {
+      const current = tab === 3 ? reportLog : log;
+      current.scrollBy(0, current.clientHeight * (key === "PageUp" ? -1 : 1));
+    } else
       return;
     event.preventDefault();
     event.stopPropagation();
@@ -467,12 +538,14 @@ function botChat({ client, data, rpc, location, bot }, back) {
         log.scrollTop = log.scrollHeight;
     });
     refresh();
-  }).catch(showError);
+  }).catch(loadError);
   return dialog;
 }
 var init_bot_chat = __esm(() => {
   init_chat();
+  init_reports();
   init_dom();
+  init_room();
 });
 
 // src/desktop/bots.js
@@ -512,7 +585,8 @@ function botSection(ctx, rpc, location) {
   function row(bot) {
     const view = el("button", "bot", el("strong", "", bot.name), el("span", "", bot.job));
     view.onclick = () => {
-      dialog = botChat({ client, data, rpc, location, bot }, () => {
+      const room = ctx.sessions.current()?.id;
+      dialog = botChat({ client, data, rpc, location, bot, room }, () => {
         dialog = undefined;
         if (section.isConnected)
           refresh();
@@ -829,8 +903,8 @@ function parseBot(text) {
   if (validID(id) && validText(name) && validText(job))
     return { id, name, job };
 }
-var data = process.env.XDG_DATA_HOME || import_node_path.join(import_node_os.homedir(), ".local", "share");
-function localBotStore(dir = import_node_path.join(data, "opencode", "together", "bots")) {
+var data = () => process.env.XDG_DATA_HOME || import_node_path.join(import_node_os.homedir(), ".local", "share");
+function localBotStore(dir = import_node_path.join(data(), "opencode", "together", "bots")) {
   const ensureDir = () => import_promises.mkdir(dir, { recursive: true, mode: 448 });
   return {
     async list() {
@@ -1126,6 +1200,9 @@ ${again}`);
     }
   };
 }
+
+// src/desktop/panel.js
+init_reports();
 
 // src/tui/address.ts
 var CGNAT = 0x64400000n;
@@ -1812,16 +1889,19 @@ function createView({ ctx, seat, root, panel, back, divider, setCount, createEff
     let prev;
     let group;
     for (const m of messages) {
+      const title = m.reportTitle;
       const divider = m.id === seat.first;
       if (divider)
         content.append(el("div", "divider", "New messages"));
-      if (divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
-        const head = who(el("div", "who"), m.from, true);
+      if (title || divider || prev?.from.memberID !== m.from.memberID || m.at - prev.at > 120000) {
+        const head = title ? el("div", "who", el("b", "name", reportByline(m.from))) : who(el("div", "who"), m.from, true);
         head.append(el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })));
         group = el("article", m.from.memberID === room.me ? "mine" : "", head);
         group.style.setProperty("--person", m.from.colour[ctx.appearance.mode()]);
         content.append(group);
       }
+      if (title)
+        group.append(el("p", "", el("b", "", title)));
       group.append(el("p", "", m.text));
       prev = m;
     }
