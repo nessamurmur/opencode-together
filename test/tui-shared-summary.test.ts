@@ -491,6 +491,7 @@ for (const events of ["send", "all"]) {
       await ada.seat.stop()
       expect(prompts).toEqual(["Room summary from Bo\nA"])
       expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+      expect(ada.read().note?.includes("Check whether the previous draft included “A”")).toBe(events === "all")
     })
   })
 }
@@ -506,5 +507,37 @@ test("typing continues at the caret after queued text moves to a new draft", asy
     ada.type("C")
     await ada.seat.stop()
     expect((await bo.seat.snapshot()).summary?.text).toBe("BC")
+  })
+})
+
+test("a queued replacement preserves a teammate's insertion inside the selected local text", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    const saves = spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      return bo.seat.update(draftID, { version, diff: { start: 1, remove: 1, insert: "🦊" } })
+    })
+    ada.draft.change("ABC")
+    ada.draft.change("done")
+    await ada.seat.stop()
+    expect(saves).toHaveBeenCalledTimes(2)
+    expect((await bo.seat.snapshot()).summary?.text).toBe("🦊done")
+  })
+})
+
+test("a correction after typing elsewhere still targets the rejected range", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("cat cat")
+    await Bun.sleep(0)
+    const paste = "x".repeat(65_537)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementation((id, change) =>
+      change.diff?.insert === paste ? Promise.reject({ type: "rpc.invalid_input" }) : update(id, change),
+    )
+    ada.draft.change(`${paste}cat`, paste.length)
+    ada.draft.change(`${paste}cat!`)
+    ada.draft.change("cat!", 0)
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("cat!")
   })
 })

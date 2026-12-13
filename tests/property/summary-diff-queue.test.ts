@@ -19,20 +19,24 @@ function server() {
   }
 }
 
-test("a queued local range and two remote ranges converge in every delivery order", () =>
+test("queued inserts, replacements and retypes converge with two remote ranges in every delivery order", () =>
   hegel.testAsync(async (tc) => {
     const unit = gs.sampledFrom(["a", "aa", "日", "🦊", "e\u0301"])
     const words = tc.draw(gs.arrays(unit, { minSize: 1, maxSize: 6 }), "words")
     const base = `${words.join("")}.`
     const gaps = [0]
     for (const word of words) gaps.push(gaps[gaps.length - 1] + word.length)
-    const edit = (insert: gs.PrintableGenerator<string>) =>
+    const edit = (insert: gs.PrintableGenerator<string>, selected = false) =>
       gs.composite<TextDiff>((tc) => {
-        const start = tc.draw(gs.sampledFrom(gaps))
-        const end = tc.draw(gs.sampledFrom(gaps.filter((gap) => gap >= start)))
+        const start = tc.draw(gs.sampledFrom(selected ? gaps.slice(0, -1) : gaps))
+        const end = tc.draw(gs.sampledFrom(gaps.filter((gap) => (selected ? gap > start : gap >= start))))
         return { start, remove: end - start, insert: tc.draw(insert) }
       })
-    const local = tc.draw(edit(gs.just("L")), "local")
+    const action = tc.draw(gs.sampledFrom(["range", "replace", "paste same", "delete and retype"]), "action")
+    const range = tc.draw(edit(gs.just("L"), action !== "range"), "selection")
+    const selected = base.slice(range.start, range.start + range.remove)
+    const insert = action === "range" ? "L" : action === "replace" ? `${selected}L` : selected
+    const local = { ...range, insert }
     const remote = edit(gs.sampledFrom(["+", "", "🦊"]))
     const { start, remove } = local
     const queued = `${base.slice(0, start)}${local.insert}${base.slice(start + remove)}!`
@@ -86,7 +90,10 @@ test("a queued local range and two remote ranges converge in every delivery orde
           () => ada.member.memberID,
         )
         draft.change(`${base}!`)
-        draft.change(queued)
+        if (action === "delete and retype") {
+          draft.change(`${base.slice(0, start)}${base.slice(start + remove)}!`, start, { start, remove, insert: "" })
+          draft.change(queued, start + insert.length, { start, remove: 0, insert })
+        } else draft.change(queued, start + insert.length, local)
         reply.resolve()
         await draft.stop()
         expect(room.read().text).toBe(direct.read().text)

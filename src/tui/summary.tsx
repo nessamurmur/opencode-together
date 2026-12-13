@@ -1,9 +1,9 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { TextareaRenderable } from "@opentui/core"
+import type { KeyEvent, PasteEvent, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
-import type { RoomKey, SummaryEvent } from "../rpc.ts"
+import type { RoomKey, SummaryEvent, TextDiff } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, muted, NO_ROOM, PANEL, press } from "./shared.ts"
 import { writeSummary } from "./summarize.ts"
@@ -13,7 +13,7 @@ import type { View } from "./view.ts"
 
 export type Draft = {
   text: string
-  change?: (text: string, cursor: number) => void
+  change?: (text: string, cursor: number, range?: TextDiff) => void
   readonly move?: DraftState["move"]
   readonly draftID?: string
   readonly editors?: string
@@ -245,13 +245,36 @@ function SummaryEditor(props: {
   const dimensions = useTerminalDimensions()
   const spacing = () => (dimensions().height >= 18 ? 1 : 0)
   let editor: TextareaRenderable
+  const index = (cell = editor.cursorOffset) => editor.editBuffer.cellOffsetToStringIndex(cell)
+  let typing: Pick<TextDiff, "start" | "remove"> | undefined
+  function changed() {
+    const range = typing
+    typing = undefined
+    const next = editor.plainText
+    if (next === draft.text && !range?.remove) return
+    const delta = next.length - draft.text.length
+    const edit = range && { ...range, insert: next.slice(range.start, range.start + range.remove + delta) }
+    draft.change?.(next, index(), edit)
+  }
+  function beforeInput(event: KeyEvent | PasteEvent) {
+    // OpenTUI can defer content callbacks until after a whole burst of keys.
+    changed()
+    if (event.defaultPrevented) return
+    if (
+      "sequence" in event &&
+      (event.ctrl || event.meta || event.super || event.hyper || event.sequence < " " || event.sequence === "\x7f")
+    )
+      return
+    const selection = editor.getSelection()
+    const start = index(selection?.start)
+    typing = { start, remove: index(selection?.end) - start }
+  }
   onCleanup(() => props.mount())
   createEffect(() => {
     const after = draft.text
     const before = editor.plainText
     if (before === after) return
-    const index = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
-    const moved = draft.move?.(index) ?? 0
+    const moved = draft.move?.(index()) ?? 0
     editor.setText(after)
     editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(moved)
   })
@@ -282,10 +305,9 @@ function SummaryEditor(props: {
         backgroundColor={ctx.theme.background.raised.high}
         focusedBackgroundColor={ctx.theme.background.raised.high}
         initialValue={draft.text}
-        onContentChange={() => {
-          if (editor.plainText !== draft.text)
-            draft.change?.(editor.plainText, editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset))
-        }}
+        onKeyDown={beforeInput}
+        onPaste={beforeInput}
+        onContentChange={changed}
         textColor={ctx.theme.text.base}
         focusedTextColor={ctx.theme.text.base}
         cursorColor={ctx.theme.text.base}
