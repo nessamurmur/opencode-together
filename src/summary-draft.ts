@@ -32,7 +32,7 @@ type Stored = {
 }
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
-type Position = { seats: Map<string, Seat>; cursor: Cursor; directory: string; implementation: typeof SharedText }
+type Position = { seats: Map<string, Seat>; cursor: Cursor; directory: string }
 const initialCursor = (): Cursor => ({ lifetime: randomUUID(), order: 0 })
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -102,20 +102,15 @@ export function summaryDrafts(
     if (seats) {
       if (pending) empty.delete(pending)
       let position = positions.get(room)
-      const { implementation } = rooms
-      const retained = position && cached?.doc instanceof position.implementation && cached.doc.ops
-      if (cached && !(cached.doc instanceof implementation)) {
-        // A queued edit can start after teardown and before the new module loads.
-        const doc = new implementation(cached.stored.log)
-        if (retained) doc.ops = retained
-        else position = undefined
+      if (cached && !(cached.doc instanceof rooms.implementation)) {
+        const doc = new rooms.implementation(cached.stored.log)
+        if (position?.seats === seats && cached.doc.ops) doc.ops = cached.doc.ops
         cached.doc = doc
       }
       if (position?.seats !== seats) {
-        position = { seats, directory, implementation, cursor: initialCursor() }
+        position = { seats, directory, cursor: initialCursor() }
         positions.set(room, position)
       }
-      position.implementation = implementation
       cursor = position.cursor
     } else {
       positions.delete(room)
