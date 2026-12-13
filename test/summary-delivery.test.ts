@@ -131,3 +131,83 @@ test("retrying an uncommitted edit emits one operation and replaying it emits no
   expect(ops).toHaveLength(1)
   expect(await d.since("")).toMatchObject({ ops })
 })
+
+test.failing("lost save proof", async () => {
+  await using d = await session()
+  const bo = await d.join(d.room, "Bo")
+  const empty = (await d.call("open", bo)) as Summary
+  const before = await d.snapshot(d.room)
+  expect(empty.text).toBe("")
+  const { set } = d.storage
+  d.storage.set = async (key, value) => {
+    await set(key, value)
+    throw new Error("lost acknowledgement")
+  }
+  await expect(d.update()).rejects.toThrow("lost acknowledgement")
+  d.storage.set = set
+
+  const saved = await d.snapshot(d.room)
+  const { draftID, version } = empty
+  const caught = (await d.call("catchUp", { ...bo, draftID, version })) as SummaryCatchUp
+  const retry = await d.update()
+  const retried = await d.snapshot(d.room)
+  const a = saved.summary
+  if (!a) throw new Error("Missing saved draft")
+  expect(a.text).toBe("A")
+  expect(a.version).not.toBe(version)
+  expect(retry).toMatchObject({ replayed: true, version: a.version, text: "A" })
+  expect(retried).toEqual(saved)
+  expect([saved.lifetime, caught.lifetime]).toEqual([before.lifetime, before.lifetime])
+
+  const b = await d.call("update", {
+    ...bo,
+    draftID,
+    version: a.version,
+    seq: 1,
+    diff: { start: 1, remove: 0, insert: "B" },
+  })
+  const last = d.summaries().at(-1)
+  await d.leave(bo)
+  expect(b).toMatchObject({ text: "AB" })
+  expect(last).toMatchObject({
+    lifetime: before.lifetime,
+    order: saved.order + 1,
+    op: { previousVersion: a.version, writer: { memberID: bo.memberID } },
+  })
+
+  const ops = "ops" in caught ? caught.ops : []
+  const next = before.order + 1
+  expect({ orders: [before.order, saved.order, caught.order], replayed: ops.length }).toEqual({
+    orders: [before.order, next, next],
+    replayed: 1,
+  })
+  expect(ops[0]).toMatchObject({
+    writer: { memberID: d.ada.memberID },
+    seq: 1,
+    previousVersion: version,
+    version: a.version,
+    ranges: [{ start: 0, remove: 0, insert: "A" }],
+  })
+})
+
+test("lost save proof control: throwing before the save advances nothing", async () => {
+  await using d = await session()
+  const bo = await d.join(d.room, "Bo")
+  const empty = (await d.call("open", bo)) as Summary
+  const before = await d.snapshot(d.room)
+  const { set } = d.storage
+  d.storage.set = async () => {
+    throw new Error("save failed")
+  }
+  await expect(d.update()).rejects.toThrow("save failed")
+  d.storage.set = set
+
+  expect(await d.snapshot(d.room)).toEqual(before)
+  const caught = await d.since("")
+  expect(caught).toMatchObject({ lifetime: before.lifetime, order: before.order })
+  if ("ops" in caught) expect(caught).toMatchObject({ ops: [], version: empty.version })
+  else expect(caught.summary).toEqual(empty)
+  expect(d.summaries().filter(({ op }) => op)).toHaveLength(0)
+  expect(await d.update()).toMatchObject({ text: "A", replayed: false })
+  await d.leave(bo)
+})
