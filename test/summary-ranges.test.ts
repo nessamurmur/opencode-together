@@ -5,6 +5,28 @@ import { retryUnavailable } from "../src/client.ts"
 import type { Joined, Snapshot, Summary, SummaryAck } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
+const seat = { room: "room", memberID: "ada", secret: "test" }
+const base = { draftID: "draft", version: "", text: "", update: "", editors: [] }
+const edit = { seq: 1, diff: { start: 0, remove: 0, insert: "A" } }
+const summary = { ...base, version: "v", text: "A" }
+const ack = { ...summary, memberID: seat.memberID, seq: edit.seq, committedVersion: 1, replayed: false }
+
+test.each([
+  ["legacy summary", summary],
+  ["missing seat", { ...ack, memberID: undefined }],
+  ["wrong seat", { ...ack, memberID: "bo" }],
+  ["missing sequence", { ...ack, seq: undefined }],
+  ["wrong sequence", { ...ack, seq: 2 }],
+  ["missing version", { ...ack, committedVersion: undefined }],
+  ["null version", { ...ack, committedVersion: null }],
+  ["string version", { ...ack, committedVersion: "1" }],
+  ["negative version", { ...ack, committedVersion: -1 }],
+  ["fractional version", { ...ack, committedVersion: 0.5 }],
+] as const)("saveSummaryEdit rejects a %s", async (_, reply) => {
+  const rpc = { update: async () => reply, snapshot: async () => ({}) }
+  await expect(saveSummaryEdit(rpc, seat, base, edit)).rejects.toMatchObject({ type: "unrecognized_server" })
+})
+
 if (Bun.which("opencode")) {
   test("OpenCode replays A, saves XAB and reopens the entire multi-range edit", async () => {
     await using server = botChatServer()
