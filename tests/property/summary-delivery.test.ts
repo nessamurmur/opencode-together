@@ -269,12 +269,20 @@ async function run(server: Server, tc: hegel.TestCase) {
   await server.leave(reader)
 }
 
-test("subscribers converge across room lifetimes, storage failures and stream gaps", () =>
-  hegel.testAsync(async (tc) => {
+test("subscribers converge across room lifetimes, storage failures and stream gaps", () => {
+  const closed = [{ seats: "stay", save: "saved", stream: "same turn", snapshot: false, insert: "A" }]
+  return new hegel.Hegel(async (tc) => {
     const server = await startRoom(0, async () => {})
     try {
       await run(server, tc)
     } finally {
       await server.stop()
     }
-  }))
+  })
+    .example(closed, "reject Send")
+    .example(closed, "lose Send", false)
+    .example(closed, "lose receipt", false)
+    .example(closed, "lose rollover", false)
+    .example(closed, "save rollover", true)
+    .run()
+})

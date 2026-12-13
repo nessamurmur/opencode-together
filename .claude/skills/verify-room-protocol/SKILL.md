@@ -116,7 +116,7 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first nine, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the remaining eleven, run `bun test tests/property/summary-delivery.test.ts`. Hegel should shrink each delivery failure to one step.
+Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first nine, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the remaining eleven, run `bun test tests/property/summary-delivery.test.ts`. Hegel runs the one-step regressions before generating new histories.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
