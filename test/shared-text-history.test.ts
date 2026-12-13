@@ -160,6 +160,57 @@ test("deleted insertions still reserve their IDs without exposing the deleted te
   )
 })
 
+test("a replacement arriving first cannot let a split emoji block a valid append", () => {
+  const { update } = raw("", 42, (text) => text.insert(0, "🦊"))
+  const replace = raw(update, 43, (text) => {
+    text.delete(0, 2)
+    text.insert(0, "B")
+  })
+  const append = raw(update, 42, (text) => text.insert(2, "!"))
+  for (const split of [
+    raw(update, 44, (text) => text.insert(1, "?")),
+    raw(update, 44, (text) => text.delete(0, 1)),
+    raw(update, 44, (text) => text.delete(1, 1)),
+  ]) {
+    const server = draft()
+    server.edit(ada, replace)
+    server.reject(bo, split)
+    expect(draft(server.log).edit(cy, append).text).toBe("!B")
+  }
+})
+
+test("a snapshot of intact replacement characters disambiguates later edits between them", () => {
+  const original = raw("", 42, (text) => text.insert(0, "��"))
+  const server = draft()
+  server.edit(
+    ada,
+    raw(original.update, 43, (text) => text.delete(0, 2)),
+  )
+  const insert = raw(original.update, 44, (text) => text.insert(1, "!"))
+  server.reject(bo, insert)
+  server.edit(cy, original)
+  expect(draft(server.log).edit(bo, insert).text).toBe("!")
+})
+
+test("a raw delta cannot split an emoji recovered after deletion", () => {
+  const original = raw("", 42, (text) => text.insert(0, "🦊"))
+  const server = draft()
+  const deletion = raw(original.update, 43, (text) => text.delete(0, 2))
+  server.edit(ada, deletion)
+  server.edit(bo, original)
+  const client = new Y.Doc()
+  Y.applyUpdate(client, Buffer.from(original.update, "base64"))
+  client.clientID = 44
+  let update = ""
+  client.on("update", (delta) => {
+    update = Buffer.from(delta).toString("base64")
+  })
+  client.getText("text").insert(1, "?")
+  client.destroy()
+  expect(update).not.toBe("")
+  draft(server.log).reject(cy, { update })
+})
+
 test("the server refuses raw edits inside an emoji", () =>
   withDraft(async (joinRoom) => {
     const client = await joinRoom()

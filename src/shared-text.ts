@@ -85,10 +85,31 @@ function characters(item: Item, start: number, end: number) {
   return item.content.str?.slice(start - item.id.clock, end - item.id.clock)
 }
 
+// Yjs replaces both halves of a split surrogate with U+FFFD. A deletion can hide either half.
+function ambiguousSplit(doc: Y.Doc, items: Item[], known: Recovered) {
+  for (let i = 1; i < items.length; i++) {
+    const left = items[i - 1]
+    const right = items[i]
+    const { client, clock } = right.id
+    if (left.id.client !== client || left.id.clock + left.length !== clock) continue
+    const endsWithReplacement = left.content.str?.endsWith("�")
+    const startsWithReplacement = right.content.str?.startsWith("�")
+    const split =
+      (endsWithReplacement && (startsWithReplacement || right.content instanceof Y.ContentDeleted)) ||
+      (startsWithReplacement && left.content instanceof Y.ContentDeleted)
+    if (!split) continue
+    if (known[`${client}:${clock - 1}`] !== undefined || known[`${client}:${clock}`] !== undefined) continue
+    if (clock >= Y.getState(doc.store, client)) continue
+    const original = Y.getItem(doc.store, right.id)
+    if (original.content instanceof Y.ContentDeleted && original.id.clock < clock) return true
+  }
+  return false
+}
+
 // Yjs may split or coalesce the same run differently on each replica.
 // Shared clocks must agree on position and on any characters both copies retain.
-function compatible(doc: Y.Doc, update: Uint8Array, known: Recovered, learned: Recovered) {
-  for (const item of Y.decodeUpdate(update).structs) {
+function compatible(doc: Y.Doc, items: Item[], known: Recovered, learned: Recovered) {
+  for (const item of items) {
     if (item.parentSub !== null || (item.parent !== null && item.parent !== "text")) return false
     const { client, clock } = item.id
     for (let pos = clock; pos < clock + item.length; ) {
@@ -98,6 +119,10 @@ function compatible(doc: Y.Doc, update: Uint8Array, known: Recovered, learned: R
       const end = Math.min(clock + item.length, other.id.clock + other.length)
       if (item.content instanceof Y.ContentDeleted) {
         if (!other.deleted) return false
+        if (end < clock + item.length) {
+          const unit = known[`${client}:${end}`]
+          if (unit >= 0xdc00 && unit <= 0xdfff) return false
+        }
       } else if (item.content.str === undefined) {
         return false
       } else if (other.content instanceof Y.ContentDeleted) {
@@ -222,8 +247,10 @@ export class SharedText {
       if (next.store.pendingStructs || next.store.pendingDs || next.share.size !== 1) return undefined
       if (text.length !== text.toString().length) return undefined
       const learned: Recovered = {}
-      if (!compatible(next, bytes, this.recovered, learned) || !compatible(next, before, this.recovered, learned))
-        return undefined
+      const { structs } = Y.decodeUpdate(bytes)
+      if (ambiguousSplit(this.doc, structs, this.recovered)) return undefined
+      if (!compatible(next, structs, this.recovered, learned)) return undefined
+      if (!compatible(next, Y.decodeUpdate(before).structs, this.recovered, learned)) return undefined
       if (Object.keys(learned).length) {
         Object.assign(this.recovered, learned)
         result.recovered = learned
