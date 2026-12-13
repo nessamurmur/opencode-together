@@ -44,6 +44,8 @@ type Rooms = {
   live: WeakMap<Map<string, Seat>, Draft>
   positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
+  owners?: Map<RoomKey, string>
+  sweeps?: Map<string, (room: RoomKey) => Promise<void>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap(), implementation: SharedText }
@@ -51,7 +53,9 @@ const rooms = shared[key]
 rooms.editors ??= new Map()
 rooms.positions ??= new Map()
 rooms.empty ??= new WeakMap()
-const { queue, live, editors, positions, empty } = rooms
+rooms.owners ??= new Map()
+rooms.sweeps ??= new Map()
+const { queue, live, editors, positions, empty, owners, sweeps } = rooms
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -109,12 +113,14 @@ export function summaryDrafts(
         cached.doc = doc
       }
       if (position?.seats !== seats) {
-        position = { seats, directory, cursor: initialCursor() }
+        if (!owners.has(room)) owners.set(room, directory)
+        position = { seats, directory: owners.get(room) ?? directory, cursor: initialCursor() }
         positions.set(room, position)
       }
       cursor = position.cursor
     } else {
       positions.delete(room)
+      owners.delete(room)
       cursor = (current && empty.get(current)) ?? (pending && empty.get(pending)) ?? initialCursor()
       if (current) empty.set(current, cursor)
       if (pending) empty.set(pending, cursor)
@@ -273,7 +279,7 @@ export function summaryDrafts(
     act,
     stop() {
       for (const [room, position] of positions) {
-        if (position.directory !== directory) continue
+        if (owners.get(room) !== directory) continue
         positions.delete(room)
         const cached = live.get(position.seats)
         // Queued requests can already hold a reference to this document.
@@ -294,6 +300,13 @@ export function summaryDrafts(
         const draft = await load(room)
         if (draft && !draft.stored.sent) await announce(room, draft)
       })
+    },
+    own(announce: (room: RoomKey) => Promise<void>) {
+      sweeps.set(directory, announce)
+    },
+    sweep(room: RoomKey) {
+      const owner = (owners.has(room) ? owners.get(room) : directory) ?? directory
+      return sweeps.get(owner)?.(room)
     },
     snapshot: (room: RoomKey) =>
       serial(room, async () => {

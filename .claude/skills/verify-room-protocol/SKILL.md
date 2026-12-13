@@ -23,7 +23,7 @@ Run them from the repo root after `bun install --frozen-lockfile`. CI runs all f
 
 - `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
 - `bun test`: `0 fail`. Check skipped tests against the environment guidance below.
-- `tla/check.sh`: six `Model checking completed. No error has been found.`, 17 `OK: TLC caught the mutant`, exit 0. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures.
+- `tla/check.sh`: eight `Model checking completed. No error has been found.`, 23 `OK: TLC caught the mutant`, exit 0. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures. `LifetimeOwnerCurrent.tla` reproduces a foreign sweep that omits a summary event and one that keeps the previous lifetime.
 - `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
 
 ## Which checks a change needs
@@ -125,7 +125,7 @@ The server keeps up to 64 operations in memory. A reload or loss of the last sea
 
 A lost storage acknowledgement clears operation history. A lost RPC reply leaves it intact. In both cases, the server replays the same committed sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
 
-Check all fourteen server mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
+Check all sixteen server mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
@@ -145,6 +145,8 @@ sed -i '/^    prune:/,/return serial/{ /^      stamp(room)$/d; }' src/summary-dr
 sed -i 's/ && positions.get(room) === saving//' src/summary-draft.ts # reload race with a held
 sed -i '/^      positions.delete(room)$/d' src/summary-draft.ts # owner entries never
 sed -i '/if (cached && !(cached.doc instanceof rooms.implementation)) {/a\        position = undefined' src/summary-draft.ts # another project loads
+sed -i 's/const owner = (owners.has(room) ? owners.get(room) : directory) ?? directory/owners.set(room, directory); const owner = directory/' src/summary-draft.ts # foreign sweep then reload
+sed -i '/owners.get(room) !== directory/d' src/summary-draft.ts # foreign sweep then reload of the sweeping
 ```
 
 ## Keeping this skill true

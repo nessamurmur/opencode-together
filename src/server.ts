@@ -169,8 +169,9 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         },
       })
 
+      summaries.own(announce)
       const sweep = setInterval(() => {
-        for (const room of expire(presence, now())) void announce(room)
+        for (const room of expire(presence, now())) void summaries.sweep(room)
       }, sweepMs)
       // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
       const chatSweep = setInterval(async () => {

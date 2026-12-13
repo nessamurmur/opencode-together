@@ -1,6 +1,6 @@
 # Shared summary API
 
-Together's `join` method returns the `memberID` and `secret` that `open` accepts with `room`. Both methods use the session's location. The draft includes `draftID`, `version`, `text`, `editors`, and a read-only Yjs `update`.
+Together's `join` method returns the `memberID` and `secret` that `open` accepts with `room`. The draft includes `draftID`, `version`, `text`, `editors`, and a read-only Yjs `update`.
 
 ## Edit one version
 
@@ -21,7 +21,7 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 Summary and presence events, room snapshots, and catch-up replies carry a room lifetime ID (`lifetime`) and an `order` within that lifetime. Each summary event includes the full draft. Every draft snapshot includes its `version`.
 
-Only events in an occupied room advance the order. Reloading the room's plugin or losing the last seat starts a new lifetime. Loading another project's plugin copy preserves the room's lifetime and edit history. If all seats expire between the presence event and the join snapshot, the snapshot has a new lifetime at order zero if the roster remains empty. Once an empty room has no queued work, a later snapshot can have a fresh ID.
+Only events in an occupied room advance the order. Reloading the room's plugin or losing the last seat starts a new lifetime. Loading another project's plugin copy preserves the room's lifetime and edit history. These rules describe one OpenCode process. The server is the only writer to storage. Several OpenCode processes at once are outside this description. If all seats expire between the presence event and the join snapshot, the snapshot has a new lifetime at order zero if the roster remains empty. Once an empty room has no queued work, a later snapshot can have a fresh ID.
 
 Each live or replayed `op` includes the writer, the draft's `previousVersion` immediately before the edit, the resulting `version`, and the effective UTF-16 `ranges`. The operation also includes `seq` and `requestID` when supplied. Every listener can see the optional `requestID`.
 
@@ -31,7 +31,7 @@ If storage saves an edit but loses the acknowledgement, the server releases the 
 
 ## Catch-up
 
-`catchUp` requires `room`, `memberID`, `secret`, `draftID`, and `version`. The server reads the lifetime, order, roster, and operations together. For a live draft with retained history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. If the draft exists but the history is incomplete, the reply contains a snapshot with the current members.
+`catchUp` requires `room`, `memberID`, `secret`, `draftID`, and `version`. The server reads the lifetime, order, roster, and operations together. For a live draft with retained history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. Requesting the current version with retained history returns `ops: []`. If the draft exists but the history is incomplete, the reply contains a snapshot with the current members.
 
 The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, a lost storage acknowledgement, a plugin reload, or loss of the last seat clears that history. Losing the RPC reply after storage acknowledges the save leaves the history intact.
 
