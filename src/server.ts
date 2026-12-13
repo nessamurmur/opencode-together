@@ -152,7 +152,12 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (result === "not_member") return error(result, "Not in this room; join again")
           if (result === "draft_sent") return error(result, "Start a new draft and keep your edit")
           if (result === "version_mismatch") return error(result, upgrade)
-          return result === "invalid_update" ? error(result, "Expected a valid range on a known version") : result
+          if (result === "request_id_conflict") return error(result, "This sequence number belongs to a different edit")
+          if (result === "request_expired") return error(result, "This sequence number expired. Refresh the draft")
+          if (result === "stale_base") return error(result, "Refresh the draft and rebase your edit")
+          return result === "invalid_update"
+            ? error(result, "Check the ranges and base version. Identified edits require a valid sequence number")
+            : result
         },
         send: async (input, { error }) => {
           const result = await summaries.act("send", input)

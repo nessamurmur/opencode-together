@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
-import type { DraftRequest, TextDiff } from "./rpc.ts"
+import type { DraftChange, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
 export type TextUpdate = { version: string; update: string; request?: string }
@@ -17,11 +17,21 @@ declare module "../vendor/yjs/yjs.cjs" {
   function getState(store: Y.Doc["store"], clientID: number): number
 }
 
-function requestID(seat: Seat, change: TextChange) {
+function ranges(diff: DraftChange["diff"]) {
+  return Array.isArray(diff) ? diff : [diff]
+}
+
+export function fingerprint(seat: Seat, change: DraftChange) {
   if ("update" in change || !change.diff) return undefined
-  const { version, diff } = change
-  // Keep the trailing null so retries match range edits in older logs.
-  const request = [seat.member.memberID, version, diff.start, diff.remove, diff.insert, null]
+  const { version, seq, expectedVersion } = change
+  const edits = ranges(change.diff)
+  if (!edits.length || edits.some((edit) => !edit)) return undefined
+  const tuples = edits.map(({ start, remove, insert }) => [start, remove, insert])
+  // Keep the trailing null so retries match single ranges in older logs.
+  const request =
+    seq === undefined && tuples.length === 1
+      ? [seat.member.memberID, version, ...tuples[0], null]
+      : [seat.member.memberID, version, seq, expectedVersion, tuples]
   return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
@@ -47,19 +57,30 @@ function transaction(doc: Y.Doc, change: () => void) {
   }
 }
 
-function valid(text: string, { start, remove, insert }: TextDiff) {
-  const end = start + remove
-  return (
-    Number.isInteger(start) &&
-    Number.isInteger(remove) &&
-    start >= 0 &&
-    remove >= 0 &&
-    end <= text.length &&
-    text.slice(0, start).isWellFormed() &&
-    text.slice(end).isWellFormed() &&
-    typeof insert === "string" &&
-    insert.isWellFormed()
-  )
+function boundary(text: string, offset: number) {
+  return (text.codePointAt(offset - 1) ?? 0) <= 0xffff
+}
+
+function valid(text: string, edits: TextDiff[]) {
+  let end = 0
+  let inserted = 0
+  for (const { start, remove, insert } of edits) {
+    if (!Number.isInteger(start) || !Number.isInteger(remove) || start < end || remove < 0) return false
+    end = start + remove
+    if (end > text.length || !boundary(text, start) || !boundary(text, end)) return false
+    if (typeof insert !== "string" || !insert.isWellFormed()) return false
+    inserted += [...insert].length
+    if (inserted > 65_536) return false
+  }
+  return true
+}
+
+function applyRanges(doc: Y.Doc, edits: TextDiff[]) {
+  const text = doc.getText("text")
+  for (const { start, remove, insert } of edits.toReversed()) {
+    if (insert) text.insert(start + remove, insert)
+    if (remove) text.delete(start, remove)
+  }
 }
 
 export class SharedText {
@@ -79,53 +100,64 @@ export class SharedText {
   }
 
   apply(seat: Seat, change: TextChange) {
-    const id = requestID(seat, change)
+    const id = fingerprint(seat, change)
     if (!id || !this.merge(this.views.get(seat) ?? this.empty, change, id)) return undefined
     const { text, version } = this.current
     this.views.set(seat, this.current)
     return { text, version }
   }
 
-  append(log: TextUpdate[], seat: Seat, change: TextChange & Pick<DraftRequest, "expectedVersion">) {
-    const id = requestID(seat, change)
+  append(log: TextUpdate[], seat: Seat, change: DraftChange): TextUpdate[] | undefined
+  append(
+    log: TextUpdate[],
+    seat: Seat,
+    change: DraftChange,
+    id: string,
+    horizon?: number,
+  ): TextUpdate[] | undefined | "stale_base"
+  append(log: TextUpdate[], seat: Seat, change: DraftChange, id = fingerprint(seat, change), horizon = 0) {
     if (!id) return undefined
-    if (log.some((entry) => (entry.request ?? entry.version) === id)) return log
+    if (change.seq === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
 
     const previous = this.current
     let base = previous
     if (change.version !== base.version) {
       const end = log.findIndex((entry) => entry.version === change.version) + 1
+      if (!end && change.version !== "") return undefined
+      if (change.seq !== undefined && end < horizon) return "stale_base"
       base = end ? new SharedText(log.slice(0, end)).current : this.empty
     }
     const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
     if (!result.delta) return log
     const last = log.at(-1)
-    if (last && !last.request) {
+    // Older logs stored the request hash in place of the snapshot version.
+    if (last && last.request === undefined && last.version !== previous.version) {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
     const update = Buffer.from(result.delta).toString("base64")
-    return [...log, { version: this.current.version, request: id, update }]
+    const entry: TextUpdate = { version: this.current.version, update }
+    if (change.seq === undefined) entry.request = id
+    return [...log, entry]
   }
 
-  private merge(base: Version, { version, diff }: TextChange, id: string, expectedVersion = this.current.version) {
-    if (version !== base.version || !valid(base.text, diff)) return undefined
+  private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
+    const edits = ranges(diff)
+    if (version !== base.version || !valid(base.text, edits)) return undefined
     if (expectedVersion !== this.current.version) return {}
     // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
     const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
-    if (diff.insert && Y.getState(this.doc.store, client)) return undefined
-    const result = transaction(this.doc, () => this.edit(base, diff, client))
+    if (edits.some((edit) => edit.insert) && Y.getState(this.doc.store, client)) return undefined
+    const result = transaction(this.doc, () => this.edit(base, edits, client))
     if (result.delta) this.current = snapshot(this.doc)
     return result
   }
 
-  private edit(base: Version, { start, remove, insert }: TextDiff, client: number) {
+  private edit(base: Version, edits: TextDiff[], client: number) {
     const target = base === this.current ? this.doc : new Y.Doc()
     if (target !== this.doc) Y.applyUpdate(target, base.state)
-    const text = target.getText("text")
     target.clientID = client
-    if (insert) text.insert(start + remove, insert)
-    if (remove) text.delete(start, remove)
+    applyRanges(target, edits)
     if (target !== this.doc) {
       Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(target))
       target.destroy()

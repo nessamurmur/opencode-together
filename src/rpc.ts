@@ -12,6 +12,14 @@ export type DraftRequest = { draftID: string; expectedVersion?: string }
 
 export type TextDiff = { start: number; remove: number; insert: string }
 
+export type DraftChange = {
+  version: string
+  diff: TextDiff | TextDiff[]
+  seq?: number
+  requestID?: string
+  expectedVersion?: string
+}
+
 // Compare whole code points, then count UTF-16 units for Y.Text.
 export function diff(before: string, after: string): TextDiff {
   const a = [...before]
@@ -58,6 +66,14 @@ export type Summary = {
   readonly sentBy?: Member
 }
 
+export type SummaryAck = Summary & {
+  readonly memberID: string
+  readonly seq: number
+  readonly requestID?: string
+  readonly replayed: boolean
+  readonly committedVersion: number | null
+}
+
 export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary }
 
 export type Snapshot = {
@@ -94,7 +110,15 @@ const chunk = { type: "string", maxLength: 65_536 } as const
 const offset = { type: "number" } as const
 const draft = { ...seat, draftID: string }
 const conditionalDraft = { ...draft, expectedVersion: string }
-const change = { version: string, diff: input({ start: offset, remove: offset, insert: chunk }) }
+const range = input({ start: offset, remove: offset, insert: chunk })
+const change = { version: string, diff: range }
+const draftChange = {
+  version: string,
+  diff: { anyOf: [range, { type: "array", items: range }] },
+  expectedVersion: string,
+  seq: { type: "number" },
+  requestID: { type: "string", minLength: 1, maxLength: 128 },
+}
 // Let the handler return version_mismatch even when an old client also sends a malformed diff.
 const legacy = { required: ["update"] } as const
 // A Standard Schema rather than JSON Schema so that `error(name, message)` needs no data argument.
@@ -127,10 +151,16 @@ export const Together = Rpc.define({
     update: {
       input: {
         ...input(draft),
-        anyOf: [legacy, { properties: { ...change, expectedVersion: string }, required: Object.keys(change) }],
+        anyOf: [legacy, { properties: draftChange, required: Object.keys(change) }],
       },
       output: object,
-      errors: { ...draftErrors, ...editErrors },
+      errors: {
+        ...draftErrors,
+        ...editErrors,
+        request_id_conflict: noData,
+        request_expired: noData,
+        stale_base: noData,
+      },
     },
     send: {
       input: { type: "object", properties: conditionalDraft, required: Object.keys(draft) },
