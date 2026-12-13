@@ -27,6 +27,12 @@ async function draft() {
     draftID,
     prompts,
     update,
+    async noOps(version: string, count: number) {
+      for (let i = 0; i < count; i++) {
+        const ack = await update(bo, { version, diff: range(0, 0, ""), requestID: String(i) })
+        expect(ack.committedVersion).toBe(version)
+      }
+    },
     async snapshot() {
       const { summary } = await server.snapshot(room)
       if (!summary) throw new Error("Missing draft")
@@ -203,6 +209,51 @@ test("request IDs belong to one draft and member and cover the base, condition a
   expect(await d.update(d.ada, { ...input, draftID: next.draftID })).toMatchObject({ text: "A", replayed: false })
 })
 
+test("Ada cannot reuse an ID for B after Bo evicts the reply for A", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const first = await d.update(d.ada, input)
+  await d.noOps(first.version, 64)
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+  const changed = { ...input, diff: range(0, 0, "B") }
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.snapshot()).toMatchObject({ text: "A", version: first.version })
+})
+
+test("evicted request IDs distinguish exact retries from changed edits", () =>
+  hegel.testAsync(async (tc) => {
+    const requestID = String(tc.draw(gs.integers({ minValue: 0, maxValue: 63 })))
+    const insert = tc.draw(text)
+    const count = tc.draw(gs.integers({ minValue: 64, maxValue: 319 }))
+    await using d = await draft()
+    const input = { version: "", diff: range(0, 0, insert), requestID }
+    const first = await d.update(d.ada, input)
+    await d.noOps(first.version, count)
+    const before = await d.snapshot()
+    const events = d.server.events.length
+    for (const change of [{ diff: range(0, 0, `${insert}!`) }, { expectedVersion: "" }]) {
+      expect(await d.update(d.ada, { ...input, ...change })).toMatchObject({ type: "request_id_conflict" })
+    }
+    expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+    expect(await d.snapshot()).toEqual(before)
+    expect(d.server.events).toHaveLength(events)
+  }))
+
+test("after 320 newer requests only exact retries of logged edits still expire", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const first = await d.update(d.ada, input)
+  const missed = { ...input, expectedVersion: "", requestID: "miss" }
+  expect((await d.update(d.ada, missed)).committedVersion).toBeNull()
+  await d.noOps(first.version, 319)
+  expect(await d.update(d.ada, missed)).toMatchObject({ type: "request_expired" })
+  const changed = { requestID: "miss", diff: range(1, 0, "B"), version: first.version }
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+  await d.update(d.bo, { ...input, requestID: "last", diff: range(0, 0, "") })
+  expect(await d.update(d.ada, changed)).toMatchObject({ text: "AB", replayed: false })
+})
+
 test("the last 64 identified replies include no-ops and missed conditions", async () => {
   await using d = await draft()
   const input = { version: "", diff: range(0, 0, "A"), requestID: "first" }
@@ -210,10 +261,7 @@ test("the last 64 identified replies include no-ops and missed conditions", asyn
   const stale = { ...input, expectedVersion: "", requestID: "conditional" }
   const missed = await d.update(d.ada, stale)
   expect(missed.committedVersion).toBeNull()
-  for (let i = 0; i < 62; i++) {
-    const ack = await d.update(d.bo, { version: first.version, diff: range(0, 0, ""), requestID: String(i) })
-    expect(ack.committedVersion).toBe(first.version)
-  }
+  await d.noOps(first.version, 62)
   expect(await d.update(d.ada, input)).toEqual({ ...first, replayed: true })
   await d.update(d.bo, { version: first.version, diff: range(1, 0, "B"), requestID: "last" })
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
