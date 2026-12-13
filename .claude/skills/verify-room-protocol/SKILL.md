@@ -54,8 +54,8 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. Each live state survives normalization and restart with the same horizon, replies and seat counters.                                                |
-| `summary-load.test.ts`             | Reload bounds replay operations and replies independently at 64. Broken history forces a snapshot. Reloading twice and retrying a fresh write preserve the saved state.                                      |
+| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. Each live state survives normalization and restart with the same horizon, replies and seat counters.                   |
+| `summary-load.test.ts`             | Reload bounds replay operations and replies independently at 64. Broken history forces a snapshot. Reloading twice and retrying a fresh write preserve the saved state.                           |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
@@ -118,23 +118,23 @@ With OpenCode 2.5.1 installed, run `bun test test/summary-ranges.test.ts -t SQLi
 
 In a scratch copy, make one change at a time in `src/summary-draft.ts` unless the row names `SharedText`. Run `bun test tests/property/summary-load.test.ts -t 'loading arbitrary'` after each change. Hegel should shrink each failure.
 
-| Change | Counterexample |
-| --- | --- |
-| Return `snapshotAt` from `historyStart` | 65 edits, no replies |
-| Return all of `ordered` from `newest` | 64 replies plus a fresh write |
-| In `retain`, set `horizon` to `start` | First edit on an empty draft |
-| Replace the maximum in `counters.set` with `seq` | Saved counter 2, reply 1 |
-| In `normalize`, raise the returned horizon to at least `(persisted.horizon ?? 0) + 1` | Empty draft changes on the second load |
-| In `replayHistory`, replace `start` with zero in the maximum | 65 saved operations |
-| In `SharedText.validHistory`, omit the `op.previousVersion` check | Second operation names the empty draft |
-| For an out-of-range `snapshotAt`, return `retain({ ...persisted, snapshotAt: 0 })` | Two edits and a boundary at 3 |
+| Change                                                                                                             | Counterexample                                                              |
+| ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Return `snapshotAt` from `historyStart`                                                                            | 65 edits, no replies                                                        |
+| Return all of `ordered` from `newest`                                                                              | 64 replies plus a fresh write                                               |
+| In `retain`, set `horizon` to `start`                                                                              | First edit on an empty draft                                                |
+| Replace the maximum in `counters.set` with `seq`                                                                   | Saved counter 2, reply 1                                                    |
+| In `normalize`, raise the returned horizon to at least `(persisted.horizon ?? 0) + 1`                              | Empty draft changes on the second load                                      |
+| In `replayHistory`, replace `start` with zero in the maximum                                                       | 65 saved operations                                                         |
+| In `SharedText.validHistory`, omit the `op.previousVersion` check                                                  | Second operation names the empty draft                                      |
+| For an out-of-range `snapshotAt`, return `retain({ ...persisted, snapshotAt: 0 })`                                 | Two edits and a boundary at 3                                               |
 | In `SharedText.validHistory`, replace `!changed` with `log.slice(0, i).some((entry) => entry.version === version)` | 65 edits and a duplicate with a legacy hash. Retry 2 returns one character. |
 
 For these changes, run `bun test tests/property/summary-ranges.test.ts -t 'live draft operations'`. Make each change after `update` computes `next`.
 
-| Change | Counterexample |
-| --- | --- |
-| Set `next.horizon = stored.horizon` | First edit on an empty draft |
+| Change                                                                     | Counterexample               |
+| -------------------------------------------------------------------------- | ---------------------------- |
+| Set `next.horizon = stored.horizon`                                        | First edit on an empty draft |
 | Delete keys from `next.highest` for seats absent from `presence.get(room)` | Edit, leave and rejoin, edit |
 
 ## Keeping this skill true
