@@ -49,7 +49,7 @@ class Ranges {
       return
     }
     let last = this.edits.at(-1)
-    if (!last || last.start + last.remove !== this.pos) {
+    if (!last || last.start + last.remove !== this.pos || (typeof part === "number" && last.insert)) {
       last = { start: this.pos, remove: 0, insert: "" }
       this.edits.push(last)
     }
@@ -197,21 +197,25 @@ export class SummaryOT {
     return null
   }
 
-  // Disjoint edits travel right to left. Retained text between them belongs to
-  // its original writer and must never become part of a new insertion.
+  // Commit replacements left to right so deleting the second range cannot
+  // collapse an interior insertion onto the first replacement's end.
   private schedule(op: Op, buffer: Op = []): Edit | null {
-    const last = op.at(-1)
-    if (!last) {
+    if (!op.length) {
       this.pending = null
       return buffer.length ? this.schedule(buffer) : null
     }
     const { draftID, version } = this.base
-    const { start, remove, insert } = last
+    const index = Math.max(
+      0,
+      op.findIndex((part) => part.insert),
+    )
+    const { start, remove, insert } = op[index]
     const length = cut(insert)
     const diff = { start, remove, insert: insert.slice(0, length) }
     const request = { draftID, version, expectedVersion: version, diff }
-    const rest = op.slice(0, -1)
+    const rest = op.slice(0, index)
     if (length < insert.length) rest.push({ start: start + length, remove: 0, insert: insert.slice(length) })
+    for (const part of op.slice(index + 1)) rest.push({ ...part, start: part.start + length - remove })
     this.pending = { request, buffer: compose(rest, buffer) }
     return request
   }

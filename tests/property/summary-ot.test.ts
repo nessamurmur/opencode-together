@@ -92,27 +92,47 @@ function session(size: number, base: string, delayUploads: boolean) {
   }
 }
 
+function everyDelivery(base: string, edits: TextDiff[][]) {
+  const results = new Set<string>()
+  for (let first = 0; first < edits.length; first++) {
+    const orders: number[][] = [[]]
+    while (orders.length) {
+      const order = orders.pop() ?? []
+      const room = session(edits.length, base, false)
+      for (let i = 0; i < edits.length; i++) {
+        const writer = (first + i) % edits.length
+        for (const change of edits[writer]) room.local(writer, change)
+      }
+      for (const index of order) room.deliver(index)
+      while (room.pending.length) {
+        for (let i = 1; i < room.pending.length; i++) orders.push([...order, i])
+        order.push(0)
+        room.deliver(0)
+      }
+      room.check()
+      results.add(room.clients[0].text)
+    }
+  }
+  return [...results]
+}
+
+test("adjacent replacements keep distinct insertion points", () => {
+  const results = everyDelivery("dogcat", [
+    [
+      { start: 6, remove: 0, insert: "." },
+      { start: 0, remove: 3, insert: "DOG" },
+      { start: 3, remove: 3, insert: "CAT" },
+    ],
+    [{ start: 4, remove: 0, insert: "!" }],
+  ])
+  expect(results).toEqual(["DOG!CAT."])
+})
+
 for (const size of [2, 3]) {
   test(`${size} members converge in every delivery order of acknowledgements and remote edits`, () => {
-    for (let first = 0; first < size; first++) {
-      const orders: number[][] = [[]]
-      while (orders.length) {
-        const order = orders.pop() ?? []
-        const room = session(size, "ab", false)
-        for (let i = 0; i < size; i++) {
-          const writer = (first + i) % size
-          room.local(writer, { start: writer, remove: 0, insert: "XYZ"[writer] })
-        }
-        if (size === 2) room.local(0, { start: 1, remove: 2, insert: "Q" })
-        for (const index of order) room.deliver(index)
-        while (room.pending.length) {
-          for (let i = 1; i < room.pending.length; i++) orders.push([...order, i])
-          order.push(0)
-          room.deliver(0)
-        }
-        room.check()
-      }
-    }
+    const edits = Array.from({ length: size }, (_, start) => [{ start, remove: 0, insert: "XYZ"[start] }])
+    if (size === 2) edits[0].push({ start: 1, remove: 2, insert: "Q" })
+    everyDelivery("ab", edits)
   })
 
   test(`${size} members converge, keep each surviving insertion once and never restore deleted text`, () =>
