@@ -1,8 +1,8 @@
 import type { Credentials } from "./presence.ts"
-import type { Member, Summary, SummaryAck, TextDiff } from "./rpc.ts"
+import type { DraftChange, DraftRequest, Member, Summary, SummaryAck, TextDiff } from "./rpc.ts"
 
 /** Disjoint ranges in ascending order on the same input. Apply right to left. */
-export type Op = TextDiff[]
+export type Op = Readonly<TextDiff>[]
 
 // Like SharedText, insert replacements at the end of the deleted range.
 class Components {
@@ -37,7 +37,7 @@ class Components {
 }
 
 class Ranges {
-  edits: Op = []
+  edits: TextDiff[] = []
   private pos = 0
 
   write(part: number | string) {
@@ -103,52 +103,53 @@ function compose(a: Op, b: Op): Op {
 }
 
 type View = Summary | SummaryAck
+export type SummaryCredentials = Credentials & Partial<Record<keyof (DraftRequest & DraftChange), never>>
 type Input = Readonly<Credentials & Remote & { draftID: string; expectedVersion: string; seq: number }>
 export type Selection = { anchor: number; head: number }
 type Remote = { diff: Op; version: string }
 
 function member(m: Member) {
-  return (
-    m &&
-    Object.keys(m).length === 5 &&
-    [m.memberID, m.name, m.initial, m.icon, m.colour?.dark, m.colour?.light].every((v) => typeof v === "string") &&
-    Object.keys(m.colour).length === 2
-  )
+  if (!m || Object.keys(m).length !== 5 || !m.colour || Object.keys(m.colour).length !== 2) return false
+  return [m.memberID, m.name, m.initial, m.icon, m.colour.dark, m.colour.light].every((v) => typeof v === "string")
 }
 
 const nonempty = (s: unknown) => typeof s === "string" && !!s
 function valid(a: Partial<SummaryAck>) {
   if (!a || !nonempty(a.draftID) || typeof a.version !== "string" || typeof a.text !== "string") return false
   if (!nonempty(a.update) || !Array.isArray(a.editors) || !a.editors.every(member)) return false
-  const n = a.committedVersion
-  const fields = Object.keys(a).length
+  if ("sentBy" in a && (!a.sentBy || !member(a.sentBy))) return false
+  const fields = Object.keys(a).length - Number("sentBy" in a)
   if (!("committedVersion" in a)) return fields === 5 && (!!a.version || !a.text)
-  if (fields !== 9 || !nonempty(a.memberID) || !Number.isSafeInteger(a.seq) || typeof a.replayed !== "boolean")
-    return false
+  if ("requestID" in a && typeof a.requestID !== "string") return false
+  if (fields !== 9 + Number("requestID" in a) || !nonempty(a.memberID)) return false
+  if (!Number.isSafeInteger(a.seq) || typeof a.replayed !== "boolean") return false
+  const n = a.committedVersion
   return !!a.version && (n === null || (typeof n === "number" && Number.isInteger(n) && n > 0 && n < 2 ** 32))
 }
 
-function readBase(view: View, floor = Number(!!view.version), exact = !view.version) {
-  const { version, text, draftID } = view
-  const count = "committedVersion" in view ? view.committedVersion : null
-  if (!valid(view) || (!version && floor) || (count != null && (count < floor || (exact && count !== floor))))
-    return null
-  return { version, text, draftID, minimum: count ?? floor, known: exact || count != null }
+type Kind = "read" | "rollover" | "step"
+export type Stamp = { draftID: string; version: string; order: number; minimum: number; known: boolean }
+type Base = Stamp & { text: string; seen: Set<string>; retired: Set<string> }
+
+/** Compare reads in source order, never by UUID or hash. An opaque open supplies
+ * only a lower bound. The first accepted count pins every subsequent step. */
+export function isNewer(held: Omit<Base, "text"> | undefined, next: Stamp, kind: Kind = "read") {
+  if (!held) return true
+  if (kind !== "step" && next.order <= held.order) return false
+  if (kind === "rollover") return next.draftID !== held.draftID && !held.retired.has(next.draftID)
+  if (next.draftID !== held.draftID || next.version === held.version || held.seen.has(next.version)) return false
+  return kind === "step" && held.known ? next.minimum === held.minimum + 1 : next.minimum > held.minimum
 }
 
-type Base = NonNullable<ReturnType<typeof readBase>>
-function decodeAck(raw: unknown, request: Input, base: Base) {
-  if (!raw || typeof raw !== "object") return null
-  if ("type" in raw && raw.type === "request_expired") return { status: "unresolved" as const }
-  const a = raw as SummaryAck
-  if (!valid(a) || a.memberID !== request.memberID || a.seq !== request.seq || a.draftID !== request.draftID)
-    return null
-  if (a.version === base.version) return null
-  const { committedVersion: n, replayed, version } = a
-  if (n === null) return { status: "stale" as const, replayed }
-  if (base.known ? n !== base.minimum + 1 : n <= base.minimum) return null
-  if (a.text !== request.diff.reduceRight(apply, base.text)) return null
-  return { status: "accepted" as const, replayed, version, committedVersion: base.known ? n : undefined }
+function readBase(view: View, order = 0, held?: Base, kind: Kind = "read") {
+  if (!valid(view)) return null
+  const { version, text, draftID } = view
+  const count = "committedVersion" in view ? view.committedVersion : null
+  const prior = kind === "rollover" ? undefined : held
+  const minimum = count ?? (version ? (prior?.minimum ?? 0) + 1 : 0)
+  const next = { version, text, draftID, order, minimum, known: !version || count !== null }
+  if (!isNewer(held, next, kind)) return null
+  return { ...next, seen: prior?.seen ?? new Set<string>(), retired: held?.retired ?? new Set<string>() }
 }
 
 const limit = 65_536
@@ -178,12 +179,11 @@ export class SummaryOT {
   // Keep late results for rollover. Only reconciliation outside this client can resolve expiry.
   private blocked: "unknown" | "expired" | "accepted" | "stale" | null = null
   private readonly waiting = new Map<string, Remote>()
-  private readonly seen = new Set<string>()
-  private readonly retired = new Set<string>()
+  private order = 0
   private base: Base
   private readonly seat: Credentials
 
-  constructor(view: View, { room, memberID, secret }: Credentials) {
+  constructor(view: View, { room, memberID, secret }: SummaryCredentials) {
     const base = readBase(view)
     if (!base) throw new Error("Invalid summary")
     this.seat = { room, memberID, secret }
@@ -194,25 +194,29 @@ export class SummaryOT {
   get text() {
     return this.visible
   }
-
   get version() {
     return this.base.version
   }
 
-  private adopt(snapshot: View) {
-    if (snapshot.draftID !== this.base.draftID || this.seen.has(snapshot.version)) return false
-    const same = snapshot.version === this.version
-    const next = readBase(snapshot, this.base.minimum + Number(!same), same && this.base.known)
-    if (!next || (same && next.text !== this.base.text)) return false
-    if (!same) this.seen.add(this.version)
-    this.base = next
-    return true
+  /** Reserve before dispatching each ordered open or snapshot. Keep the handle with its reply. */
+  read() {
+    const order = ++this.order
+    return {
+      reset: (view: View) => {
+        if (this.pending || this.late || !this.adopt(readBase(view, order, this.base))) return
+        this.visible = view.text
+        this.drain(null)
+      },
+      rollover: (view: View, selection?: Selection) =>
+        this.rollover(readBase(view, order, this.base, "rollover"), selection),
+    }
   }
 
-  reset(snapshot: View) {
-    if (this.pending || this.late || !this.adopt(snapshot)) return
-    this.visible = snapshot.text
-    this.waiting.clear()
+  private adopt(next: Base | null) {
+    if (!next) return false
+    next.seen.add(this.version)
+    this.base = next
+    return true
   }
 
   get unresolved() {
@@ -265,12 +269,13 @@ export class SummaryOT {
     this.stale = false
     const { draftID, version } = this.base
     const input: Input = { ...this.seat, draftID, version, expectedVersion: version, seq: ++this.seq, diff }
-    return {
-      input,
+    Object.freeze(diff).forEach(Object.freeze)
+    return Object.freeze({
+      input: Object.freeze(input),
       onAck: (reply: unknown, selection?: Selection) => this.onAck(input, reply, selection),
       onReject: (selection?: Selection) => this.onReject(input, selection),
       rebase: (snapshot: View, ranges: Op, selection?: Selection) => this.rebase(input, snapshot, ranges, selection),
-    }
+    })
   }
 
   private schedule(): Write | null {
@@ -279,37 +284,33 @@ export class SummaryOT {
     return this.pending
   }
 
-  private match({ draftID, memberID, seq }: Input) {
-    const p = this.pending?.input
-    return p && draftID === p.draftID && memberID === p.memberID && seq === p.seq
-  }
-
   private onAck(request: Input, raw: unknown, selection?: Selection) {
     const idle = { replayed: undefined, ...this.render([], null, selection) }
-    if (!this.match(request) || (this.blocked && this.blocked !== "unknown"))
+    if (this.pending?.input !== request || (this.blocked && this.blocked !== "unknown"))
       return { status: "ignored" as const, ...idle }
-    const ack = decodeAck(raw, request, this.base)
-    if (!ack) return { status: "invalid_ack" as const, ...idle }
-    if (ack.status === "unresolved") this.blocked = "expired"
-    else if (this.blocked) this.blocked = ack.status
-    else this.stale = ack.status === "stale"
-    if (ack.status === "accepted") this.advance(request.diff, ack.version)
-    if (ack.status !== "accepted" || this.blocked) return { ...idle, ...ack }
-    return { ...ack, ...this.drain(this.schedule(), selection) }
+    if (raw && typeof raw === "object" && "type" in raw && raw.type === "request_expired") {
+      this.blocked = "expired"
+      return { status: "unresolved" as const, ...idle }
+    }
+    const ack = raw as SummaryAck
+    const next = readBase(ack, this.base.order, this.base, "step")
+    const matches = next && ack.memberID === request.memberID && ack.seq === request.seq
+    if (!matches || (ack.committedVersion !== null && ack.text !== request.diff.reduceRight(apply, this.base.text)))
+      return { status: "invalid_ack" as const, ...idle }
+    const { replayed, version, committedVersion } = ack
+    this.stale = committedVersion === null
+    if (this.blocked) this.blocked = this.stale ? "stale" : "accepted"
+    if (this.stale) return { ...idle, status: "stale" as const, replayed }
+    this.adopt(next)
+    const result = this.blocked ? idle : this.drain(this.schedule(), selection)
+    return { ...result, status: "accepted" as const, replayed, version, committedVersion }
   }
 
   onRemote(request: Remote & { draftID: string }, version: string, selection?: Selection) {
     if (this.blocked) return this.render([], null, selection)
-    if (request.draftID === this.base.draftID && request.version !== version && !this.seen.has(request.version))
-      this.waiting.set(request.version, { diff: request.diff, version })
+    const next = { ...this.base, draftID: request.draftID, version, minimum: this.base.minimum + 1 }
+    if (isNewer(this.base, next, "step")) this.waiting.set(request.version, { diff: request.diff, version })
     return this.drain(null, selection)
-  }
-
-  private advance(diff: Op, version: string) {
-    this.seen.add(this.version)
-    this.base.minimum++
-    this.base.version = version
-    this.base.text = diff.reduceRight(apply, this.base.text)
   }
 
   private throughBuffer(remote: Op) {
@@ -329,7 +330,8 @@ export class SummaryOT {
       const next = this.waiting.get(this.version)
       if (!next) break
       this.waiting.delete(this.version)
-      this.advance(next.diff, next.version)
+      const base = { ...this.base, version: next.version, minimum: this.base.minimum + 1 }
+      this.adopt({ ...base, text: next.diff.reduceRight(apply, this.base.text) })
       if (this.pending) this.buffer.unshift(this.pending.input.diff)
       changes.push(...this.throughBuffer(next.diff))
       send = this.schedule()
@@ -339,7 +341,7 @@ export class SummaryOT {
 
   /** After stale_base, supply exact peer ranges from the request base to the snapshot. */
   private rebase(request: Input, snapshot: View, ranges: Op, selection?: Selection) {
-    if (!this.match(request) || this.blocked || snapshot.version === this.version || !this.adopt(snapshot))
+    if (this.pending?.input !== request || this.blocked || !this.adopt(readBase(snapshot, ++this.order, this.base)))
       return this.render([], null, selection)
     this.buffer.unshift(request.diff)
     const changes = this.throughBuffer(ranges)
@@ -356,7 +358,7 @@ export class SummaryOT {
 
   /** Roll back a permanent rejection. For an uncertain write use resend(). */
   private onReject(request: Input, selection?: Selection) {
-    if (!this.match(request) || this.blocked) return this.render([], null, selection)
+    if (this.pending?.input !== request || this.blocked) return this.render([], null, selection)
     this.cancelSubmitBoundary()
     let offset = 0
     const inverse = request.diff.map(({ start, remove, insert }) => {
@@ -367,20 +369,19 @@ export class SummaryOT {
     return this.render(this.throughBuffer(inverse), this.schedule(), selection)
   }
 
-  rollover(view: View, selection?: Selection) {
-    const next = readBase(view)
-    const idle = this.render([], null, selection)
-    if (!next || next.draftID === this.base.draftID || this.retired.has(next.draftID))
-      return { ...idle, unresolved: this.unresolved }
+  private rollover(next: Base | null, selection?: Selection) {
+    if (!next) return { ...this.render([], null, selection), unresolved: this.unresolved }
     if (this.pending && !this.stale) this.blocked ??= "unknown"
-    if (this.unresolved) return { ...idle, unresolved: this.pending }
+    if (this.unresolved) {
+      this.base.order = next.order - 1 // Keep this read eligible when the late reply arrives.
+      return { ...this.render([], null, selection), unresolved: this.pending }
+    }
     if (this.pending && this.blocked !== "accepted") this.buffer.unshift(this.pending.input.diff)
     const late = this.buffer.concat(this.late ?? []).reduce(compose, [])
     const changes = transform([{ start: 0, remove: this.base.text.length, insert: "" }], late)[0].toReversed()
     if (next.text) changes.push({ start: 0, remove: 0, insert: next.text })
     this.blocked = null
-    this.retired.add(this.base.draftID)
-    this.seen.clear()
+    next.retired.add(this.base.draftID)
     this.seq = 0
     this.base = next
     this.visible = next.text

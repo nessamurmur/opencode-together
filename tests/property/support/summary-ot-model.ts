@@ -155,11 +155,11 @@ export function command(action: Action, i: number, choice: number) {
             r.replies.delete(j)
             if (!saved) seat.queued = (seat.pending?.insert ?? "") + seat.queued
             if (seat.pending?.state === "waiting") {
-              expect(r.clients[j].rollover(r.opened).unresolved).toBe(receipt.edit)
+              expect(r.clients[j].read().rollover(r.opened).unresolved).toBe(receipt.edit)
               expect(receipt.edit.onAck(receipt.ack).status).toBe(saved ? "accepted" : "stale")
             }
           }
-          const result = r.clients[j].rollover(r.opened)
+          const result = r.clients[j].read().rollover(r.opened)
           seat.pending = null
           seat.seq = 0
           seat.queued += seat.held ?? ""
@@ -194,21 +194,21 @@ export function command(action: Action, i: number, choice: number) {
           expect(duplicate.send).toBeNull()
         }
       } else if (action === "reset" || action === "repeatReset") {
-        client.reset(r.server.snapshot)
-        if (action === "repeatReset") client.reset(structuredClone(r.server.snapshot))
+        client.read().reset(r.server.snapshot)
+        if (action === "repeatReset") client.read().reset(structuredClone(r.server.snapshot))
       } else if (action === "peer" || action === "snapshot") {
         const prefix = letter()
         const event = peer(r.server, [{ start: 0, remove: 0, insert: prefix }], m.letters, 3)
         m.commits++
         m.text = prefix + m.text
         for (const [j, seat] of m.seats.entries()) {
-          if (action === "snapshot" && j === i) client.reset(r.server.snapshot)
+          if (action === "snapshot" && j === i) client.read().reset(r.server.snapshot)
           else if (!seat.pending) expect(r.clients[j].onRemote(event.request, event.version).send).toBeNull()
         }
       } else if (action === "rollover") {
         rollover()
       } else if (action === "repeat") {
-        const result = client.rollover(choice % 2 ? r.server.snapshot : r.opened)
+        const result = client.read().rollover(choice % 2 ? r.server.snapshot : r.opened)
         if (result.send) r.server.submit(i, result.send.input)
         expect(r.server.snapshot.text).toBe(m.text)
         expect(result.send).toBeNull()
@@ -247,7 +247,7 @@ export function command(action: Action, i: number, choice: number) {
         switch (action) {
           case "unknown":
             p.state = "unknown"
-            expect(client.rollover(new DraftServer("", String(m.draft + 1)).snapshot).send).toBeNull()
+            expect(client.read().rollover(new DraftServer("", String(m.draft + 1)).snapshot).send).toBeNull()
             break
           case "expired": {
             evict(r.server)

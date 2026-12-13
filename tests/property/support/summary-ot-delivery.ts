@@ -48,7 +48,14 @@ export const deliveries = {
 } as const
 
 type Action = (typeof deliveries)[keyof typeof deliveries][number]
-type Packet = { draft: number; count: number; view: Summary; request?: Write["input"]; ack?: SummaryAck }
+type Packet = {
+  read: ReturnType<SummaryOT["read"]>
+  draft: number
+  count: number
+  view: Summary
+  request?: Write["input"]
+  ack?: SummaryAck
+}
 class Model {
   draft = 0
   count = 0
@@ -107,17 +114,24 @@ export function delivery(action: Action, pick: number, options: Options) {
         }
         const result = server.submit(1, request)
         if ("type" in result) throw new Error(result.type)
-        history.push({ draft: m.draft, count: m.count, request, view: server.snapshot, ack: result })
+        history.push({
+          read: client.read(),
+          draft: m.draft,
+          count: m.count,
+          request,
+          view: server.snapshot,
+          ack: result,
+        })
       }
       if (action === "peer") commit()
       else if (action === "send") {
         if (!m.count) commit()
         r.server = new DraftServer("", `next-${++m.draft}`)
         m.count = 0
-        history.push({ draft: m.draft, count: 0, view: r.server.snapshot })
+        history.push({ read: client.read(), draft: m.draft, count: 0, view: r.server.snapshot })
       } else if (action === "gap") {
         for (let n = 0; n < gap; n++) commit()
-        client.reset(server.snapshot)
+        client.read().reset(server.snapshot)
         m.visible = m.count
       } else if (action === "write") {
         const write = client.applyLocal(append("!"))
@@ -159,7 +173,7 @@ export function delivery(action: Action, pick: number, options: Options) {
             return
           }
           replies.push({ write, ack })
-          history.push({ draft: m.draft, count: ++m.count, view: server.snapshot })
+          history.push({ read: client.read(), draft: m.draft, count: ++m.count, view: server.snapshot })
           r.issued = null
           r.prior = client.version
           expect(write.onAck(shape.ack(ack)).status).toBe("accepted")
@@ -174,7 +188,7 @@ export function delivery(action: Action, pick: number, options: Options) {
         if (!packet) return
         const { draft, count, view, request, ack } = packet
         if (action === "roll") {
-          client.rollover(view)
+          packet.read.rollover(view)
           if (draft > m.held) {
             m.held = draft
             m.visible = 0
@@ -186,7 +200,7 @@ export function delivery(action: Action, pick: number, options: Options) {
         } else {
           const snapshot = action === "receipt" && ack ? shape.ack(ack) : shape.summary(view)
           if (action === "receipt") expect(new SummaryOT(snapshot, seat(0)).text).toBe(view.text)
-          client.reset(snapshot)
+          packet.read.reset(snapshot)
           if (draft === m.held) m.visible = Math.max(m.visible, count)
         }
         while (m.waiting.delete(m.visible + 1)) m.visible++

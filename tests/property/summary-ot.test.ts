@@ -287,7 +287,7 @@ regression("deleting between two peer inserts", (word, left, right) => {
   expect(client.submission?.expectedVersion).toBe(server.snapshot.version)
 })
 
-regression("opaque bases bound commits without trusting a guessed count", (word, left, right) => {
+regression("opaque bases bound commits and pin the first acknowledged count", (word, left, right) => {
   const server = new DraftServer(word)
   const client = new SummaryOT(server.snapshot, seat(0))
   for (const [i, ch] of [...left].entries()) {
@@ -300,11 +300,13 @@ regression("opaque bases bound commits without trusting a guessed count", (word,
     expect(request.onAck({ ...ack, committedVersion }).status).toBe("invalid_ack")
     expect(client.resend()).toBe(request)
   }
-  const result = request.onAck({ ...ack, committedVersion: 1000 })
+  const result = request.onAck(ack)
   if (result.status !== "accepted") throw new Error(result.status)
-  expect(result.committedVersion).toBeUndefined()
+  expect(result.committedVersion).toBe(2 + [...left].length)
   const next = local(client, word)
-  expect(next.onAck(server.submit(0, next.input)).status).toBe("accepted")
+  const reply = server.submit(0, next.input)
+  expect(next.onAck({ ...reply, committedVersion: 1000 }).status).toBe("invalid_ack")
+  expect(next.onAck(reply).status).toBe("accepted")
 })
 
 regression("rebase drains peer edits in every delivery order", (word, left, right) => {
@@ -377,8 +379,8 @@ regression("request_expired blocks both indistinguishable histories", (word, lef
     expect(request.onReject().send).toBeNull()
     expect(request.rebase(server.snapshot, event.request.diff).send).toBeNull()
     const next = new DraftServer("", "second")
-    expect(client.rollover(next.snapshot).send).toBeNull()
-    client.reset(next.snapshot)
+    expect(client.read().rollover(next.snapshot).send).toBeNull()
+    client.read().reset(next.snapshot)
     expect(client.unresolved).toBe(request)
     expect(client.text).toBe(`!${word}${right}`)
   }

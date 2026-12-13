@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, expectTypeOf, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
 import { type Joined, type Snapshot, type Summary, type SummaryAck, type TextDiff, Together } from "../src/rpc.ts"
@@ -179,7 +179,7 @@ test("a delayed reply after reset cannot confirm a new request on the same base"
   const client = new SummaryOT(server.snapshot, seat(0))
   const old = write(client, range(0, 0, "A"))
   old.onReject()
-  client.reset(server.snapshot)
+  client.read().reset(server.snapshot)
   old.onAck("late")
   const current = write(client, range(0, 0, "B"))
   old.onAck("late")
@@ -228,9 +228,9 @@ for (const sent of [false, true]) {
       await server.call("send", { ...bo, draftID: base.draftID })
       expect(d.prompts).toEqual(["Room summary from Bo\nP!"])
       const next = (await server.call("open", ada)) as Summary
-      expect(client.rollover(next).unresolved).toBe(failed)
+      expect(client.read().rollover(next).unresolved).toBe(failed)
       expect(failed.onAck(stale).status).toBe("stale")
-      expect(client.rollover(next, caret(3)).selection).toEqual(caret(2))
+      expect(client.read().rollover(next, caret(3)).selection).toEqual(caret(2))
       failed.onReject()
     }
     while (client.resend()) {
@@ -252,7 +252,7 @@ for (const delivered of [true, false]) {
     if (delivered) request.onAck(ack)
     const next = new DraftServer("", "second")
     if (!delivered) {
-      client.rollover(next.snapshot)
+      client.read().rollover(next.snapshot)
       request.onAck(ack)
     } else {
       const b = write(client)
@@ -260,7 +260,7 @@ for (const delivered of [true, false]) {
       const stale = server.submit(0, b.input)
       expect(b.onAck(stale).status).toBe("stale")
     }
-    const { selection } = client.rollover(next.snapshot, caret(2))
+    const { selection } = client.read().rollover(next.snapshot, caret(2))
     expect(selection).toEqual(caret(1))
     if (!selection) throw new Error("Missing caret")
     request.onAck(ack)
@@ -276,9 +276,9 @@ test("a lost reply to cat dog before Send leaves only the later prefix in the ne
   const ack = first.submit(0, request.input)
   expect(first.snapshot.text).toBe("cat dog")
   const next = new DraftServer("", "second")
-  client.rollover(next.snapshot)
+  client.read().rollover(next.snapshot)
   request.onAck(ack)
-  client.rollover(next.snapshot)
+  client.read().rollover(next.snapshot)
   expect(save(next, client)).toBe("big ")
 })
 
@@ -286,9 +286,9 @@ function rolloverUnsaved(server: DraftServer, client: SummaryOT, next: DraftServ
   const edit = write(client)
   peer(server, [range(0, 0, "X")])
   const stale = server.submit(0, edit.input)
-  client.rollover(next.snapshot)
+  client.read().rollover(next.snapshot)
   expect(edit.onAck(stale).status).toBe("stale")
-  client.rollover(next.snapshot)
+  client.read().rollover(next.snapshot)
 }
 
 test("late insertions move in display order even after another edit to the prefix", () => {
@@ -323,7 +323,7 @@ test("without a receipt both A and B stay queued", () => {
     if (committed) server.submit(0, request.input)
     else peer(server, [range(0, 0, "P")])
     const next = new DraftServer("", "second")
-    const { unresolved } = client.rollover(next.snapshot)
+    const { unresolved } = client.read().rollover(next.snapshot)
     expect(unresolved).toEqual(request)
     expect(unresolved?.input.diff[0].insert).toBe("A")
     expect(client.resend()).toBeNull()
@@ -376,24 +376,24 @@ for (const delayed of [false, true]) {
     const reply = delayed ? ack : await d.update(a.input)
     expect(reply.replayed).toBe(!delayed)
     const next = (await server.call("open", ada)) as Summary
-    expect(client.rollover(next).unresolved).toBe(a)
+    expect(client.read().rollover(next).unresolved).toBe(a)
     if (delayed) {
       const other = write(new SummaryOT(d.base, bo), range(0, 0, "X"))
       expect(other.input.seq).toBe(a.input.seq)
       expect(a.onAck({ ...reply, memberID: bo.memberID }).status).toBe("invalid_ack")
-      expect(client.rollover(next).unresolved).toBe(a)
+      expect(client.read().rollover(next).unresolved).toBe(a)
     }
     const result = a.onAck(reply)
     expect(result.status).toBe("accepted")
     expect(result.send).toBeNull()
     expect(client.unresolved).toBeNull()
-    const { send } = client.rollover(next)
+    const { send } = client.read().rollover(next)
     if (!send) throw new Error("Missing B")
     const saved = await d.update(send.input)
     expect(saved.text).toBe("B")
     const reopened = (await server.call("open", ada)) as Summary
     for (const snapshot of [next, reopened]) {
-      expect(client.rollover(snapshot).send).toBeNull()
+      expect(client.read().rollover(snapshot).send).toBeNull()
       expect(client.resend()).toBe(send)
       expect(client.text).toBe("B")
     }
@@ -408,7 +408,7 @@ test("open on the same version keeps the known next commit", async () => {
     const edit = write(d.client, range(d.client.text.length, 0, letter))
     expect(edit.onAck(await d.update(edit.input)).status).toBe("accepted")
   }
-  d.client.reset((await d.server.call("open", d.ada)) as Summary)
+  d.client.read().reset((await d.server.call("open", d.ada)) as Summary)
   const c = write(d.client, range(2, 0, "C"))
   const ack = await d.update(c.input)
   expect(ack.committedVersion).toBe(3)
@@ -428,12 +428,12 @@ test("repeated opens after a peer prefix cannot move the next commit back", asyn
   const prefix = await d.other(second.version, range(0, 0, "X"), 1)
   const open = (await server.call("open", ada)) as Summary
   expect(open).not.toHaveProperty("committedVersion")
-  client.reset({ ...prefix, committedVersion: 1 })
+  client.read().reset({ ...prefix, committedVersion: 1 })
   expect(client.text).toBe("AB")
-  client.reset(open)
-  client.reset(structuredClone(open))
-  client.reset(first)
-  client.reset(d.base)
+  client.read().reset(open)
+  client.read().reset(structuredClone(open))
+  client.read().reset(first)
+  client.read().reset(d.base)
   expect(client.text).toBe("XAB")
   const c = write(client, range(3, 0, "C"))
   const ack = await update(c.input)
@@ -443,6 +443,23 @@ test("repeated opens after a peer prefix cannot move the next commit back", asyn
   expect((await server.snapshot(ada.room)).summary?.text).toBe("XABC")
 })
 
+test("a skipped draft stays closed while rollover awaits the original reply", () => {
+  const first = new DraftServer("")
+  const client = new SummaryOT(first.snapshot, seat(0))
+  const a = write(client, range(0, 0, "A"), range(1, 0, "B"))
+  const saved = first.submit(0, a.input)
+  const old = client.read()
+  const skipped = new DraftServer("", "between")
+  peer(skipped, [range(0, 0, "C")])
+  const current = client.read()
+  const next = new DraftServer("", "current")
+  expect(current.rollover(next.snapshot).unresolved).toBe(a)
+  expect(a.onAck(saved).status).toBe("accepted")
+  expect(old.rollover(skipped.snapshot).send).toBeNull()
+  expect(current.rollover(next.snapshot).send?.input.draftID).toBe("current")
+  expect(save(next, client)).toBe("B")
+})
+
 test("only a new writable draft can roll over and retired drafts stay closed", () => {
   const first = new DraftServer("")
   const second = new DraftServer("", "second")
@@ -450,12 +467,12 @@ test("only a new writable draft can roll over and retired drafts stay closed", (
   const a = write(client, range(0, 0, "A"))
   const saved = first.submit(0, a.input)
   if ("type" in saved) throw new Error(saved.type)
-  client.rollover({ ...second.snapshot, update: "" })
+  client.read().rollover({ ...second.snapshot, update: "" })
   expect(client.resend()).toBe(a)
   expect(a.onAck(saved).status).toBe("accepted")
-  client.rollover(second.snapshot)
-  client.rollover(saved)
-  client.reset(saved)
+  client.read().rollover(second.snapshot)
+  client.read().rollover(saved)
+  client.read().reset(saved)
   const b = write(client, range(0, 0, "B"))
   expect(b.input).toMatchObject({ draftID: "second", seq: 1 })
   expect(a.onAck(saved).status).toBe("ignored")
@@ -503,7 +520,7 @@ test("Enter sends AB and keeps C for the next draft before A is acknowledged", a
   await server.call("send", submission(client))
   expect(d.prompts).toEqual(["Room summary from Ada\nAB"])
   const next = (await server.call("open", ada)) as Summary
-  client.rollover(next)
+  client.read().rollover(next)
   expect(client.text).toBe("C")
   const c = write(client)
   expect(c.input.seq).toBe(1)
@@ -535,6 +552,7 @@ test("each write keeps the original seat and its own sequence", async () => {
   const client = new SummaryOT(d.base, credentials)
   Object.assign(credentials, d.bo)
   const a = write(client, range(0, 0, "A"), range(1, 0, "B"))
+  expectTypeOf(a.input).not.toExtend<ConstructorParameters<typeof SummaryOT>[1]>()
   expect(a.input).toMatchObject(d.ada)
   const first = await d.update(a.input)
   a.onAck(first)
@@ -548,9 +566,8 @@ test("each write keeps the original seat and its own sequence", async () => {
 })
 
 if (Bun.which("opencode")) {
-  test("OpenCode retries a lost acknowledgement and HTTP 503 with one seq and saves XAB", async () => {
-    await using server = botChatServer()
-    const { client, project, baseUrl, env } = await server.start()
+  async function liveRoom(host: ReturnType<typeof botChatServer>) {
+    const { client, project, baseUrl, env } = await host.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
     const at = { location }
     const rpc = client.rpc(Together)
@@ -560,6 +577,66 @@ if (Bun.which("opencode")) {
     }
     const ada = await join()
     const bo = await join()
+    return { rpc, at, ada, bo, room, baseUrl, env }
+  }
+
+  test("OpenCode keeps AB through delayed reads, pins commit 5 and skips a sent draft", async () => {
+    await using host = botChatServer()
+    const { rpc, at, ada, bo } = await liveRoom(host)
+    const open = () => rpc.open(ada, at) as Promise<Summary>
+    const update = (input: object) => rpc.update(input, at) as Promise<SummaryAck>
+    const base = await open()
+    const ot = new SummaryOT(base, ada)
+    const a = await update({
+      ...bo,
+      draftID: base.draftID,
+      version: "",
+      seq: 1,
+      requestID: "a",
+      diff: range(0, 0, "A"),
+    })
+    expect(new SummaryOT(a, ada).text).toBe("A")
+    const delayed = ot.read()
+    const old = await open()
+    const b = { ...bo, draftID: base.draftID, version: a.version, seq: 2, diff: [range(1, 0, "B")] }
+    const ab = await update(b)
+    ot.read().reset(await open())
+    delayed.reset(old)
+    expect(ot.text).toBe("AB")
+    ot.read().reset(await open())
+    const queued = new SummaryOT(base, ada)
+    queued.onRemote(b, ab.version)
+    queued.read().reset(a)
+    expect(queued.text).toBe("AB")
+    const c = await update({ ...bo, draftID: base.draftID, version: ab.version, seq: 3, diff: range(2, 0, "C") })
+    await update({ ...bo, draftID: base.draftID, version: c.version, seq: 4, diff: range(3, 0, "D") })
+    ot.read().reset(await open())
+    const e = write(ot, range(4, 0, "E"), range(5, 0, "F"))
+    expect(Reflect.set(e.input.diff[0], "insert", "X")).toBe(false)
+    const five = await update(e.input)
+    expect(five.committedVersion).toBe(5)
+    expect(e.onAck(five).status).toBe("accepted")
+    const f = write(ot)
+    const six = await update(f.input)
+    expect(f.onAck({ ...six, committedVersion: 3 }).status).toBe("invalid_ack")
+    expect(f.onAck({ ...six, version: ab.version }).status).toBe("invalid_ack")
+    expect(f.onAck(six).status).toBe("accepted")
+    expect((await open()).text).toBe("ABCDEF")
+    await rpc.send({ ...bo, draftID: base.draftID }, at)
+    const skipped = ot.read()
+    const between = await open()
+    await update({ ...bo, draftID: between.draftID, version: "", seq: 1, diff: range(0, 0, "G") })
+    await rpc.send({ ...bo, draftID: between.draftID }, at)
+    ot.read().rollover(await open())
+    skipped.rollover(between)
+    const h = write(ot, range(0, 0, "H"))
+    expect(h.onAck(await update(h.input)).status).toBe("accepted")
+    expect((await open()).text).toBe("H")
+  }, 30_000)
+
+  test("OpenCode retries a lost acknowledgement and HTTP 503 with one seq and saves XAB", async () => {
+    await using server = botChatServer()
+    const { rpc, at, ada, bo, room, baseUrl, env } = await liveRoom(server)
     const base = (await rpc.open(ada, at)) as Summary
     const ot = new SummaryOT(base, ada)
     let attempts = 0
