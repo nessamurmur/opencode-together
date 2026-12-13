@@ -351,6 +351,7 @@ test("gaps expire skipped numbers and simultaneous retries commit once", () =>
 
 test("sequence numbers belong to one draft and member and cover the base, condition and ranges", async () => {
   await using d = await draft()
+  await d.update(d.ada, { version: "", diff: range(0, 0, ""), seq: 0 })
   const input = { version: "", diff: range(0, 0, "A"), seq: 1, requestID: "one" }
   const first = await d.update(d.ada, input)
   for (const change of [{ version: first.version }, { expectedVersion: "" }, { diff: range(0, 0, "B") }]) {
@@ -366,15 +367,20 @@ test("sequence numbers belong to one draft and member and cover the base, condit
   expect(await d.update(d.ada, { ...input, draftID: next.draftID })).toMatchObject({ text: "A", replayed: false })
 })
 
-test("the next sequenced write drops counters for departed seats", async () => {
+test("the next sequenced write keeps a departed seat's counter with its reply", async () => {
   await using d = await draft()
   const change = { version: "", diff: range(0, 0, ""), seq: 1 }
   await d.update(d.bo, change)
   await d.server.leave(d.bo)
   await d.update(d.ada, change)
   const stored = await d.server.storage.get(`summary/${d.ada.room}/`)
-  expect(stored).toMatchObject({ highest: { [d.ada.memberID]: 1 } })
-  expect(stored).not.toHaveProperty(`highest.${d.bo.memberID}`)
+  expect(stored).toMatchObject({
+    highest: { [d.ada.memberID]: 1, [d.bo.memberID]: 1 },
+    recent: [
+      { memberID: d.bo.memberID, seq: 1 },
+      { memberID: d.ada.memberID, seq: 1 },
+    ],
+  })
 })
 
 test("Ada cannot reuse a sequence number for B after Bo evicts the reply for A", async () => {
@@ -428,7 +434,7 @@ test("a missed condition still reserves its sequence number after 320 newer requ
   await using d = await draft()
   const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
-  const missed = { ...input, expectedVersion: "", seq: 2 }
+  const missed = { ...input, version: first.version, expectedVersion: "", seq: 2 }
   expect((await d.update(d.ada, missed)).committedVersion).toBeNull()
   await d.noOps(first.version, 319)
   expect(await d.update(d.ada, missed)).toMatchObject({ type: "request_expired" })
@@ -445,7 +451,7 @@ test("the last 64 identified replies include no-ops and missed conditions", asyn
   await using d = await draft()
   const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
-  const stale = { ...input, expectedVersion: "", seq: 2 }
+  const stale = { ...input, version: first.version, expectedVersion: "", seq: 2 }
   const missed = await d.update(d.ada, stale)
   expect(missed.committedVersion).toBeNull()
   await d.noOps(first.version, 62)
@@ -494,7 +500,7 @@ test("the horizon includes its oldest retained version and leaves legacy edits a
   const b = await d.update(d.bo, second)
   const c = await d.update(d.bo, { version: b.version, diff: range(2, 0, "C"), seq: 1 })
   await d.noOps(c.version, 61, 1)
-  const idle = { version: "", diff: range(0, 0, ""), seq: 2 }
+  const idle = { version: a.version, diff: range(0, 0, ""), seq: 2 }
   expect((await d.update(d.ada, idle)).text).toBe("ABC")
   expect(await d.update(d.bo, second)).toEqual({ ...b, replayed: true })
   const pending = { version: a.version, diff: range(0, 0, "X"), seq: 3 }

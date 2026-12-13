@@ -15,7 +15,7 @@ function reply(seat: Seat, change: DraftChange & { seq: number }, logLength: num
   return { memberID: seat.member.memberID, seq: change.seq, hash, editors: [], logLength, committedVersion: logLength }
 }
 
-async function draft(length: number) {
+async function draft(length: number, firstSeq = 0) {
   const room = freshRoom()
   const server = await startRoom(0, async () => {})
   const { memberID, secret } = await server.join(room, "Ada")
@@ -29,7 +29,7 @@ async function draft(length: number) {
   let log: TextUpdate[] = []
   const versions = [""]
   for (let i = 0; i < length; i++) {
-    const next = doc.append(log, seat, edit(versions[i], i))
+    const next = doc.append(log, seat, edit(versions[i], i + firstSeq))
     if (!next) throw new Error("Rejected edit")
     log = next
     versions.push(doc.view.version)
@@ -57,6 +57,80 @@ async function draft(length: number) {
     },
   }
 }
+
+function operations({ log, versions, seat }: Awaited<ReturnType<typeof draft>>) {
+  return log.map((entry, i) => ({
+    ...entry,
+    op: { writer: seat.member, previousVersion: versions[i], version: entry.version, ranges: [edit("", i).diff] },
+  }))
+}
+
+test("a legacy hash cannot disguise a duplicate that shifts the second retry", async () => {
+  await using d = await draft(65, 1)
+  const change = edit(d.versions[1], 2)
+  const version = fingerprint(d.seat, { version: "", diff: change.diff })
+  await d.seed({ log: [{ ...d.log[0], version }, ...d.log], recent: [reply(d.seat, change, 2)] })
+  expect(await d.update(change)).toMatchObject({ type: "request_expired" })
+  expect(await d.snapshot()).toMatchObject({ text: "x".repeat(65), version: d.versions[65] })
+})
+
+test("320 committed operations are bounded before and after every first save", async () => {
+  await using d = await draft(320)
+  const log = operations(d)
+  const version = d.versions[320]
+  const count = (state: State) => state.log.filter((entry) => "op" in entry).length
+  const counts = []
+  for (const action of ["edit", "legacy", "no-op", "miss", "send"]) {
+    await d.seed({ log: structuredClone(log) })
+    await d.snapshot()
+    const loaded = count(d.loaded())
+    if (action === "send") await d.send()
+    else if (action === "legacy") await d.update({ version, diff: edit("", 0).diff })
+    else if (action === "miss") await d.update({ ...edit(version, 320), expectedVersion: "" })
+    else await d.update(edit(version, 320, action === "no-op" ? "" : "x"))
+    const saved = await d.saved()
+    const length = action === "edit" || action === "legacy" ? 321 : 320
+    expect(saved.log).toHaveLength(length)
+    expect((await d.snapshot())?.text).toBe("x".repeat(length))
+    counts.push([loaded, count(saved)])
+  }
+  log[319].op.previousVersion = d.versions[318]
+  await d.seed({ log })
+  await d.snapshot()
+  const loaded = count(d.loaded())
+  await d.update(edit(version, 320, ""))
+  counts.push([loaded, count(await d.saved())])
+  expect(counts).toEqual([
+    [64, 0],
+    [64, 0],
+    [64, 64],
+    [64, 64],
+    [64, 64],
+    [0, 0],
+  ])
+})
+
+test("a future snapshot boundary expires replies and requires the current base", async () => {
+  await using d = await draft(3, 1)
+  const change = edit("", 1)
+  await d.seed({ snapshotAt: 4, recent: [reply(d.seat, change, 1)] })
+  const retry = await d.update(change)
+  const stale = await d.update(edit(d.versions[1], 4))
+  expect([retry, stale]).toMatchObject([{ type: "request_expired" }, { type: "stale_base" }])
+  expect(await d.update(edit(d.versions[3], 4))).toMatchObject({ text: "xxxx", committedVersion: 4 })
+})
+
+test("the first sequenced edit rejects base zero both live and after reload", async () => {
+  await using d = await draft(0)
+  await d.seed({})
+  await d.update(edit("", 1))
+  const saved = await d.saved()
+  const live = await d.update(edit("", 2))
+  await d.seed(saved)
+  const reloaded = await d.update(edit("", 2))
+  expect([live, reloaded]).toMatchObject([{ type: "stale_base" }, { type: "stale_base" }])
+  expect(saved.horizon).toBe(1)
+})
 
 test("65 persisted replies expire seq 1 and reject base 2 before the first save", async () => {
   await using d = await draft(66)
