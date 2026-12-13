@@ -7,7 +7,9 @@ EXTENDS Naturals
 \* deletes it, and the queue's tail promise until the queue drains. While an
 \* anchor remains, every report of the empty room carries one lifetime. When the
 \* last anchor is gone the next report starts a new lifetime at order zero.
+\* A sweep after that drain does not keep the cursor the deleted map held.
 \* An occupied room never reports an empty room's lifetime again.
+\* Steps counts Leave, Expire, Sweep, Join and Enqueue. Drain does not.
 \*
 \* Server facts only. Which copy queued a job does not matter here, because a
 \* job inherits its predecessor's cursor whatever copy queued it. LifetimeOwner
@@ -18,8 +20,10 @@ CONSTANT Steps
 \* roster. q: queued jobs. mapCur and tailCur: the lifetime each anchor carries,
 \* 0 for none. lives numbers lifetimes. seenE is the lifetime reported since the
 \* room last emptied and past those reported in earlier empty periods.
-VARIABLES live, mapOn, q, mapCur, tailCur, lives, seenE, past, carried, steps
-vars == <<live, mapOn, q, mapCur, tailCur, lives, seenE, past, carried, steps>>
+\* dropped is the cursor the last sweep took off the map. kept is true when
+\* that sweep still had a tail anchor, so the tail may hold the same cursor.
+VARIABLES live, mapOn, q, mapCur, tailCur, lives, seenE, past, carried, dropped, kept, steps
+vars == <<live, mapOn, q, mapCur, tailCur, lives, seenE, past, carried, dropped, kept, steps>>
 
 \* An occupied stamp deletes the pending tail's cursor. An empty stamp records
 \* the cursor under the map. A mutant replaces either.
@@ -28,7 +32,7 @@ RecordsMap == TRUE
 
 Init ==
     /\ live = TRUE /\ mapOn = TRUE /\ q = 0 /\ mapCur = 0 /\ tailCur = 0
-    /\ lives = 0 /\ seenE = 0 /\ past = {} /\ carried = TRUE /\ steps = 0
+    /\ lives = 0 /\ seenE = 0 /\ past = {} /\ carried = TRUE /\ dropped = 0 /\ kept = FALSE /\ steps = 0
 
 Tick == steps < Steps /\ steps' = steps + 1
 Anchored(on, pending) == on \/ pending > 0
@@ -55,18 +59,26 @@ Reported(on, s) ==
 Leave ==
     /\ Tick /\ live /\ q < 2
     /\ Reported(FALSE, EmptyStamp(FALSE, 0, q + 1, tailCur)) /\ q' = q + 1
+    /\ UNCHANGED <<dropped, kept>>
 
 \* The last seat expires from the roster. The map and its cursor stay until a sweep.
 Expire ==
     /\ Tick /\ live /\ live' = FALSE
-    /\ UNCHANGED <<mapOn, q, mapCur, tailCur, lives, seenE, past, carried>>
+    /\ UNCHANGED <<mapOn, q, mapCur, tailCur, lives, seenE, past, carried, dropped, kept>>
 
-\* A sweep deletes the empty map and announces the room.
+\* A sweep deletes the empty map and announces the room. A drained tail does
+\* not inherit the map cursor: expire already dropped that anchor, so the
+\* announcement starts a new lifetime at order zero.
 Sweep ==
     /\ Tick /\ ~live /\ mapOn /\ q < 2
-    /\ LET inherited == IF tailCur # 0 THEN tailCur ELSE mapCur
+    /\ LET inherited == IF tailCur # 0 THEN tailCur ELSE 0
            s == EmptyStamp(FALSE, 0, q + 1, inherited)
-       IN Reported(FALSE, s) /\ q' = q + 1
+       IN /\ q' = q + 1 /\ live' = FALSE /\ mapOn' = FALSE
+          /\ lives' = s.lives /\ mapCur' = s.mapCur /\ tailCur' = s.tailCur
+          /\ dropped' = mapCur /\ kept' = (tailCur # 0)
+          /\ seenE' = s.l
+          /\ past' = IF seenE = 0 \/ seenE = s.l THEN past ELSE past \cup {seenE}
+          /\ carried' = carried /\ (kept' \/ mapCur = 0 \/ s.l # mapCur)
 
 \* A join into an empty room makes a new map. Its stamp deletes the tail's cursor.
 Join ==
@@ -75,12 +87,12 @@ Join ==
     /\ tailCur' = IF q = 0 THEN 0 ELSE IF ClearsTail THEN 0 ELSE tailCur
     /\ q' = q + 1
     /\ seenE' = 0 /\ past' = IF seenE = 0 THEN past ELSE past \cup {seenE}
-    /\ UNCHANGED <<lives, carried>>
+    /\ UNCHANGED <<lives, carried, dropped, kept>>
 
 \* Any request queues behind the tail and inherits its cursor.
 Enqueue ==
     /\ Tick /\ q < 2 /\ q' = q + 1
-    /\ UNCHANGED <<live, mapOn, mapCur, tailCur, lives, seenE, past, carried>>
+    /\ UNCHANGED <<live, mapOn, mapCur, tailCur, lives, seenE, past, carried, dropped, kept>>
 
 \* The head job runs, stamps, and leaves. The queue deletes its promise only
 \* if no later job replaced it.
@@ -88,18 +100,21 @@ Drain ==
     /\ q > 0 /\ q' = q - 1
     /\ IF live
           THEN /\ tailCur' = IF q = 1 THEN 0 ELSE IF ClearsTail THEN 0 ELSE tailCur
-               /\ UNCHANGED <<live, mapOn, mapCur, lives, seenE, past, carried, steps>>
+               /\ UNCHANGED <<live, mapOn, mapCur, lives, seenE, past, carried, dropped, kept, steps>>
           ELSE LET s == EmptyStamp(mapOn, mapCur, q, tailCur)
                    gone == q = 1 /\ ~mapOn
                IN /\ lives' = s.lives /\ mapCur' = s.mapCur /\ carried' = s.carried
                   /\ tailCur' = IF q = 1 THEN 0 ELSE s.tailCur
                   /\ seenE' = IF gone THEN 0 ELSE IF seenE = 0 THEN s.l ELSE seenE
                   /\ past' = IF gone /\ seenE # 0 THEN past \cup {seenE} ELSE past
-                  /\ UNCHANGED <<live, mapOn, steps>>
+                  /\ UNCHANGED <<live, mapOn, dropped, kept, steps>>
 
 Next == Leave \/ Expire \/ Sweep \/ Join \/ Enqueue \/ Drain \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
 
-I7EmptyAnchored == carried
+\* An empty report keeps a lifetime only while an anchor holds it. After the
+\* map is gone, a queued tail holds that map's cursor only when the tail
+\* already held it. A drained sweep therefore starts a new lifetime.
+I7EmptyAnchored == carried /\ (dropped = 0 \/ kept \/ tailCur # dropped)
 I8NoReuse == seenE = 0 \/ seenE \notin past
 =============================================================================
