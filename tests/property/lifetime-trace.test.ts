@@ -3,19 +3,18 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { EXPIRY_MS } from "../../src/presence.ts"
 import type { Joined, PresenceEvent, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
-import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 import {
+  type Owner,
   ownerAct,
   ownerInit,
-  recordedAnnouncer,
-  type Owner,
   type Queue,
   type QueueAction,
   queueFields,
   queueInit,
+  recordedAnnouncer,
 } from "./support/lifetime-ref.ts"
+import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 
-type Server = Awaited<ReturnType<typeof startRoom>>
 type Step =
   | "expire-one"
   | "expire-last"
@@ -100,7 +99,8 @@ function traceMismatch(message: string): never {
   throw new Error(message)
 }
 
-const presence = () => Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Map<string, Map<string, { lastSeen: number }>>
+const presence = () =>
+  Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Map<string, Map<string, { lastSeen: number }>>
 const registry = () =>
   Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as {
     queue: Map<string, Promise<void> | undefined>
@@ -205,7 +205,12 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
     lastPredicted = predicted
     const cleanup = observed.at(-1)
     const modelEvent = predicted.at(-1)
-    if (cleanup?.kind === "summary" && cleanup.occ && observed.length === predicted.length + 1 && modelEvent?.kind === "presence") {
+    if (
+      cleanup?.kind === "summary" &&
+      cleanup.occ &&
+      observed.length === predicted.length + 1 &&
+      modelEvent?.kind === "presence"
+    ) {
       fail(
         "cleanup",
         `with two editors, expiring one: server presence order ${observed[0]?.order} and editor cleanup order ${cleanup.order}, model predicts catch-up at ${modelEvent.order}`,
@@ -227,8 +232,16 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
       if (!model) fail("trace", "missing model event")
       const life = ownerLives.check(event.life, model.life)
       if (life) fail("trace", life)
-      if (event.kind !== model.kind || event.order !== model.order || event.occ !== model.occ || event.via !== model.via) {
-        fail("trace", `field ${event.kind} order ${event.order} occ ${event.occ} via ${event.via} vs ${model.kind} order ${model.order} occ ${model.occ} via ${model.via}`)
+      if (
+        event.kind !== model.kind ||
+        event.order !== model.order ||
+        event.occ !== model.occ ||
+        event.via !== model.via
+      ) {
+        fail(
+          "trace",
+          `field ${event.kind} order ${event.order} occ ${event.occ} via ${event.via} vs ${model.kind} order ${model.order} occ ${model.occ} via ${model.via}`,
+        )
       }
       if (event.kind === "catchUp" && event.ops !== model.ops) fail("trace", `ops ${event.ops} vs ${model.ops}`)
     }
@@ -350,7 +363,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
         if (queue.q > 0) queue = queueAct(queue, "Drain")
         if (owner.live > 0) compareOccupied(observed, predicted)
       } else if (action === "snapshot") {
-        const reply = (await home.snapshot(room)) as { lifetime?: string; order?: number; members?: unknown[] }
+        const reply = await home.snapshot(room)
         await drain()
         if ((reply.members?.length ?? 0) === 0 && reply.lifetime) {
           if (queue.live) queue = queueAct(queue, "Expire")
