@@ -1,0 +1,140 @@
+import { expect, test } from "bun:test"
+import { retryUnavailable, summaryReplay } from "../src/client.ts"
+import { type Joined, type Summary, type SummaryCatchUp, type SummaryEvent, Together } from "../src/rpc.ts"
+import { freshRoom, startRoom } from "../tests/property/support/room.ts"
+import { botChatServer } from "./bot-chat-server.ts"
+
+async function session() {
+  const server = await startRoom(0)
+  const room = freshRoom()
+  const { memberID, secret } = await server.join(room, "Ada")
+  const ada = { room, memberID, secret }
+  const initial = (await server.call("open", ada)) as Summary
+  const seat = { ...ada, draftID: initial.draftID }
+  return {
+    ...server,
+    room,
+    ada,
+    initial,
+    update: () => server.call("update", { ...seat, version: "", seq: 1, diff: { start: 0, remove: 0, insert: "A" } }),
+    since: (version: string) => server.call("catchUp", { ...seat, version }) as Promise<SummaryCatchUp>,
+    summaries: () => server.events.filter((e) => e.name === "summary").map((e) => e.data as SummaryEvent),
+    async [Symbol.asyncDispose]() {
+      await server.leave(ada)
+      await server.stop()
+    },
+  }
+}
+
+test("a delayed or lost save acknowledgement never broadcasts an old edit to a newcomer", async () => {
+  for (const lost of [false, true]) {
+    await using d = await session()
+    const bo = await d.join(d.room, "Bo")
+    await d.call("open", bo)
+    const saved = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const set = d.storage.set
+    d.storage.set = async (key, value) => {
+      await set(key, value)
+      saved.resolve()
+      await release.promise
+      if (lost) throw new Error("lost acknowledgement")
+    }
+    const pending = d.update()
+    await saved.promise
+    const leaving = Promise.all([d.leave(d.ada), d.leave(bo)])
+    const entering = d.join(d.room, "Cy")
+    const start = d.summaries().length
+    release.resolve()
+    if (lost) await expect(pending).rejects.toThrow("lost acknowledgement")
+    else await pending
+    await leaving
+    const cy = await entering
+    await d.leave(cy)
+    expect(cy.summary).toMatchObject({ text: "A", editors: [] })
+    expect(
+      d
+        .summaries()
+        .slice(start)
+        .filter((e) => e.op),
+    ).toHaveLength(0)
+  }
+})
+
+test("a lost save acknowledgement and failed recovery read still broadcast one committed edit", async () => {
+  await using d = await session()
+  const { set, scan } = d.storage
+  d.storage.set = async (key, value) => {
+    await set(key, value)
+    d.storage.set = set
+    d.storage.scan = async () => {
+      d.storage.scan = scan
+      throw new Error("failed recovery read")
+    }
+    throw new Error("lost acknowledgement")
+  }
+  await expect(d.update()).rejects.toThrow()
+  expect(await d.update()).toMatchObject({ replayed: true, text: "A" })
+  expect(d.summaries().flatMap((e) => e.op?.seq ?? [])).toEqual([1])
+})
+
+test("a partial same-version buffer cannot restore a departed editor over either catch-up reply", async () => {
+  await using d = await session()
+  await d.update()
+  const bo = await d.join(d.room, "Bo")
+  await d.call("open", bo)
+  const joined = d.summaries().at(-1)
+  if (!joined) throw new Error("Missing join")
+  expect(joined.summary.editors.map((m) => m.name)).toEqual(["Ada", "Bo"])
+  await d.leave(bo)
+  const epoch = Symbol()
+  const replies = await Promise.all([d.since(""), d.since("unknown")])
+  expect(replies.map((reply) => "ops" in reply)).toEqual([true, false])
+  for (const reply of replies) {
+    const buffered = [{ ...joined, epoch }]
+    const caught = { ...reply, epoch }
+    const replay = summaryReplay(d.initial, caught, buffered)
+    expect(replay?.editors.map((m) => m.name)).toEqual(["Ada"])
+  }
+})
+
+if (Bun.which("opencode")) {
+  test("OpenCode restarts a stream closed during catch-up before reporting success", async () => {
+    await using server = botChatServer()
+    const { client, peer, project } = await server.start()
+    const { id: room, location } = await client.session.create({ location: { directory: project } })
+    const at = { location }
+    const writer = client.rpc(Together)
+    const reader = peer.rpc(Together)
+    const { memberID, secret } = (await retryUnavailable(() => writer.join({ room }, at))) as Joined
+    const initial = (await writer.open({ room, memberID, secret }, at)) as Summary
+    const seat = { room, memberID, secret, draftID: initial.draftID }
+    const append = (before: Summary, insert: string) =>
+      writer.update(
+        { ...seat, version: before.version, diff: { start: before.text.length, remove: 0, insert } },
+        at,
+      ) as Promise<Summary>
+    const abc = await append(initial, "ABC")
+    const stream = new AbortController()
+    const buffered: SummaryEvent[] = []
+    reader.events.on(
+      "summary",
+      ({ data }) => {
+        const event = data as unknown as SummaryEvent
+        if (event.room === room) buffered.push(event)
+      },
+      { signal: stream.signal },
+    )
+    for await (const event of peer.event.subscribe({ signal: stream.signal })) {
+      if (event.type === "server.connected") break
+    }
+    const pending = (async () => {
+      const reply = (await reader.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
+      stream.abort()
+      await append(await append(abc, "D"), "E")
+      return reply
+    })()
+    const replay = summaryReplay(initial, await pending, buffered)
+    expect(replay?.ops.reduce((text, op) => text + op.ranges[0].insert, replay.base.text)).toBe("ABCDE")
+  }, 30_000)
+}
