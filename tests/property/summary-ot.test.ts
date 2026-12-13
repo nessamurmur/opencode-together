@@ -37,22 +37,48 @@ test("TP1: concurrent ranges agree in both orders and preserve insertions at the
     expect(result).toBe(expected)
   }))
 
-function session(size: number, base: string, delayUploads: boolean) {
+function session(size: number, base: string, delayUploads: boolean, loseReply: () => boolean) {
   const server = new DraftServer(base)
-  const clients = Array.from({ length: size }, () => new SummaryOT(server.snapshot))
+  const clients = Array.from({ length: size }, (_, writer) => new SummaryOT(server.snapshot, String(writer)))
+  const issued = clients.map(() => -1)
   const pending: (() => void)[] = []
   const surviving = new Set(base)
   const views: string[] = []
 
   function send(writer: number, request: Edit | null) {
     if (!request) return
+    expect(request.seq).toBeGreaterThan(issued[writer])
+    issued[writer] = request.seq
     const upload = () => {
-      if (server.submit(writer, request) !== "accepted") return
-      const { version } = server.snapshot
+      const ack = server.submit(writer, request)
+      if ("type" in ack) {
+        expect(ack.type).toBe("request_expired")
+        expect(clients[writer].resend()).not.toBe(request)
+        return
+      }
+      expect(ack.replayed).toBe(false)
+      if (ack.committedVersion === null) {
+        if (delayUploads)
+          pending.push(() => {
+            const result = clients[writer].onAck(request, ack)
+            expect(["stale", "ignored"]).toContain(result.status)
+            expect(result.send).toBeNull()
+          })
+        return
+      }
       for (const [reader, client] of clients.entries()) {
         pending.push(() => {
           const before = client.text
-          const result = reader === writer ? client.onAck(request, version) : client.onRemote(request, version)
+          let reply = ack
+          if (reader === writer && loseReply()) {
+            const retry = client.resend()
+            if (!retry) throw new Error("Dropped an unacknowledged edit")
+            const replay = server.submit(writer, retry)
+            if ("type" in replay) throw new Error(replay.type)
+            expect(replay).toEqual({ ...ack, replayed: true })
+            reply = replay
+          }
+          const result = reader === writer ? client.onAck(request, reply) : client.onRemote(request, ack.version)
           expect(result.changes.reduce(apply, before)).toBe(client.text)
           send(reader, result.send)
         })
@@ -98,7 +124,7 @@ function everyDelivery(base: string, edits: TextDiff[][]) {
     const orders: number[][] = [[]]
     while (orders.length) {
       const order = orders.pop() ?? []
-      const room = session(edits.length, base, false)
+      const room = session(edits.length, base, false, () => true)
       for (let i = 0; i < edits.length; i++) {
         const writer = (first + i) % edits.length
         for (const change of edits[writer]) room.local(writer, change)
@@ -137,7 +163,9 @@ for (const size of [2, 3]) {
 
   test(`${size} members converge, keep each surviving insertion once and never restore deleted text`, () =>
     hegel.test((tc) => {
-      const room = session(size, tc.draw(gs.sampledFrom(["", "a🦊e\u0301b"]), "base"), true)
+      const room = session(size, tc.draw(gs.sampledFrom(["", "a🦊e\u0301b"]), "base"), true, () =>
+        tc.draw(gs.booleans(), "lost reply"),
+      )
       const pick = (count: number) => tc.draw(gs.integers({ minValue: 0, maxValue: count - 1 }))
       const steps = tc.draw(gs.integers({ minValue: size * 2, maxValue: 20 }), "steps")
       for (let i = 0; i < steps; i++) {
@@ -152,3 +180,60 @@ for (const size of [2, 3]) {
       room.check()
     }))
 }
+
+test("only complete matching write acknowledgements advance the draft", () =>
+  new hegel.Hegel((tc) => {
+    const count = tc.draw(gs.integers({ minValue: 0, maxValue: 1000 }))
+    const server = new DraftServer(count ? "a" : "")
+    const base = { ...server.snapshot, committedVersion: count }
+    const client = new SummaryOT(base, "ada")
+    const request = client.applyLocal({ start: 0, remove: 0, insert: "🦊" })
+    if (!request) throw new Error("no edit")
+    const ack = {
+      draftID: base.draftID,
+      memberID: "ada",
+      version: "saved",
+      update: "AA==",
+      editors: [],
+      text: `🦊${base.text}`,
+      seq: 1,
+      committedVersion: count + 1,
+      replayed: tc.draw(gs.booleans()),
+    }
+    const field = tc.draw(gs.sampledFrom([...Object.keys(ack), "extra"]))
+    const mutation = tc.draw(gs.sampledFrom(["keep", "remove", "change", "extra"]))
+    const reply: Record<string, unknown> = { ...ack }
+    const invalid = tc.draw(
+      gs.sampledFrom([
+        null,
+        {},
+        [{}],
+        "",
+        -1,
+        0,
+        0.5,
+        NaN,
+        Infinity,
+        Number.MAX_SAFE_INTEGER + 1,
+        false,
+        "wrong",
+        count + 2,
+      ]),
+    )
+    if (mutation === "remove") delete reply[field]
+    if (mutation === "extra") reply.extra = invalid
+    if (mutation === "change") reply[field] = invalid
+    const valid =
+      Object.keys(reply).length === Object.keys(ack).length &&
+      Object.entries(ack).every(([key, value]) => {
+        if (key === "replayed") return typeof reply[key] === "boolean"
+        if (key === "version") return typeof reply[key] === "string" && reply[key] !== "" && reply[key] !== base.version
+        if (key === "update") return typeof reply[key] === "string" && reply[key] !== ""
+        return reply[key] === value
+      })
+    const result = client.onAck(request, reply)
+    expect(result.status).toBe(valid ? "accepted" : "invalid_ack")
+    expect(client.resend()).toBe(valid ? null : request)
+  })
+    .settings({ testCases: 1000 })
+    .runSync())
