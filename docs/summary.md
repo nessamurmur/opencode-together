@@ -36,7 +36,7 @@ Each `summary` event carries the full draft. A version-changing edit adds one `o
 
 Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
 
-The server broadcasts each committed edit once while the room lifetime survives. If storage loses an edit save acknowledgement, the server checks what it saved before processing the next draft request. If everyone leaves or expires first, the next reader gets a snapshot.
+If storage saves an edit but loses the acknowledgement, the server releases the room queue without a recovery read. Retry with the same `seq` to replay the original reply. The server does not guarantee a live event for that edit. If you missed it, [catch up from your last confirmed version](#catch-up-after-a-disconnect).
 
 Retries, rejected edits, missed conditions and no-ops add no operations. This change does not alter Send or editor departure.
 
@@ -48,12 +48,12 @@ When a subscription closes, invalidate its epoch immediately and discard every o
 
 On any stream close, error, gap in order, epoch change, lifetime change or new draft, perform a full resync. Keep unsaved edits separate.
 
-1. Subscribe with a fresh epoch. Buffer room events and wait for `server.connected`.
+1. Subscribe with a fresh epoch. Buffer summary and presence events and wait for `server.connected`.
 2. Call `rpc.catchUp({ ...seat, draftID, version }, { location })` with the last confirmed draft ID and version.
 3. Replace the draft with the returned `summary` or apply `ops` in sequence from the version you hold. Use the returned editors and members. Record the reply's lifetime and order.
 4. Process buffered and live events in order. Drop events from another lifetime or epoch. Ignore events at or below the last applied order. Event order determines freshness. Apply newer editor snapshots even when the text version stays the same. Advance the order for each event.
 
-The room keeps 64 edits in memory, including legacy writes, separate from retry replies. Restart, reusing a previous plugin's cached document or losing the last seat clears replay, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. After reset, replay resumes with the first new edit.
+The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save or lost save acknowledgement clears this history. So does a restart, a plugin reload or loss of the last seat, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. After reset, replay resumes with the first new edit.
 
 On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one. If a write returns `request_expired` or `stale_base`, [resync from a snapshot](#resume-an-offline-edit) before retrying.
 

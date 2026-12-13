@@ -148,24 +148,7 @@ export function summaryDrafts(
     const seats = presence.get(room)
     const { ops } = draft.doc
     const op = ops === previous ? undefined : ops.at(-1)
-    try {
-      await persist(room, draft)
-    } catch (error) {
-      // Keep the room queue until storage tells us whether this edit committed.
-      while (presence.get(room) === seats && roster(presence, room, now()).length) {
-        const saved = await load(room).catch(() => null)
-        if (saved === null) {
-          await new Promise((resolve) => setTimeout(resolve, 25))
-          continue
-        }
-        if (saved?.stored.draftID !== draft.stored.draftID) break
-        const committed = saved.doc.view.version === draft.doc.view.version
-        saved.doc.ops = committed ? ops : previous
-        if (committed && op) await announce(room, saved, seats, op)
-        break
-      }
-      throw error
-    }
+    await persist(room, draft)
     return op ? announce(room, draft, seats, op) : view(room, draft)
   }
 

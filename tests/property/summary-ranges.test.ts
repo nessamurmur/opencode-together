@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
-import { type Summary, type SummaryAck, type SummaryEvent, type TextDiff, Together } from "../../src/rpc.ts"
+import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
@@ -160,8 +160,7 @@ test("retry after a lost reply and HTTP 503 recovers the original commit once", 
       original = ack
     })
     await expect(rpc.update(input)).rejects.toMatchObject({ reason: "Transport" })
-    if (!original) throw new Error("Missing original acknowledgement")
-    expect(original.text).toBe(result)
+    expect(original?.text).toBe(result)
     expect(original).toMatchObject({ seq: 1, requestID: "save", committedVersion, replayed: false })
     let expected = result
     for (const [i, prefix] of prefixes.entries()) {
@@ -173,21 +172,7 @@ test("retry after a lost reply and HTTP 503 recovers the original commit once", 
     }
     const latest = await d.snapshot()
     const count = d.server.events.length
-    const ack = (await rpc.update(input)) as SummaryAck
-    expect(ack).toEqual({ ...original, replayed: true })
-    const writes = d.server.events.flatMap(({ name, data }) => {
-      const { op } = data as SummaryEvent
-      return name === "summary" && op?.writer.memberID === ack.memberID && op.seq === ack.seq ? [op] : []
-    })
-    expect(writes).toHaveLength(ack.version === version ? 0 : 1)
-    if (writes.length) {
-      expect(writes[0]).toMatchObject({ previousVersion: version, version: ack.version, requestID: ack.requestID })
-      const replay = writes[0].ranges.reduceRight(
-        (text, { start, remove, insert }) => text.slice(0, start) + insert + text.slice(start + remove),
-        base,
-      )
-      expect(replay).toBe(ack.text)
-    }
+    expect(await rpc.update(input)).toEqual({ ...original, replayed: true })
     expect(await d.snapshot()).toEqual(latest)
     expect(d.server.events).toHaveLength(count)
   }))

@@ -20,20 +20,11 @@ async function connected(client: ReturnType<typeof OpenCode.make>) {
 }
 
 if (Bun.which("opencode")) {
-  test("OpenCode broadcasts A once across a lost reply and HTTP 503, then returns a snapshot after restart", async () => {
+  test("OpenCode replays A after a lost reply and HTTP 503, then returns a snapshot after restart", async () => {
     await using server = botChatServer()
     const { client, project, baseUrl, env } = await server.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
     const at = { location }
-    const events: SummaryEvent[] = []
-    const batch = Promise.withResolvers<void>()
-    const off = client.rpc(Together).events.on("summary", ({ data }) => {
-      const event = data as unknown as SummaryEvent
-      if (event.room !== room || !event.op) return
-      events.push(event)
-      if (event.op.requestID === "batch") batch.resolve()
-    })
-    await connected(client)
     async function join(host: typeof client) {
       const rpc = host.rpc(Together)
       const { memberID, secret } = (await retryUnavailable(() => rpc.join({ room }, at))) as Joined
@@ -88,31 +79,23 @@ if (Bun.which("opencode")) {
     await expect(ada.update({ ...change, diff: left })).rejects.toMatchObject({ type: "request_id_conflict" })
     await expect(ada.update({ ...change, update: saved.update })).rejects.toMatchObject({ type: "version_mismatch" })
     expect(await ada.update(change)).toEqual({ ...saved, replayed: true })
-    await batch.promise
-    off()
-    expect(events).toHaveLength(4)
-    expect(events[0]).toMatchObject({
-      summary: { draftID: ack.draftID, text: ack.text, version: ack.version },
-      op: {
-        writer: { memberID: ack.memberID },
-        seq: ack.seq,
-        requestID: ack.requestID,
-        previousVersion: "",
-        version: ack.version,
-        ranges: [pending.diff],
-      },
+    const reply = (await ada.since("")) as SummaryCatchUp
+    if (!("ops" in reply)) throw new Error("Missing edits")
+    expect(reply).toMatchObject({ draftID: saved.draftID, version: saved.version, editors: saved.editors })
+    expect(reply.ops).toHaveLength(4)
+    expect(reply.ops[0]).toMatchObject({
+      writer: { memberID: ack.memberID },
+      seq: ack.seq,
+      requestID: ack.requestID,
+      previousVersion: "",
+      version: ack.version,
+      ranges: [pending.diff],
     })
-    expect(events[3].op?.ranges).toEqual([left, right])
-    expect(await ada.since("")).toMatchObject({
-      draftID: saved.draftID,
-      version: saved.version,
-      editors: saved.editors,
-      ops: events.map(({ op }) => op),
-    })
+    expect(reply.ops[3].ranges).toEqual([left, right])
     const next = await join((await server.start()).client)
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
-    for (const { op } of events) {
-      if (op) expect(await next.since(op.previousVersion)).toMatchObject({ summary: next.draft })
+    for (const op of reply.ops) {
+      expect(await next.since(op.previousVersion)).toMatchObject({ summary: next.draft })
     }
     expect(await next.since(saved.version)).toMatchObject({ summary: next.draft })
   }, 30_000)

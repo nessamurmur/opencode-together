@@ -56,22 +56,44 @@ test("a delayed or lost save acknowledgement never broadcasts an old edit to a n
   }
 })
 
-test("a lost save acknowledgement and failed recovery read still broadcast one committed edit", async () => {
+test("a lost edit acknowledgement does not block leave, heartbeat or join and the retry replays the original reply", async () => {
   await using d = await session()
+  const bo = await d.join(d.room, "Bo")
   const { set, scan } = d.storage
+  let reads = 0
+  let unavailable = true
+  d.storage.scan = async (options) => {
+    if (options.prefix.startsWith("summary/")) {
+      reads++
+      if (unavailable) throw new Error("read failed")
+    }
+    return scan(options)
+  }
   d.storage.set = async (key, value) => {
     await set(key, value)
-    d.storage.set = set
-    d.storage.scan = async () => {
-      d.storage.scan = scan
-      throw new Error("failed recovery read")
-    }
     throw new Error("lost acknowledgement")
   }
-  await expect(d.update()).rejects.toThrow()
-  expect(await d.update()).toMatchObject({ replayed: true, text: "A" })
-  expect(d.summaries().flatMap((e) => e.op?.seq ?? [])).toEqual([1])
-})
+  await expect(d.update()).rejects.toThrow("lost acknowledgement")
+  expect(reads).toBe(0)
+  for (let i = 0; i < 500; i++) {
+    await expect(d.snapshot(d.room)).rejects.toThrow("read failed")
+    if (i === 250) {
+      expect(await d.leave(bo)).toEqual({})
+      expect(await d.beat(d.ada)).toEqual({})
+      expect(await d.beat(bo)).toMatchObject({ type: "not_member" })
+    }
+  }
+  expect(reads).toBe(500)
+  unavailable = false
+  const ack = await d.update()
+  unavailable = true
+  const cy = await d.join(d.room, "Cy")
+  d.storage.scan = scan
+  expect(reads).toBe(501)
+  expect(cy.summary?.text).toBe("A")
+  expect(ack).toEqual({ ...cy.summary, memberID: d.ada.memberID, seq: 1, committedVersion: 1, replayed: true })
+  await d.leave(cy)
+}, 1_000)
 
 test("both catch-up replies exclude departed editors and advance past their join", async () => {
   await using d = await session()

@@ -327,7 +327,7 @@ test("a stale deletion splits around a teammate's emoji, including after the wri
   expect(await d.call("catchUp", { ...bo, draftID: after.draftID, version })).toMatchObject({ type: "not_member" })
 })
 
-test("a missed condition and a failed save publish nothing, a lost storage reply publishes once", async () => {
+test("catch-up includes a save whose reply was lost and excludes failed and skipped edits", async () => {
   await using d = await session(2)
   const { version } = await d.write(1, { version: "", diff: insert("!") })
   const edit = { version, diff: insert("ready"), seq: 1 }
@@ -339,7 +339,7 @@ test("a missed condition and a failed save publish nothing, a lost storage reply
   }
   await expect(d.write(0, edit)).rejects.toThrow("failed save")
   expect(d.events()).toHaveLength(2)
-  expect(await d.since("")).toMatchObject({ version, ops: [d.events()[1].op] })
+  expect(await d.since("")).toMatchObject({ summary: { version, text: "!" } })
   d.storage.set = async (key, value) => {
     await set(key, value)
     throw new Error("lost storage reply")
@@ -348,15 +348,7 @@ test("a missed condition and a failed save publish nothing, a lost storage reply
   d.storage.set = set
   const ack = await d.write(0, edit)
   expect(ack).toMatchObject({ replayed: true, text: "ready!" })
-  expect(d.events()).toHaveLength(3)
-  expect(d.events()[2].op).toMatchObject({ version: ack.version, seq: 1, previousVersion: version })
-  expect(await d.since("")).toMatchObject({
-    version: ack.version,
-    ops: d
-      .events()
-      .slice(1)
-      .map((e) => e.op),
-  })
+  expect(await d.since(version)).toMatchObject({ summary: { version: ack.version, text: "ready!" } })
 })
 
 test("editor changes refresh the snapshot without advancing or repeating an edit", async () => {

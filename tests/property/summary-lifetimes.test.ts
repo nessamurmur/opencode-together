@@ -99,7 +99,7 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
         versions.push(summary.version)
       }
       expect(summary.text).toBe(text)
-      if (!continuous) first = versions.length - 1
+      if (!continuous || save === "failed" || save === "lost reply") first = versions.length - 1
       for (const [i, version] of versions.entries()) {
         const reply = (await drafts.act("catchUp", { ...reader, draftID, version })) as SummaryCatchUp
         if (i < first || first === versions.length - 1) expect(reply).toMatchObject({ summary })

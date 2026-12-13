@@ -7,7 +7,7 @@ import { freshRoom, startRoom } from "./support/room.ts"
 
 const step = gs.record({
   seats: gs.sampledFrom(["stay", "leave", "expire", "sweep", "reuse", "one leaves"]),
-  save: gs.sampledFrom(["saved", "lost", "lost and unreadable", "failed"]),
+  save: gs.sampledFrom(["saved", "lost", "failed"]),
   stream: gs.sampledFrom(["buffer", "close", "gap", "live", "reload"]),
   snapshot: gs.booleans(),
   insert: gs.sampledFrom(["A", "日", "🦊"]),
@@ -42,20 +42,13 @@ async function run(server: Server, tc: hegel.TestCase) {
     const writer = await enter("Writer")
     const current = (await server.call("open", writer)) as Summary
     const before = await since("")
-    const { set, scan } = server.storage
+    const { set } = server.storage
     const saving = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
     server.storage.set = async (key, value) => {
       if (save !== "failed") await set(key, value)
       saving.resolve()
       await resume.promise
-      if (!emptied && save === "lost and unreadable") {
-        server.storage.scan = async (options) => {
-          if (!options.prefix.startsWith("summary/")) return scan(options)
-          server.storage.scan = scan
-          throw new Error("read failed")
-        }
-      }
       if (save !== "saved") throw new Error(save)
     }
     const start = server.events.length
@@ -81,14 +74,15 @@ async function run(server: Server, tc: hegel.TestCase) {
     if (save === "saved") await write
     else await expect(write).rejects.toThrow(save)
     server.storage.set = set
-    server.storage.scan = scan
     await Promise.all(leaves)
     if (newcomer) reader = await newcomer
     if (save !== "failed") text += insert
-    if (!emptied && seats !== "one leaves" && save.startsWith("lost"))
+    if (!emptied && seats !== "one leaves" && save === "lost")
       expect(await server.call("update", edit)).toMatchObject({ replayed: true, text })
     const live = changes(start).filter((event) => "op" in event)
-    expect(live).toHaveLength(emptied || save === "failed" ? 0 : 1)
+    if (emptied || save === "failed") expect(live).toHaveLength(0)
+    else if (save === "saved") expect(live).toHaveLength(1)
+    else expect(live.length).toBeLessThanOrEqual(1)
     for (const event of live) {
       expect(event.lifetime).toBe(before.lifetime)
       if ("summary" in event && seats === "one leaves")
