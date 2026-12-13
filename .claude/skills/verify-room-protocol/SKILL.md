@@ -54,7 +54,8 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
+| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. Live histories cross 64 edits before mixed writes and restarts.                                                        |
+| `summary-load.test.ts`             | Mutate saved JSON, reload and retry every write. Check reply checksums, order, counters and recovery from the text snapshot.                                                                      |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
@@ -110,6 +111,25 @@ bun install --frozen-lockfile
 sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
 bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 ```
+
+## Check draft recovery
+
+Run `bun test test/summary-ranges.test.ts -t SQLite` with OpenCode 2.5.1. This checks missed conditions, obsolete operations, a forged request hash and eviction after 65 edits.
+
+In a scratch copy, change one line at a time in `src/summary-draft.ts`. Run `bun test tests/property/summary-load.test.ts -t 'loading arbitrary replies'` after each change. Hegel should shrink each failure. The property recalculates checksums for structural changes.
+
+| Case           | Change                                                                 |
+| -------------- | ---------------------------------------------------------------------- |
+| orderSeq       | Replace `seq > (last.get` with `seq !== (last.get`.                    |
+| oldReply       | Remove `position >= previous &&`.                                      |
+| orderPos       | Replace `previous = position` with `previous = 0`.                     |
+| nonInteger     | Replace `nonnegative(position)` with `position >= 0`.                  |
+| replyHash      | Replace `r.checksum === digest` with `typeof r.checksum === "string"`. |
+| zeroPred       | Remove `(position !== 0 \|\| r.snapshot === "") &&`.                   |
+| futureBoundary | Allow `snapshotAt` in the draft keys.                                  |
+| futureReply    | Remove `&& position <= version`.                                       |
+
+For the live horizon, keep `draft.horizon` on the legacy save. Run `bun test tests/property/summary-ranges.test.ts -t 'live draft operations'`. The first failure takes 65 legacy edits.
 
 ## Keeping this skill true
 

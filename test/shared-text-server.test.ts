@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { retryUnavailable } from "../src/client.ts"
 import { diff, type Joined, type Summary, Together } from "../src/rpc.ts"
+import * as Y from "../vendor/yjs/yjs.cjs"
 import { botChatServer } from "./bot-chat-server.ts"
 import { text, update, withDraft } from "./shared-text-fixture.ts"
 
@@ -79,7 +80,14 @@ if (Bun.which("opencode")) {
       await expect(first.edit(change)).rejects.toMatchObject({ type: "invalid_update" })
     }
     const next = await connect((await server.start()).client)
-    expect(next.draft).toMatchObject({ text: "B", version: letter.version, update: letter.update })
+    expect(next.draft).toMatchObject({ draftID: letter.draftID, text: "B", version: letter.version })
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, Buffer.from(next.draft.update, "base64"))
+    expect(doc.getText("text").toString()).toBe("B")
+    doc.destroy()
+    await expect(next.edit({ version: fox.version, diff: diff("🦊", "old") })).rejects.toMatchObject({
+      type: "stale_base",
+    })
     expect((await next.edit({ version: letter.version, diff: diff("B", "B!") })).text).toBe("B!")
   }, 30000)
 }

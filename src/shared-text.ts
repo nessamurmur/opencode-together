@@ -27,18 +27,21 @@ export function fingerprint(seat: Seat, change: DraftChange) {
   const edits = ranges(change.diff)
   if (!edits.length || edits.some((edit) => !edit)) return undefined
   const tuples = edits.map(({ start, remove, insert }) => [start, remove, insert])
-  // Keep the trailing null so retries match single ranges in older logs.
-  const request =
-    seq === undefined && tuples.length === 1
-      ? [seat.member.memberID, version, ...tuples[0], null]
-      : [seat.member.memberID, version, seq, expectedVersion, tuples]
+  const request = [seat.member.memberID, version, seq, expectedVersion, tuples]
   return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
-function snapshot(doc: Y.Doc): Version {
+// A draft rebuilds its Yjs document from plain text on reload.
+export function draftVersion(position: number, text: string) {
+  return position ? createHash("sha256").update(String(position)).update(":").update(text).digest("hex") : ""
+}
+
+function snapshot(doc: Y.Doc, position?: number): Version {
   const state = Y.encodeStateAsUpdate(doc)
-  const version = createHash("sha256").update(state).digest("hex")
-  return { version, state, text: doc.getText("text").toString() }
+  const text = doc.getText("text").toString()
+  const version =
+    position === undefined ? createHash("sha256").update(state).digest("hex") : draftVersion(position, text)
+  return { version, state, text }
 }
 
 // A state vector filters insertions but Yjs still includes every past deletion.
@@ -89,9 +92,16 @@ export class SharedText {
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
-  constructor(log: TextUpdate[] = []) {
+  constructor(
+    log: TextUpdate[] = [],
+    private readonly start?: { snapshot: string; version: number },
+  ) {
+    if (start?.snapshot) {
+      this.doc.clientID = 1
+      this.doc.getText("text").insert(0, start.snapshot)
+    }
     for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
-    if (log.length) this.current = snapshot(this.doc)
+    if (log.length || start?.version) this.current = snapshot(this.doc, start && start.version + log.length)
   }
 
   get view() {
@@ -117,31 +127,36 @@ export class SharedText {
   ): TextUpdate[] | undefined | "stale_base"
   append(log: TextUpdate[], seat: Seat, change: DraftChange, id = fingerprint(seat, change), horizon = 0) {
     if (!id) return undefined
-    if (change.seq === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
+    if (change.seq === undefined && log.some((entry) => entry.request === id)) return log
 
-    const previous = this.current
-    let base = previous
+    let base = this.current
     if (change.version !== base.version) {
       const end = log.findIndex((entry) => entry.version === change.version) + 1
-      if (!end && change.version !== "") return undefined
-      if (change.seq !== undefined && end < horizon) return "stale_base"
-      base = end ? new SharedText(log.slice(0, end)).current : this.empty
+      const origin = this.start?.version ?? 0
+      if (!end && change.version !== draftVersion(origin, this.start?.snapshot ?? "")) {
+        if (origin && (!change.version || /^[0-9a-f]{64}$/.test(change.version))) return "stale_base"
+        return undefined
+      }
+      if (change.seq !== undefined && end + origin < horizon) return "stale_base"
+      base = new SharedText(log.slice(0, end), this.start).current
     }
-    const result = this.merge(base, change, id, change.expectedVersion)
+    const position = this.start && this.start.version + log.length + 1
+    const result = this.merge(base, change, id, change.expectedVersion, position)
     if (!result) return undefined
     if (!result.delta) return log
-    const last = log.at(-1)
-    // Older logs stored the request hash in place of the snapshot version.
-    if (last && last.request === undefined && last.version !== previous.version) {
-      log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
-    }
     const update = Buffer.from(result.delta).toString("base64")
     const entry: TextUpdate = { version: this.current.version, update }
     if (change.seq === undefined) entry.request = id
     return [...log, entry]
   }
 
-  private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
+  private merge(
+    base: Version,
+    { version, diff }: DraftChange,
+    id: string,
+    expectedVersion = this.current.version,
+    position?: number,
+  ) {
     const edits = ranges(diff)
     if (version !== base.version || !valid(base.text, edits)) return undefined
     if (expectedVersion !== this.current.version) return {}
@@ -149,7 +164,7 @@ export class SharedText {
     const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
     if (edits.some((edit) => edit.insert) && Y.getState(this.doc.store, client)) return undefined
     const result = transaction(this.doc, () => this.edit(base, edits, client))
-    if (result.delta) this.current = snapshot(this.doc)
+    if (result.delta) this.current = snapshot(this.doc, position)
     return result
   }
 
