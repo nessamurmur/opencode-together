@@ -51,7 +51,11 @@ An event without `op` is a snapshot. Send sets `summary.sentBy` and freezes the 
 
 ## Catch up after a disconnect
 
-Subscribe before you request catch-up. Pass the last confirmed draft ID and version, even if the version is the empty string.
+`events.on` can return before the stream connects. If you request catch-up immediately, an edit can fall between the reply and the start of live delivery.
+
+1. Register `rpc.events.on("summary", ...)` and buffer events for your room.
+2. Wait for `server.connected` on the same event stream.
+3. Call `catchUp` with the last confirmed draft ID and version, even if the version is the empty string.
 
 ```ts
 const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
@@ -62,7 +66,11 @@ const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
 
 The room stores the last **64 version-changing writes** per draft for catch-up, including legacy writes. The window survives a restart and is independent of the 64 sequenced replies. Earlier drafts can have edits saved before operation recording began.
 
-Check the draft ID and `previousVersion` before applying each live operation. Skip events already covered by the reply. On a gap, call `catchUp` again from your last confirmed version. On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one.
+Apply the reply first, then process buffered and new live edits in version order. Within the same draft, drop any edit at or below the last applied version. Follow the `previousVersion` chain instead of sorting opaque version strings. On a gap, call `catchUp` again from your last confirmed version. Handle snapshots separately because Send and editor changes can keep the same version.
+
+For example, if catch-up returns edits A and B while the listener buffers B and C, apply A and B from the reply, skip the buffered B, then apply C.
+
+On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one.
 
 ## Recover a lost reply
 
