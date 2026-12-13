@@ -123,6 +123,7 @@ export function summaryDrafts(
         const original = new SharedText(stored.log.slice(0, logLength))
         return { ...original.view, draftID, editors, requestID, committedVersion, replayed: true } satisfies SummaryAck
       }
+      if (stored.log.some((entry) => entry.request === hash)) return "request_expired" as const
     }
     if (stored.sent) return "draft_sent" as const
     const log = doc.append(stored.log, seat, request, hash)
@@ -131,7 +132,6 @@ export function summaryDrafts(
       if (log === stored.log) return view(room, { stored, doc })
       return save(room, { stored: { ...stored, log }, doc })
     }
-    if (log === stored.log && log.some((entry) => entry.request === hash)) return "request_expired" as const
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
     const committedVersion = stale ? null : summary.version

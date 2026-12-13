@@ -219,6 +219,11 @@ test("the last 64 identified replies include no-ops and missed conditions", asyn
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
   expect(await d.update(d.ada, stale)).toEqual({ ...missed, replayed: true })
   expect((await d.snapshot()).text).toBe("AB")
+  const sent = (await d.server.call("send", { ...d.bo, draftID: d.draftID })) as Summary
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+  expect(await d.update(d.ada, { ...input, requestID: "new" })).toMatchObject({ type: "draft_sent" })
+  expect(await d.snapshot()).toEqual(sent)
+  expect(d.prompts).toEqual(["Room summary from Bo\nAB"])
 })
 
 test("the same save persists the ranges and the reply even if storage loses its acknowledgement", async () => {

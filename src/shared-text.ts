@@ -101,7 +101,7 @@ export class SharedText {
 
   append(log: TextUpdate[], seat: Seat, change: DraftChange, id = fingerprint(seat, change)) {
     if (!id) return undefined
-    if (log.some((entry) => (entry.request ?? entry.version) === id)) return log
+    if (change.requestID === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
 
     const previous = this.current
     let base = previous
