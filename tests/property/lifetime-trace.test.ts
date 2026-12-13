@@ -147,7 +147,8 @@ function showObserved(events: Observed[]): string {
   return events.map((event) => `${event.kind} order ${event.order}`).join(", ")
 }
 
-async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = false) {
+// Model mutants that the trace must reject: a sweep that never announces, or an order one ahead of the server.
+async function runTrace(twoEditors: boolean, actions: readonly Step[], mutant?: "silent" | "order") {
   const original = globalThis.setInterval
   const sweeps = new Map<"home" | "other", () => void>()
   let current: "home" | "other" = "home"
@@ -326,12 +327,13 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
     const cursor = registry().positions.get(room)?.cursor
     if (!cursor) throw new Error("setup left no position")
     if (twoEditors && cursor.order !== 5) throw new Error(`setup order ${cursor.order}`)
+    const order = cursor.order + (mutant === "order" ? 1 : 0)
     owner = {
       ...owner,
       editors: twoEditors ? 2 : 1,
       seated: twoEditors ? 2 : 1,
-      pos: { ...owner.pos, order: cursor.order },
-      oOrder: cursor.order,
+      pos: { ...owner.pos, order },
+      oOrder: order,
     }
     ownerLives.check(cursor.lifetime, owner.pos.life)
 
@@ -360,7 +362,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
         await drain()
         const predicted: Predicted[] = []
         if (stale.length > 0) {
-          owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, !silent)
+          owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, mutant !== "silent")
           predicted.push(...voiced())
         }
         compareOccupied(take(), predicted)
@@ -376,7 +378,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], silent = 
         sweeps.get("other")?.()
         await drain()
         const observed = take()
-        if (owner.phys > owner.live) owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, !silent)
+        if (owner.phys > owner.live) owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, mutant !== "silent")
         const predicted = voiced()
         if (!queue.live && queue.mapOn) queue = queueAct(queue, "Sweep")
         if (!owner.live && observed[0]) {
@@ -519,7 +521,11 @@ test("expiring one of two editors emits presence at 6 and the editor summary at 
 })
 
 test("a sweep that does not announce misses the presence the server emits", async () => {
-  await expect(runTrace(false, ["reload-owner", "expire-one"], true)).rejects.toThrow(/order 1/)
+  await expect(runTrace(false, ["reload-owner", "expire-one"], "silent")).rejects.toThrow(/order 1/)
+})
+
+test("a model one order ahead of the server fails the field comparison", async () => {
+  await expect(runTrace(false, ["expire-one"], "order")).rejects.toThrow(/field presence order/)
 })
 
 test("recorded lifetime traces match the spec", async () => {
