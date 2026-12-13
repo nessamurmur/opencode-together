@@ -1,5 +1,9 @@
 import type { Summary, SummaryAck } from "../../../src/rpc.ts"
-import type { Edit } from "../../../src/summary-ot.ts"
+import type { SummaryOT } from "../../../src/summary-ot.ts"
+
+export type Write = NonNullable<ReturnType<SummaryOT["resend"]>>
+type Edit = Write["input"]
+export const seat = (id: number) => ({ room: "draft", memberID: String(id), secret: String(id) })
 
 type Event = { writer: number; request: Edit; version: string }
 type Failure = { type: "request_expired" | "request_id_conflict" | "stale_base" }
@@ -23,7 +27,8 @@ export class DraftServer {
     if (draftID !== this.snapshot.draftID) throw new Error("draft_sent")
     if (request.expectedVersion !== version) throw new Error("Missing write condition")
     if (!Number.isSafeInteger(seq) || seq < 0 || !diff.length) throw new Error("invalid_update")
-    const memberID = String(writer)
+    const { memberID } = request
+    if (memberID !== String(writer) || request.secret !== seat(writer).secret) throw new Error("Wrong seat")
     const key = JSON.stringify([version, diff])
     if (seq <= (this.highest.get(writer) ?? -1)) {
       const saved = this.recent.find(({ ack }) => ack.memberID === memberID && ack.seq === seq)
@@ -88,7 +93,7 @@ export function evict(server: DraftServer) {
 
 export function peer(server: DraftServer, diff: Edit["diff"], seq = 1, writer = 1) {
   const { draftID, version } = server.snapshot
-  const request = { memberID: String(writer), draftID, version, expectedVersion: version, seq, diff }
+  const request = { ...seat(writer), draftID, version, expectedVersion: version, seq, diff }
   const ack = server.submit(writer, request)
   if ("type" in ack || ack.committedVersion === null) throw new Error("Peer write failed")
   return { request, version: ack.version }

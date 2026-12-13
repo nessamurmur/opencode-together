@@ -23,10 +23,6 @@ class Components {
     return this.steps[this.index] ?? Infinity
   }
 
-  get deleting() {
-    return typeof this.current === "number" && this.current < 0
-  }
-
   get length() {
     const part = this.current
     return typeof part === "string" ? part.length : Math.abs(part)
@@ -93,7 +89,7 @@ function compose(a: Op, b: Op): Op {
   const second = new Components(b)
   const result = new Ranges()
   while (first.current !== Infinity || second.current !== Infinity) {
-    if (first.deleting) result.write(first.take())
+    if (typeof first.current === "number" && first.current < 0) result.write(first.take())
     else if (typeof second.current === "string") result.write(second.take())
     else {
       const n = Math.min(first.length, second.length)
@@ -106,17 +102,10 @@ function compose(a: Op, b: Op): Op {
   return result.edits
 }
 
-type Snapshot = Pick<Summary, "draftID" | "version" | "text"> & { committedVersion?: number | null }
-export type Edit = Readonly<Remote & { draftID: string; memberID: string; expectedVersion: string; seq: number }>
+type View = Summary | SummaryAck
+type Input = Readonly<Credentials & Remote & { draftID: string; expectedVersion: string; seq: number }>
 export type Selection = { anchor: number; head: number }
 type Remote = { diff: Op; version: string }
-
-export function updateInput(
-  { room, memberID, secret }: Credentials & { seq?: never; diff?: never },
-  { draftID, version, expectedVersion, seq, diff }: Edit & { secret?: never },
-) {
-  return { room, memberID, secret, draftID, version, expectedVersion, seq, diff }
-}
 
 function member(m: Member) {
   return (
@@ -127,44 +116,39 @@ function member(m: Member) {
   )
 }
 
-// An opaque nonempty log has at least one entry. Only a known count proves the next position.
-function nextCommit(base: Snapshot) {
-  if (!base.version) return 1
-  return base.committedVersion == null ? undefined : base.committedVersion + 1
+const nonempty = (s: unknown) => typeof s === "string" && !!s
+function valid(a: Partial<SummaryAck>) {
+  if (!a || !nonempty(a.draftID) || typeof a.version !== "string" || typeof a.text !== "string") return false
+  if (!nonempty(a.update) || !Array.isArray(a.editors) || !a.editors.every(member)) return false
+  const n = a.committedVersion
+  const fields = Object.keys(a).length
+  if (!("committedVersion" in a)) return fields === 5 && (!!a.version || !a.text)
+  if (fields !== 9 || !nonempty(a.memberID) || !Number.isSafeInteger(a.seq) || typeof a.replayed !== "boolean")
+    return false
+  return !!a.version && (n === null || (typeof n === "number" && Number.isInteger(n) && n > 0 && n < 2 ** 32))
 }
 
-function decodeAck(raw: unknown, request: Edit, base: Snapshot, minimum: number) {
+function readBase(view: View, floor = Number(!!view.version), exact = !view.version) {
+  const { version, text, draftID } = view
+  const count = "committedVersion" in view ? view.committedVersion : null
+  if (!valid(view) || (!version && floor) || (count != null && (count < floor || (exact && count !== floor))))
+    return null
+  return { version, text, draftID, minimum: count ?? floor, known: exact || count != null }
+}
+
+type Base = NonNullable<ReturnType<typeof readBase>>
+function decodeAck(raw: unknown, request: Input, base: Base) {
   if (!raw || typeof raw !== "object") return null
   if ("type" in raw && raw.type === "request_expired") return { status: "unresolved" as const }
-  const a = raw as Partial<SummaryAck>
-  const n = a.committedVersion
-  if (
-    Object.keys(a).length !== 9 ||
-    a.memberID !== request.memberID ||
-    a.seq !== request.seq ||
-    a.draftID !== request.draftID ||
-    typeof a.replayed !== "boolean" ||
-    typeof a.version !== "string" ||
-    !a.version ||
-    a.version === base.version ||
-    typeof a.text !== "string" ||
-    typeof a.update !== "string" ||
-    !a.update ||
-    !Array.isArray(a.editors) ||
-    !a.editors.every(member)
-  )
+  const a = raw as SummaryAck
+  if (!valid(a) || a.memberID !== request.memberID || a.seq !== request.seq || a.draftID !== request.draftID)
     return null
-  if (n === null) return { status: "stale" as const, replayed: a.replayed }
-  const expected = nextCommit(base)
-  if (
-    typeof n !== "number" ||
-    !Number.isInteger(n) ||
-    // The server log is an array. Never promote an opaque reply's count to a known position.
-    (expected === undefined ? n <= minimum || n >= 2 ** 32 : n !== expected) ||
-    a.text !== request.diff.reduceRight(apply, base.text)
-  )
-    return null
-  return { status: "accepted" as const, replayed: a.replayed, version: a.version, committedVersion: expected }
+  if (a.version === base.version) return null
+  const { committedVersion: n, replayed, version } = a
+  if (n === null) return { status: "stale" as const, replayed }
+  if (base.known ? n !== base.minimum + 1 : n <= base.minimum) return null
+  if (a.text !== request.diff.reduceRight(apply, base.text)) return null
+  return { status: "accepted" as const, replayed, version, committedVersion: base.known ? n : undefined }
 }
 
 const limit = 65_536
@@ -183,24 +167,27 @@ function move({ anchor, head }: Selection, { start, remove, insert }: TextDiff) 
   return { anchor: position(anchor, head), head: position(head, anchor) }
 }
 
-/** Keep one instance per seat and draft across temporary disconnects. */
+/** Keep one instance per seat across temporary disconnects. */
 export class SummaryOT {
   private visible: string
   private seq = 0
-  private pending: Edit | null = null
+  private pending: ReturnType<SummaryOT["issue"]> | null = null
   private buffer: Op[] = []
   private late: Op[] | null = null
-  private minimum: number
+  private stale = false
   // Keep late results for rollover. Only reconciliation outside this client can resolve expiry.
   private blocked: "unknown" | "expired" | "accepted" | "stale" | null = null
   private readonly waiting = new Map<string, Remote>()
   private readonly seen = new Set<string>()
+  private readonly retired = new Set<string>()
+  private base: Base
+  private readonly seat: Credentials
 
-  constructor(
-    private base: Snapshot,
-    private readonly memberID: string,
-  ) {
-    this.minimum = base.committedVersion ?? Number(!!base.version)
+  constructor(view: View, { room, memberID, secret }: Credentials) {
+    const base = readBase(view)
+    if (!base) throw new Error("Invalid summary")
+    this.seat = { room, memberID, secret }
+    this.base = base
     this.visible = base.text
   }
 
@@ -212,19 +199,20 @@ export class SummaryOT {
     return this.base.version
   }
 
-  reset(snapshot: Snapshot) {
-    if (this.blocked) return
-    const changed = snapshot.draftID !== this.base.draftID
-    if (changed) this.seq = 0
-    if (changed || snapshot.version !== this.version || snapshot.committedVersion != null) {
-      this.minimum = snapshot.committedVersion ?? Number(!!snapshot.version)
-      this.base = snapshot
-    }
+  private adopt(snapshot: View) {
+    if (snapshot.draftID !== this.base.draftID || this.seen.has(snapshot.version)) return false
+    const same = snapshot.version === this.version
+    const next = readBase(snapshot, this.base.minimum + Number(!same), same && this.base.known)
+    if (!next || (same && next.text !== this.base.text)) return false
+    if (!same) this.seen.add(this.version)
+    this.base = next
+    return true
+  }
+
+  reset(snapshot: View) {
+    if (this.pending || this.late || !this.adopt(snapshot)) return
     this.visible = snapshot.text
-    this.pending = this.late = null
-    this.buffer = []
     this.waiting.clear()
-    this.seen.clear()
   }
 
   get unresolved() {
@@ -248,24 +236,18 @@ export class SummaryOT {
   }
 
   get submission() {
-    return this.late && !this.pending ? { draftID: this.base.draftID, expectedVersion: this.version } : null
+    if (!this.late || this.pending) return null
+    return { ...this.seat, draftID: this.base.draftID, expectedVersion: this.version }
   }
 
   /** Throws RangeError before changing the editor state for an invalid range or oversized paste. */
   applyLocal(diff: TextDiff) {
     const { start, remove, insert } = diff
     const end = start + remove
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(remove) ||
-      start < 0 ||
-      remove < 0 ||
-      end > this.text.length ||
-      !this.text.slice(0, start).isWellFormed() ||
-      !this.text.slice(end).isWellFormed() ||
-      !insert.isWellFormed() ||
-      [...insert].length > limit
-    )
+    const range =
+      Number.isInteger(start) && Number.isInteger(remove) && start >= 0 && remove >= 0 && end <= this.text.length
+    const boundary = (i: number) => (this.text.codePointAt(i - 1) ?? 0) <= 0xffff
+    if (!range || !boundary(start) || !boundary(end) || !insert.isWellFormed() || [...insert].length > limit)
       throw new RangeError("Invalid summary range")
     if (!remove && !insert) return null
     this.visible = apply(this.text, diff)
@@ -279,33 +261,44 @@ export class SummaryOT {
     return this.late || this.pending ? null : this.schedule()
   }
 
-  private schedule() {
+  private issue(diff: Op) {
+    this.stale = false
     const { draftID, version } = this.base
-    const { memberID } = this
+    const input: Input = { ...this.seat, draftID, version, expectedVersion: version, seq: ++this.seq, diff }
+    return {
+      input,
+      onAck: (reply: unknown, selection?: Selection) => this.onAck(input, reply, selection),
+      onReject: (selection?: Selection) => this.onReject(input, selection),
+      rebase: (snapshot: View, ranges: Op, selection?: Selection) => this.rebase(input, snapshot, ranges, selection),
+    }
+  }
+
+  private schedule(): Write | null {
     const diff = this.buffer.shift()
-    this.pending = diff ? { memberID, draftID, version, expectedVersion: version, seq: ++this.seq, diff } : null
+    this.pending = diff ? this.issue(diff) : null
     return this.pending
   }
 
-  private match({ draftID, memberID, seq }: Edit) {
-    const p = this.pending
-    return p && draftID === p.draftID && memberID === p.memberID && seq === p.seq ? p : null
+  private match({ draftID, memberID, seq }: Input) {
+    const p = this.pending?.input
+    return p && draftID === p.draftID && memberID === p.memberID && seq === p.seq
   }
 
-  onAck(input: Edit, raw: unknown, selection?: Selection) {
-    const request = this.match(input)
+  private onAck(request: Input, raw: unknown, selection?: Selection) {
     const idle = { replayed: undefined, ...this.render([], null, selection) }
-    if (!request || (this.blocked && this.blocked !== "unknown")) return { status: "ignored" as const, ...idle }
-    const ack = decodeAck(raw, request, this.base, this.minimum)
+    if (!this.match(request) || (this.blocked && this.blocked !== "unknown"))
+      return { status: "ignored" as const, ...idle }
+    const ack = decodeAck(raw, request, this.base)
     if (!ack) return { status: "invalid_ack" as const, ...idle }
     if (ack.status === "unresolved") this.blocked = "expired"
     else if (this.blocked) this.blocked = ack.status
+    else this.stale = ack.status === "stale"
+    if (ack.status === "accepted") this.advance(request.diff, ack.version)
     if (ack.status !== "accepted" || this.blocked) return { ...idle, ...ack }
-    this.advance(request.diff, ack.version)
     return { ...ack, ...this.drain(this.schedule(), selection) }
   }
 
-  onRemote(request: Pick<Edit, "draftID" | "version" | "diff">, version: string, selection?: Selection) {
+  onRemote(request: Remote & { draftID: string }, version: string, selection?: Selection) {
     if (this.blocked) return this.render([], null, selection)
     if (request.draftID === this.base.draftID && request.version !== version && !this.seen.has(request.version))
       this.waiting.set(request.version, { diff: request.diff, version })
@@ -313,10 +306,10 @@ export class SummaryOT {
   }
 
   private advance(diff: Op, version: string) {
-    this.minimum++
-    const committedVersion = nextCommit(this.base)
     this.seen.add(this.version)
-    this.base = { draftID: this.base.draftID, version, committedVersion, text: diff.reduceRight(apply, this.base.text) }
+    this.base.minimum++
+    this.base.version = version
+    this.base.text = diff.reduceRight(apply, this.base.text)
   }
 
   private throughBuffer(remote: Op) {
@@ -331,13 +324,13 @@ export class SummaryOT {
     return remote.toReversed()
   }
 
-  private drain(send: Edit | null, selection?: Selection, changes: Op = []) {
+  private drain(send: Write | null, selection?: Selection, changes: Op = []) {
     while (true) {
       const next = this.waiting.get(this.version)
       if (!next) break
       this.waiting.delete(this.version)
       this.advance(next.diff, next.version)
-      if (this.pending) this.buffer.unshift(this.pending.diff)
+      if (this.pending) this.buffer.unshift(this.pending.input.diff)
       changes.push(...this.throughBuffer(next.diff))
       send = this.schedule()
     }
@@ -345,18 +338,15 @@ export class SummaryOT {
   }
 
   /** After stale_base, supply exact peer ranges from the request base to the snapshot. */
-  rebase(input: Edit, snapshot: Snapshot, ranges: Op, selection?: Selection) {
-    const request = this.match(input)
-    if (!request || this.blocked || snapshot.draftID !== request.draftID) return this.render([], null, selection)
+  private rebase(request: Input, snapshot: View, ranges: Op, selection?: Selection) {
+    if (!this.match(request) || this.blocked || snapshot.version === this.version || !this.adopt(snapshot))
+      return this.render([], null, selection)
     this.buffer.unshift(request.diff)
-    this.seen.add(this.version)
-    this.minimum = snapshot.committedVersion ?? this.minimum + 1
-    this.base = snapshot
     const changes = this.throughBuffer(ranges)
     return this.drain(this.schedule(), selection, changes)
   }
 
-  private render(changes: TextDiff[], send: Edit | null, selection?: Selection) {
+  private render(changes: TextDiff[], send: Write | null, selection?: Selection) {
     for (const diff of changes) {
       this.visible = apply(this.text, diff)
       if (selection) selection = move(selection, diff)
@@ -365,9 +355,8 @@ export class SummaryOT {
   }
 
   /** Roll back a permanent rejection. For an uncertain write use resend(). */
-  onReject(input: Edit, selection?: Selection) {
-    const request = this.match(input)
-    if (!request || this.blocked) return this.render([], null, selection)
+  private onReject(request: Input, selection?: Selection) {
+    if (!this.match(request) || this.blocked) return this.render([], null, selection)
     this.cancelSubmitBoundary()
     let offset = 0
     const inverse = request.diff.map(({ start, remove, insert }) => {
@@ -378,23 +367,31 @@ export class SummaryOT {
     return this.render(this.throughBuffer(inverse), this.schedule(), selection)
   }
 
-  rollover(next: Snapshot, outcome: Edit | "unsaved" | "unknown", selection?: Selection) {
-    if (outcome === "unknown" && this.pending) this.blocked ??= "unknown"
-    const saved = typeof outcome !== "string" && this.match(outcome)
-    if (this.blocked === "expired" || (this.blocked === "unknown" && !saved && outcome !== "unsaved"))
-      return { ...this.render([], null, selection), unresolved: this.pending }
-    let length = this.base.text.length
-    if (this.pending && (this.blocked === "accepted" || saved)) {
-      for (const r of this.pending.diff) length += r.insert.length - r.remove
-    } else if (this.pending) this.buffer.unshift(this.pending.diff)
+  rollover(view: View, selection?: Selection) {
+    const next = readBase(view)
+    const idle = this.render([], null, selection)
+    if (!next || next.draftID === this.base.draftID || this.retired.has(next.draftID))
+      return { ...idle, unresolved: this.unresolved }
+    if (this.pending && !this.stale) this.blocked ??= "unknown"
+    if (this.unresolved) return { ...idle, unresolved: this.pending }
+    if (this.pending && this.blocked !== "accepted") this.buffer.unshift(this.pending.input.diff)
     const late = this.buffer.concat(this.late ?? []).reduce(compose, [])
-    const changes = transform([{ start: 0, remove: length, insert: "" }], late)[0].toReversed()
+    const changes = transform([{ start: 0, remove: this.base.text.length, insert: "" }], late)[0].toReversed()
     if (next.text) changes.push({ start: 0, remove: 0, insert: next.text })
     this.blocked = null
-    this.reset(next)
+    this.retired.add(this.base.draftID)
+    this.seen.clear()
+    this.seq = 0
+    this.base = next
+    this.visible = next.text
+    this.pending = this.late = null
+    this.buffer = []
+    this.waiting.clear()
     const points = late.flatMap(({ insert }) => [...insert])
     for (let i = 0; i < points.length; i += limit)
       this.applyLocal({ start: this.text.length, remove: 0, insert: points.slice(i, i + limit).join("") })
     return { changes, send: this.pending, unresolved: null, selection: selection && changes.reduce(move, selection) }
   }
 }
+
+type Write = NonNullable<ReturnType<SummaryOT["resend"]>>

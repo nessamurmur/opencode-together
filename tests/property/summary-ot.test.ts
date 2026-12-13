@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { TextDiff } from "../../src/rpc.ts"
-import { type Edit, SummaryOT, transform } from "../../src/summary-ot.ts"
-import { DraftServer, evict, peer } from "./support/summary-ot.ts"
+import { SummaryOT, transform } from "../../src/summary-ot.ts"
+import { DraftServer, evict, peer, seat, type Write } from "./support/summary-ot.ts"
 
 function apply(text: string, { start, remove, insert }: TextDiff) {
   return text.slice(0, start) + insert + text.slice(start + remove)
@@ -39,18 +39,18 @@ test("TP1: concurrent ranges agree in both orders and preserve insertions at the
 
 function session(size: number, base: string, delayUploads: boolean, loseReply: () => boolean) {
   const server = new DraftServer(base)
-  const clients = Array.from({ length: size }, (_, writer) => new SummaryOT(server.snapshot, String(writer)))
+  const clients = Array.from({ length: size }, (_, writer) => new SummaryOT(server.snapshot, seat(writer)))
   const issued = clients.map(() => -1)
   const pending: (() => void)[] = []
   const surviving = new Set(base)
   const views: string[] = []
 
-  function send(writer: number, request: Edit | null) {
+  function send(writer: number, request: Write | null) {
     if (!request) return
-    expect(request.seq).toBeGreaterThan(issued[writer])
-    issued[writer] = request.seq
+    expect(request.input.seq).toBeGreaterThan(issued[writer])
+    issued[writer] = request.input.seq
     const upload = () => {
-      const ack = server.submit(writer, request)
+      const ack = server.submit(writer, request.input)
       if ("type" in ack) {
         expect(ack.type).toBe("request_expired")
         expect(clients[writer].resend()).not.toBe(request)
@@ -60,7 +60,7 @@ function session(size: number, base: string, delayUploads: boolean, loseReply: (
       if (ack.committedVersion === null) {
         if (delayUploads)
           pending.push(() => {
-            const result = clients[writer].onAck(request, ack)
+            const result = request.onAck(ack)
             expect(["stale", "ignored"]).toContain(result.status)
             expect(result.send).toBeNull()
           })
@@ -73,12 +73,12 @@ function session(size: number, base: string, delayUploads: boolean, loseReply: (
           if (reader === writer && loseReply()) {
             const retry = client.resend()
             if (!retry) throw new Error("Dropped an unacknowledged edit")
-            const replay = server.submit(writer, retry)
+            const replay = server.submit(writer, retry.input)
             if ("type" in replay) throw new Error(replay.type)
             expect(replay).toEqual({ ...ack, replayed: true })
             reply = replay
           }
-          const result = reader === writer ? client.onAck(request, reply) : client.onRemote(request, ack.version)
+          const result = reader === writer ? request.onAck(reply) : client.onRemote(request.input, ack.version)
           expect(result.changes.reduce(apply, before)).toBe(client.text)
           send(reader, result.send)
         })
@@ -185,8 +185,10 @@ test("only complete matching write acknowledgements advance the draft", () =>
   new hegel.Hegel((tc) => {
     const count = tc.draw(gs.integers({ minValue: 0, maxValue: 1000 }))
     const server = new DraftServer(count ? "a" : "")
-    const base = { ...server.snapshot, committedVersion: count }
-    const client = new SummaryOT(base, "ada")
+    const base = count
+      ? { ...server.snapshot, committedVersion: count, seq: 1, replayed: false, memberID: "other" }
+      : server.snapshot
+    const client = new SummaryOT(base, { ...seat(0), memberID: "ada" })
     const request = client.applyLocal({ start: 0, remove: 0, insert: "🦊" })
     if (!request) throw new Error("no edit")
     const ack = {
@@ -231,7 +233,7 @@ test("only complete matching write acknowledgements advance the draft", () =>
         if (key === "update") return typeof reply[key] === "string" && reply[key] !== ""
         return reply[key] === value
       })
-    const result = client.onAck(request, reply)
+    const result = request.onAck(reply)
     expect(result.status).toBe(valid ? "accepted" : reply.committedVersion === null ? "stale" : "invalid_ack")
     expect(client.resend()).toBe(valid ? null : request)
   })
@@ -270,74 +272,72 @@ function local(client: SummaryOT, insert: string, remove = 0) {
 
 regression("deleting between two peer inserts", (word, left, right) => {
   const server = new DraftServer(word)
-  const client = new SummaryOT(server.snapshot, "0")
+  const client = new SummaryOT(server.snapshot, seat(0))
   const request = local(client, "", word.length)
   client.markSubmitBoundary()
   const ranges = [prefix(left), { ...prefix(right), start: word.length }]
   peer(server, ranges)
   evict(server)
-  expect(server.submit(0, request)).toEqual({ type: "stale_base" })
-  const { send } = client.rebase(request, server.snapshot, ranges)
+  expect(server.submit(0, request.input)).toEqual({ type: "stale_base" })
+  const { send } = request.rebase(server.snapshot, ranges)
   expect(client.text).toBe(left + right)
   if (!send) throw new Error("Lost deletion")
-  expect(client.onAck(send, server.submit(0, send)).status).toBe("accepted")
+  expect(send.onAck(server.submit(0, send.input)).status).toBe("accepted")
   expect(server.snapshot.text).toBe(left + right)
   expect(client.submission?.expectedVersion).toBe(server.snapshot.version)
 })
 
 regression("opaque bases bound commits without trusting a guessed count", (word, left, right) => {
   const server = new DraftServer(word)
-  const { draftID, version, text } = server.snapshot
-  const client = new SummaryOT({ draftID, version, text }, "0")
+  const client = new SummaryOT(server.snapshot, seat(0))
   for (const [i, ch] of [...left].entries()) {
     const event = peer(server, [prefix(ch)], i + 1)
     client.onRemote(event.request, event.version)
   }
   const request = local(client, right)
-  const ack = server.submit(0, request)
+  const ack = server.submit(0, request.input)
   for (const committedVersion of [1 + [...left].length, Number.MAX_SAFE_INTEGER]) {
-    expect(client.onAck(request, { ...ack, committedVersion }).status).toBe("invalid_ack")
+    expect(request.onAck({ ...ack, committedVersion }).status).toBe("invalid_ack")
     expect(client.resend()).toBe(request)
   }
-  const result = client.onAck(request, { ...ack, committedVersion: 1000 })
+  const result = request.onAck({ ...ack, committedVersion: 1000 })
   if (result.status !== "accepted") throw new Error(result.status)
   expect(result.committedVersion).toBeUndefined()
   const next = local(client, word)
-  expect(client.onAck(next, server.submit(0, next)).status).toBe("accepted")
+  expect(next.onAck(server.submit(0, next.input)).status).toBe("accepted")
 })
 
 regression("rebase drains peer edits in every delivery order", (word, left, right) => {
   for (const order of ["YZR", "ZYR", "YRZ", "ZRY", "RYZ", "RZY"]) {
     const server = new DraftServer("")
-    const client = new SummaryOT(server.snapshot, "0")
+    const client = new SummaryOT(server.snapshot, seat(0))
     const request = local(client, word)
     const ranges = [prefix("X")]
     peer(server, ranges)
     evict(server)
-    expect(server.submit(0, request)).toEqual({ type: "stale_base" })
+    expect(server.submit(0, request.input)).toEqual({ type: "stale_base" })
     const snapshot = server.snapshot
     const y = peer(server, [prefix(left)], 2)
     const z = peer(server, [prefix(right)], 3)
     let displayed = client.text
     for (const step of order) {
       const event = step === "Y" ? y : z
-      const result =
-        step === "R" ? client.rebase(request, snapshot, ranges) : client.onRemote(event.request, event.version)
+      const result = step === "R" ? request.rebase(snapshot, ranges) : client.onRemote(event.request, event.version)
       displayed = result.changes.reduce(apply, displayed)
       expect(client.text).toBe(displayed)
     }
     expect(displayed).toBe(`${right}${left}X${word}`)
     const retry = client.resend()
     if (!retry) throw new Error("Missing retry")
-    expect(retry.seq).toBeGreaterThan(request.seq)
-    expect(client.onAck(retry, server.submit(0, retry)).status).toBe("accepted")
+    expect(retry.input.seq).toBeGreaterThan(request.input.seq)
+    expect(retry.onAck(server.submit(0, retry.input)).status).toBe("accepted")
     expect(server.snapshot.text).toBe(displayed)
   }
 })
 
 regression("empty_draft releases typing for the next Enter", (word, left, right) => {
   const server = new DraftServer(word)
-  const client = new SummaryOT(server.snapshot, "0")
+  const client = new SummaryOT(server.snapshot, seat(0))
   client.markSubmitBoundary()
   const event = peer(server, [{ start: 0, remove: word.length, insert: "" }])
   client.onRemote(event.request, event.version)
@@ -349,7 +349,7 @@ regression("empty_draft releases typing for the next Enter", (word, left, right)
   client.markSubmitBoundary()
   expect(client.submission).toBeNull()
   for (let request = client.resend(); request; request = client.resend()) {
-    expect(client.onAck(request, server.submit(0, request)).status).toBe("accepted")
+    expect(request.onAck(server.submit(0, request.input)).status).toBe("accepted")
   }
   expect(server.snapshot.text).toBe(left + right)
   expect(client.submission?.expectedVersion).toBe(server.snapshot.version)
@@ -358,26 +358,26 @@ regression("empty_draft releases typing for the next Enter", (word, left, right)
 regression("request_expired blocks both indistinguishable histories", (word, left, right) => {
   for (const landed of [true, false]) {
     const server = new DraftServer("")
-    const client = new SummaryOT(server.snapshot, "0")
+    const client = new SummaryOT(server.snapshot, seat(0))
     const request = local(client, word)
     client.applyLocal({ ...prefix(right), start: word.length })
-    if (landed) server.submit(0, request)
+    if (landed) server.submit(0, request.input)
     const event = peer(server, [prefix(landed ? left : left + word)])
-    if (!landed) server.submit(0, request)
+    if (!landed) server.submit(0, request.input)
     evict(server)
     expect(server.snapshot.text).toBe(left + word)
-    const expired = server.submit(0, request)
+    const expired = server.submit(0, request.input)
     expect(expired).toEqual({ type: "request_expired" })
-    expect(client.onAck(request, expired).status).toBe("unresolved")
+    expect(request.onAck(expired).status).toBe("unresolved")
     expect(client.resend()).toBeNull()
     expect(client.onRemote(event.request, event.version).send).toBeNull()
     expect(client.applyLocal(prefix("!"))).toBeNull()
     client.markSubmitBoundary()
     expect(client.submission).toBeNull()
-    expect(client.onReject(request).send).toBeNull()
-    expect(client.rebase(request, server.snapshot, event.request.diff).send).toBeNull()
+    expect(request.onReject().send).toBeNull()
+    expect(request.rebase(server.snapshot, event.request.diff).send).toBeNull()
     const next = new DraftServer("", "second")
-    expect(client.rollover(next.snapshot, "unsaved").send).toBeNull()
+    expect(client.rollover(next.snapshot).send).toBeNull()
     client.reset(next.snapshot)
     expect(client.unresolved).toBe(request)
     expect(client.text).toBe(`!${word}${right}`)
