@@ -3,6 +3,7 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
 import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
+import { normalize, type State } from "../../src/summary-draft.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
@@ -22,6 +23,7 @@ async function draft() {
     server.call("update", { ...seat, draftID, ...change }) as Promise<SummaryAck>
   return {
     server,
+    join,
     ada,
     bo,
     draftID,
@@ -110,6 +112,8 @@ test("atomic ranges commit together or leave the competing edit intact", () =>
     const bad = [...diff, range(base.length + 1, 0, "!")]
     expect(await d.update(d.ada, { version, diff: bad })).toMatchObject({ type: "invalid_update" })
     expect(await d.snapshot()).toEqual(before)
+    // Keep this base editable even if the batch misses its condition.
+    await d.update(d.ada, { version, diff: range(0, 0, ""), seq: 0 })
     const changes = d.server.events.length
     const batch = () => d.update(d.ada, { ...guard, diff, seq: 1 })
     const other = () => d.update(d.bo, { ...guard, diff: range(start, 0, insert) })
@@ -536,3 +540,83 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
   expect(await d.update(d.ada, { ...first, version: a.version })).toMatchObject({ type: "request_expired" })
   expect((await d.snapshot()).text).toBe("AB")
 })
+
+test(
+  "live draft operations stay fixed under normalization and restart",
+  () =>
+    hegel.testAsync(async (tc) => {
+      const action = gs.sampledFrom(["edit", "legacy", "no-op", "miss", "send", "rejoin", "evict", "restart"])
+      const actions = tc.draw(gs.arrays(gs.record({ action, bo: gs.booleans() }), { minSize: 1, maxSize: 16 }), "steps")
+      await using d = await draft()
+      const { room } = d.ada
+      const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
+      const live = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")).live
+      let draftID = d.draftID
+      let version = ""
+      let length = 0
+      let highest: Record<string, number> = {}
+      const replies: { memberID: string; seq: number; logLength: number }[] = []
+
+      async function check() {
+        const state = (await d.server.storage.get(`summary/${room}/`)) as State
+        const retained = replies.slice(-64)
+        expect(state.log).toHaveLength(length)
+        expect(state.horizon).toBe(Math.max(0, length - 64, retained[0]?.logLength ?? 0))
+        expect(state.highest).toEqual(highest)
+        expect(state.recent.map(({ memberID, seq, logLength }) => ({ memberID, seq, logLength }))).toEqual(retained)
+        expect(live.get(seats).stored).toEqual(state)
+        expect(normalize(state)).toEqual(state)
+      }
+
+      async function restart() {
+        const before = structuredClone(live.get(seats).stored)
+        live.delete(seats)
+        expect((await d.snapshot()).version).toBe(version)
+        expect(live.get(seats).stored).toEqual(before)
+      }
+
+      await check()
+      for (const { action, bo } of actions) {
+        const seat = bo ? d.bo : d.ada
+        if (action === "restart") await restart()
+        else if (action === "rejoin") {
+          await d.server.leave(seat)
+          await check()
+          Object.assign(seat, await d.join(bo ? "Bo" : "Ada"))
+        } else if (action === "send") {
+          await d.server.call("send", { ...seat, draftID })
+          await check()
+          await restart()
+          if (length) {
+            const next = (await d.server.call("open", d.ada)) as Summary
+            expect(next.draftID).not.toBe(draftID)
+            draftID = next.draftID
+            version = ""
+            length = 0
+            highest = {}
+            replies.length = 0
+          }
+        } else {
+          const { memberID } = seat
+          for (let i = 0; i < (action === "evict" ? 65 : 1); i++) {
+            const insert = action === "no-op" || action === "evict" ? "" : "x"
+            const expectedVersion = action === "miss" ? "wrong" : undefined
+            const seq = action === "legacy" ? undefined : (highest[memberID] ?? 0) + 1
+            const ack = await d.update(seat, { draftID, version, diff: range(0, 0, insert), expectedVersion, seq })
+            version = ack.version
+            if (action === "edit" || action === "legacy") length++
+            if (seq !== undefined) {
+              expect(ack.committedVersion).toBe(action === "miss" ? null : length)
+              highest[memberID] = seq
+              replies.push({ memberID, seq, logLength: length })
+            }
+            await check()
+          }
+          continue
+        }
+        await check()
+      }
+      await restart()
+    }),
+  20_000,
+)

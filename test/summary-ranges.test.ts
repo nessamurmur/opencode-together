@@ -109,12 +109,17 @@ if (Bun.which("opencode")) {
       versions.push(ack.version)
     }
     await edit(0)
+    expect(read().horizon).toBe(1)
     await edit(1)
     const first = read().recent[1]
     for (let seq = 2; seq <= 65; seq++) await edit(seq)
     const stored = read()
     stored.recent.unshift(first)
     stored.horizon = 0
+    stored.log = stored.log.map((entry, i) => ({
+      ...entry,
+      op: { writer: base.editors[0], previousVersion: versions[i], version: entry.version, ranges: [diff] },
+    }))
     db.query("UPDATE kv SET value = ? WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?").run(
       JSON.stringify(stored),
       draftID,
@@ -128,8 +133,11 @@ if (Bun.which("opencode")) {
     const ack = (await write(versions[3])) as SummaryAck
     expect(ack).toMatchObject({ committedVersion: 67, replayed: false })
     expect(await write(versions[3])).toEqual({ ...ack, replayed: true })
-    expect(read().recent).toHaveLength(64)
-    expect(read().horizon).toBe(4)
+    const saved = read()
+    expect(saved.recent).toHaveLength(64)
+    expect(saved.horizon).toBe(4)
+    expect(saved.highest).toEqual({ [seat.memberID]: 65, [memberID]: 1 })
+    expect(saved.log.some((entry) => entry.op)).toBeFalse()
   }, 30_000)
 
   test("OpenCode rejects invalid sequence numbers and accepts a gap only once", async () => {

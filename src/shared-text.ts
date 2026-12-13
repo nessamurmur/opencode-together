@@ -4,7 +4,12 @@ import type { Seat } from "./presence.ts"
 import type { DraftChange, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
-export type TextUpdate = { version: string; update: string; request?: string }
+export type TextUpdate = {
+  version: string
+  update: string
+  request?: string
+  op?: { previousVersion: string; version: string }
+}
 type Version = { version: string; state: Uint8Array; text: string }
 
 declare module "../vendor/yjs/yjs.cjs" {
@@ -96,14 +101,19 @@ export class SharedText {
 
   static validHistory(log: TextUpdate[], snapshotAt: number, start: number, replies: Set<number>): boolean {
     const doc = new Y.Doc()
-    const versions = new Set<string>()
+    let changed = false
+    doc.on("update", () => {
+      changed = true
+    })
     try {
-      for (const [i, { update, version }] of log.entries()) {
-        // A repeated update shifts reply positions even when Yjs leaves every later hash unchanged.
-        if (i + 1 > snapshotAt && versions.has(version)) return false
-        versions.add(version)
+      for (const [i, { update, version, op }] of log.entries()) {
+        changed = false
         Y.applyUpdate(doc, Buffer.from(update, "base64"))
-        if (i + 1 < start && !replies.has(i + 1)) continue
+        if (op && (i < snapshotAt || op.version !== version || op.previousVersion !== (log[i - 1]?.version ?? "")))
+          return false
+        // Yjs ignores a repeated delta even if the first copy carries a legacy request hash.
+        if (i >= snapshotAt && !changed) return false
+        if (i + 1 !== snapshotAt && i + 1 < start && !replies.has(i + 1)) continue
         if (version !== snapshot(doc).version) return false
       }
       return true

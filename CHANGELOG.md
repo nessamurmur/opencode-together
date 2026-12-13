@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Reopening a shared summary now expires retries outside the last 64 replies. For a sequenced edit more than 64 versions behind, refresh the draft and rebase the edit.
+- Shared summaries now accept the same edit bases before and after restart. A sequenced edit must be within 64 edits of the current draft and at least as recent as the oldest retained reply. If saved history is inconsistent, refresh the draft before editing.
 - Clients can [save several summary ranges together](docs/summary.md) and retry with the same per-seat `seq`. The draft keeps 64 replies. Older or skipped numbers return `request_expired`. New writes with a `seq` and a base before the version horizon return `stale_base`.
 - The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 

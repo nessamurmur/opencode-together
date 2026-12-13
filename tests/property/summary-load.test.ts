@@ -4,14 +4,19 @@ import * as gs from "@hegeldev/hegel/generators"
 import type { Seat } from "../../src/presence.ts"
 import type { DraftChange, SummaryAck } from "../../src/rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "../../src/shared-text.ts"
-import type { State } from "../../src/summary-draft.ts"
+import { normalize, type State } from "../../src/summary-draft.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const edit = (version: string, seq: number, insert = "x") => ({ version, seq, diff: { start: 0, remove: 0, insert } })
 
-function reply(seat: Seat, change: DraftChange & { seq: number }, logLength: number) {
+function requestHash(seat: Seat, change: DraftChange) {
   const hash = fingerprint(seat, change)
   if (!hash) throw new Error("Missing fingerprint")
+  return hash
+}
+
+function reply(seat: Seat, change: DraftChange & { seq: number }, logLength: number) {
+  const hash = requestHash(seat, change)
   return { memberID: seat.member.memberID, seq: change.seq, hash, editors: [], logLength, committedVersion: logLength }
 }
 
@@ -68,7 +73,7 @@ function operations({ log, versions, seat }: Awaited<ReturnType<typeof draft>>) 
 test("a legacy hash cannot disguise a duplicate that shifts the second retry", async () => {
   await using d = await draft(65, 1)
   const change = edit(d.versions[1], 2)
-  const version = fingerprint(d.seat, { version: "", diff: change.diff })
+  const version = requestHash(d.seat, { version: "", diff: change.diff })
   await d.seed({ log: [{ ...d.log[0], version }, ...d.log], recent: [reply(d.seat, change, 2)] })
   expect(await d.update(change)).toMatchObject({ type: "request_expired" })
   expect(await d.snapshot()).toMatchObject({ text: "x".repeat(65), version: d.versions[65] })
@@ -178,13 +183,13 @@ test("a duplicate at or before the oldest editable base cannot shift a retry to 
 })
 
 for (const first of ["no-op", "missed condition", "Send"]) {
-  test(`${first} as the first save keeps only 64 sequenced edits while preserving the document`, async () => {
+  test(`${first} as the first save applies the reply and history limits together`, async () => {
     await using d = await draft(65)
     await d.seed({})
     if (first === "Send") await d.send()
     else if (first === "no-op") await d.update(edit(d.versions[65], 65, ""))
     else await d.update({ ...edit(d.versions[65], 65), expectedVersion: "" })
-    expect(await d.saved()).toMatchObject({ horizon: 1, log: d.log })
+    expect(await d.saved()).toMatchObject({ horizon: first === "Send" ? 1 : 65, log: d.log })
     expect(await d.snapshot()).toMatchObject({ version: d.versions[65], text: "x".repeat(65) })
   })
 }
@@ -197,24 +202,48 @@ test(
   () =>
     hegel.testAsync(async (tc) => {
       const length = tc.draw(size, "edits")
+      await using d = await draft(length)
+      const { seat, memberID, versions } = d
+      const ops = operations(d)
+      // A broken history or a newer reply can mask a missing history limit.
+      if (length > 64) {
+        await d.seed({ log: structuredClone(ops) })
+        expect(await d.snapshot()).toMatchObject({ version: versions[length], text: "x".repeat(length) })
+        expect(d.loaded().horizon).toBe(length - 64)
+        expect(d.loaded().log.filter((entry) => entry.op)).toEqual(ops.slice(-64))
+
+        // The copy before the history window can carry a request hash instead of the version.
+        const i = tc.draw(gs.integers({ minValue: 0, maxValue: length - 65 }), "legacy position")
+        const version = requestHash(seat, { version: versions[i], diff: edit("", i).diff })
+        const shifted = d.log.toSpliced(i, 0, { ...d.log[i], version })
+        const change = edit(versions[i + 1], i + 2)
+        await d.seed({ log: shifted, recent: [reply(seat, change, i + 2)] })
+        expect(await d.update(change)).toMatchObject({ type: "request_expired" })
+      }
+
       const count = tc.draw(size, "replies")
       const high = tc.draw(size, "counter")
       const horizon = tc.draw(metadata, "horizon")
-      const damage = length > 1 ? tc.draw(gs.sampledFrom(["none", "gap", "version", "repeat"]), "damage") : "none"
-      await using d = await draft(length)
-      const { log, seat, memberID, versions } = d
-      // A broken history or a newer reply can mask a missing history limit.
-      if (length > 64) {
-        await d.seed({ log: structuredClone(log) })
-        expect(await d.snapshot()).toMatchObject({ version: versions[length], text: "x".repeat(length) })
-        expect(d.loaded().horizon).toBe(length - 64)
-      }
-
+      const damage =
+        length > 1
+          ? tc.draw(
+              gs.sampledFrom(["none", "gap", "version", "repeat", "shift", "boundary", "predecessor", "future"]),
+              "damage",
+            )
+          : "none"
+      const log: TextUpdate[] = damage === "repeat" || damage === "shift" ? d.log : ops
+      let snapshotAt = 0
       if (damage !== "none") {
         const minValue = damage === "repeat" ? 0 : Math.max(0, length - 64)
         const i = tc.draw(gs.integers({ minValue, maxValue: length - 2 }), "position")
         if (damage === "gap") log.splice(i, 1)
         if (damage === "version") log[i].version = versions[i + 2]
+        if (damage === "shift") log.splice(i, 2, log[i + 1], log[i])
+        if (damage === "predecessor") ops[i + 1].op.previousVersion = versions[i]
+        if (damage === "future") ops[i].op.version = "future"
+        if (damage === "boundary") {
+          snapshotAt = tc.draw(gs.sampledFrom([length + 1, -1, 0.5, i + 1]), "snapshotAt")
+        }
         if (damage === "repeat") {
           const after = tc.draw(gs.integers({ minValue: i, maxValue: length - 1 }), "duplicate after")
           log.splice(after + 1, 0, log[i])
@@ -239,7 +268,7 @@ test(
         recent.push({ ...row, committedVersion: missed ? null : position + Number(mismatch) })
       }
       const highest = { [memberID]: high, [d.other]: high + 1 }
-      const input = { recent, highest, horizon, log }
+      const input = { recent, highest, horizon, log, snapshotAt }
       const before = structuredClone(input)
       await d.seed(input)
       const current = new SharedText(log).view
@@ -267,6 +296,8 @@ test(
       expect(state.recent).toEqual(window)
       const floor = damage === "none" ? Math.max(0, length - 64, window[0]?.logLength ?? 0) : log.length
       expect(state.horizon).toBe(floor)
+      expect(state.snapshotAt ?? 0).toBe(damage === "none" ? 0 : log.length)
+      expect(state.log.filter((entry) => entry.op)).toEqual(damage === "none" ? ops.slice(-64) : [])
       expect(state.log).toHaveLength(log.length)
       expect(state.log.slice(floor).map((entry) => entry.version)).toEqual(
         damage === "none" ? versions.slice(floor + 1) : [],
@@ -287,9 +318,13 @@ test(
       const saved = await d.saved()
       expect(saved.recent.length).toBeLessThanOrEqual(64)
       expect(saved.highest).toEqual({ [memberID]: seq, [d.other]: high + 1 })
-      expect(saved.horizon).toBeGreaterThanOrEqual(Math.max(floor, log.length + 1 - 64))
+      const nextPositions = [...window.map((r) => r.logLength), log.length + 1].slice(-64)
+      expect(saved.horizon).toBe(Math.max(log.length + 1 - 64, nextPositions[0]))
+      expect(saved.log.some((entry) => entry.op)).toBeFalse()
+      expect(normalize(saved)).toEqual(saved)
       await d.seed(saved)
       expect(await d.update(fresh)).toEqual({ ...ack, replayed: true })
+      expect(d.loaded()).toEqual(saved)
       expect(await d.snapshot()).toMatchObject({ version: ack.version, text: ack.text })
     }),
   30_000,

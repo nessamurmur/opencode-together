@@ -44,7 +44,7 @@ If a reply gets lost, retry the same edit with the **same** `seq`, base version,
 | `committedVersion` | The edit log length after each write. A no-op keeps it. A failed `expectedVersion` check gives `null`. |
 | `replayed`         | `false` on the first reply and `true` on a retry.                                                      |
 
-The room saves the highest accepted `seq` per seat and the last 64 sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks for retries before it checks the base version or whether someone sent the draft.
+The room saves the highest accepted `seq` for each seat until the next draft opens, even if the seat leaves. It keeps the last 64 sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks for retries before it checks the base version or whether someone sent the draft.
 
 | Request                                                          | Result                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -57,11 +57,19 @@ None of these requests changes the draft. Send rejects new writes with `draft_se
 
 ## Which versions the room accepts
 
-The horizon is the oldest base allowed for a new sequenced write. It starts at the empty version. A base can be at most 64 edits behind the current version. On load and after each reply eviction, the room also advances the horizon to at least the snapshot in the oldest retained reply. The room compares positions in the edit log. Treat version strings as opaque.
+The horizon is the oldest base allowed for a new sequenced write. The room uses the same limits after each write and on reload. The base must satisfy all three rules.
 
-When the room reloads a draft, it checks the retained versions against the saved Yjs updates. If the versions disagree, the room expires the old replies and requires a fresh snapshot for sequenced writes. It keeps the seat counters so retries cannot apply the same write again.
+- It is at most 64 edits behind the current version.
+- It is at least as recent as the snapshot in the oldest retained reply, if any.
+- It is at or after the last recovery snapshot, if any.
 
-The room keeps the full Yjs log to rebuild the document and earlier replies. Without `seq` or `requestID`, legacy writes accept any known base and return a `Summary`. They use no reply slots. A duplicate logged edit returns the latest draft. If you supply `requestID` without `seq`, the room returns `invalid_update`.
+For example, if the first sequenced edit changes an empty draft, its reply sets the horizon to version 1 immediately. Another sequenced edit based on the empty draft returns `stale_base`. The room compares positions in the edit log. Treat version strings as opaque.
+
+On reload, the room checks the recovery boundary, the Yjs updates, and the versions that link each saved operation to its predecessor. If these disagree, the room rebuilds the current snapshot and expires earlier replies and operations. It keeps the seat counters so retries cannot apply the same write again.
+
+The room retains at most 64 consecutive replay operations ending at the current version. A write without operation metadata breaks that chain. The full Yjs log stays separate from this limit because it reconstructs the document, the original replies, and older bases for legacy clients.
+
+Without `seq` or `requestID`, legacy writes accept any known base and return a `Summary`. They use no reply slots. A duplicate logged edit returns the latest draft. If you supply `requestID` without `seq`, the room returns `invalid_update`.
 
 ## Resume an offline edit
 
