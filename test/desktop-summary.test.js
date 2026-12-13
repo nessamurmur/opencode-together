@@ -385,6 +385,22 @@ test("retyping a deleted character while saving keeps the new insertion", async 
   })
 })
 
+test.each(["before", "after"])("retyping after deleting original and pending text, remote prefix %s", async (order) => {
+  await together(async ({ type, settle, rpc, ada, read, input }) => {
+    type("dog")
+    await settle()
+    const { draftID, version } = read().summary
+    type("do!g")
+    type("dg")
+    type("d!g")
+    if (order === "after") await settle()
+    await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "big " } })
+    await settle()
+    expect((await rpc.snapshot(ada)).summary.text).toBe("big d!g")
+    expect(input.value).toBe("big d!g")
+  })
+})
+
 test("a replacement stays before its unsaved suffix", async () => {
   await together(async ({ type, settle, rpc, ada, input }) => {
     for (let i = 0; i < 16; i++) {
@@ -399,7 +415,50 @@ test("a replacement stays before its unsaved suffix", async () => {
   })
 })
 
-test("late insertions move to the next draft in display order", async () => {
+test("a teammate sending during a queued replacement sees the complete replacement", async () => {
+  await together(async ({ type, settle, rpc, ada, prompts }) => {
+    type("dog")
+    await settle()
+    const update = rpc.update
+    rpc.update = async (request) => {
+      const next = await update(request)
+      if (next.text !== "dog.") {
+        rpc.update = update
+        await rpc.send({ ...ada, draftID: next.draftID, expectedVersion: next.version })
+      }
+      return next
+    }
+    type("dog.")
+    type("cat.")
+    await settle()
+    expect(prompts).toEqual(["Room summary from Ada\ncat."])
+  })
+})
+
+test("Enter keeps the word after a rejected replacement paste before a pending period", async () => {
+  await together(async ({ type, settle, rpc, input, prompts }) => {
+    type("Ready")
+    await settle()
+    const update = rpc.update
+    rpc.update = async (request) => {
+      if (request.diff.insert === "paste") throw Object.assign(new Error("invalid_update"), { type: "invalid_update" })
+      return update(request)
+    }
+    type("Ready.")
+    input.setSelectionRange(0, 5)
+    input.onbeforeinput({ inputType: "insertFromPaste", data: null })
+    input.setSelectionRange(5, 5)
+    type("paste.")
+    input.onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} })
+    await settle()
+    expect(prompts).toEqual(["Room summary from Bo\nReady."])
+  })
+})
+
+test.each([
+  ["big cat dog", "big cat "],
+  ["Big cat dog", "Big cat "],
+])("late insertions move to the next draft in display order from '%s'", async (final, expected) => {
   await together(async ({ type, settle, rpc, ada, read, input, prompts }) => {
     type("dog")
     await settle()
@@ -407,11 +466,56 @@ test("late insertions move to the next draft in display order", async () => {
     const sent = rpc.send({ ...ada, draftID, expectedVersion: version })
     type("cat dog")
     type("big cat dog")
+    if (final !== input.value) type(final)
     await sent
     await settle()
     expect(prompts).toEqual(["Room summary from Ada\ndog"])
-    expect((await rpc.snapshot(ada)).summary.text).toBe("big cat ")
-    expect(input.value).toBe("big cat ")
+    expect((await rpc.snapshot(ada)).summary.text).toBe(expected)
+    expect(input.value).toBe(expected)
+  })
+})
+
+test("an insertion sent before its reply was lost stays out of the next draft", async () => {
+  await together(async ({ type, settle, rpc, ada, input, prompts }) => {
+    type("dog")
+    await settle()
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      const { draftID, version } = await update(request)
+      await rpc.send({ ...ada, draftID, expectedVersion: version })
+      throw new Error("lost reply")
+    }
+    type("cat dog")
+    type("big cat dog")
+    await settle()
+    expect(prompts).toEqual(["Room summary from Ada\ncat dog"])
+    expect((await rpc.snapshot(ada)).summary.text).toBe("big ")
+    expect(input.value).toBe("big ")
+  })
+})
+
+test("two valid pastes move to the next draft within the per-request limit", async () => {
+  await together(async ({ type, settle, rpc, ada, read, input, prompts }) => {
+    type("dog")
+    await settle()
+    const update = rpc.update
+    rpc.update = async (request) => {
+      if (request.diff.insert.length > 65_536) throw Object.assign(new Error("too long"), { type: "rpc.invalid_input" })
+      return update(request)
+    }
+    const first = "a".repeat(32_769)
+    const second = "b".repeat(32_769)
+    const { draftID, version } = read().summary
+    const sent = rpc.send({ ...ada, draftID, expectedVersion: version })
+    type(`${first}dog`)
+    type(`${first}${second}dog`)
+    await sent
+    await settle()
+    expect(prompts).toEqual(["Room summary from Ada\ndog"])
+    expect(input.value.length).toBe(65_538)
+    expect(input.value).toBe(first + second)
+    expect((await rpc.snapshot(ada)).summary.text).toBe(first + second)
   })
 })
 
