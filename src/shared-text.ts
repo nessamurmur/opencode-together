@@ -182,8 +182,8 @@ export class SharedText {
     const entry: TextUpdate = { version: op.version, update, op }
     if (change.seq === undefined) entry.request = id
     const next = [...log, entry]
-    const expired = log.length - MAX_OPS
-    if (log[expired]?.op) {
+    for (let expired = 0; expired < next.length - MAX_OPS; expired++) {
+      if (!log[expired].op) continue
       const { op: _, ...rest } = log[expired]
       next[expired] = rest
     }

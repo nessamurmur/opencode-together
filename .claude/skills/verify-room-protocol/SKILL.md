@@ -112,6 +112,16 @@ sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
 bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 ```
 
+## Check summary eviction after rollback
+
+In a fresh scratch copy, stop after dropping one expired operation. The next write leaves 65 stored operations where the test expects 64.
+
+```sh
+bun install --frozen-lockfile
+sed -i '/next\[expired\] = rest/a\      break' src/shared-text.ts
+bun test tests/property/summary-ops.test.ts -t 'first write after rollback'
+```
+
 ## Keeping this skill true
 
 When a check, file or command above changes, change this skill in the same pull request. The TLA+ coverage record and state counts live in `formal-verify-room`.

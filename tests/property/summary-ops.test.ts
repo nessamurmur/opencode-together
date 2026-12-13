@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { Summary, SummaryAck, SummaryCatchUp, SummaryEvent, SummaryOp, TextDiff } from "../../src/rpc.ts"
+import type { TextUpdate } from "../../src/shared-text.ts"
 import { freshRoom, type Seat, startRoom } from "./support/room.ts"
 
 const point = gs.sampledFrom(["a", "🦊", "e\u0301", "\u0301", "日", "🦊🦊"])
@@ -185,6 +186,30 @@ test(
       .run(),
   20_000,
 )
+
+test("the first write after rollback trims excess stored ops across a legacy gap", async () => {
+  await using d = await session(1)
+  const { room } = d.seats[0]
+  const log = () => (d.storage.data.get(`summary/${room}/`) as { log: TextUpdate[] }).log
+  let { version } = d.initial
+  for (let i = 0; i < 66; i++) version = (await d.write(0, { version, diff: insert("a") })).version
+  await d.leave(d.seats[0])
+  const ops = d.events().flatMap(({ op }) => op ?? [])
+  const stored = log()
+  stored[0].op = ops[0]
+  stored[1].op = ops[1]
+  delete stored[2].op
+  const { memberID, secret } = await d.join(room)
+  d.seats[0] = { room, memberID, secret }
+  const after = await d.write(0, { version, diff: insert("b") })
+  expect(log().filter((entry) => entry.op)).toHaveLength(64)
+  expect(log().map((entry) => entry.version)).toEqual([...ops.map((op) => op.version), after.version])
+  expect(await d.since(ops[2].version)).toMatchObject({
+    version: after.version,
+    ops: [...ops.slice(3), d.events().at(-1)?.op],
+  })
+  expect(await d.since(ops[1].version)).toEqual({ summary: after })
+})
 
 test("a stale deletion splits around a teammate's emoji, including after the writer leaves", async () => {
   await using d = await session(2)
