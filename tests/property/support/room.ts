@@ -31,14 +31,28 @@ let rooms = 0
 /** A room key no other test case has used: live presence is kept once per process. */
 export const freshRoom = () => `room-${rooms++}`
 
-export async function startRoom(now: number, prompt?: (request: { text: string }) => Promise<void>) {
+// Project-local installs evaluate distinct server, draft and SharedText modules in one
+// OpenCode process. Evict just those modules. Existing handlers keep their own imports.
+export async function freshPlugin() {
+  for (const file of ["server", "summary-draft", "shared-text"]) {
+    delete require.cache[require.resolve(`../../../src/${file}.ts`)]
+  }
+  return (await import("../../../src/server.ts")).createPlugin
+}
+
+export async function startRoom(
+  now: number,
+  prompt?: (request: { text: string }) => Promise<void>,
+  directory = "/project",
+  entry = createPlugin,
+) {
   const clock = { now }
   const storage = fakeStorage()
   const events: { name: string; data: unknown }[] = []
   const touched: string[] = []
   let handlers: Record<string, Handler> = {}
   const host = {
-    location: { directory: "/project" },
+    location: { directory },
     storage,
     rpc: {
       register: async (_definition: unknown, registered: Record<string, Handler>) => {
@@ -61,7 +75,9 @@ export async function startRoom(now: number, prompt?: (request: { text: string }
     },
   })
   // A sweep interval this long never fires, so only the test moves time.
-  const stop = await createPlugin({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+  const setup = (entry: typeof createPlugin) =>
+    entry({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+  let stop = await setup(entry)
   registering = false
   const context = {
     signal: new AbortController().signal,
@@ -75,6 +91,18 @@ export async function startRoom(now: number, prompt?: (request: { text: string }
     events,
     touched,
     stop: () => stop?.(),
+    // OpenCode's location.reload tears down the plugin and runs its entry again. Keep the host,
+    // including storage and in-flight RPCs. A new build also evaluates fresh server modules.
+    async reload(fresh = true) {
+      await stop?.()
+      await this.start(fresh)
+    },
+    async start(fresh = true) {
+      if (fresh) entry = await freshPlugin()
+      registering = true
+      stop = await setup(entry)
+      registering = false
+    },
     join: (room: string, name?: string) => call("join", { room, name }) as Promise<Joined>,
     leave: (seat: Seat) => call("leave", seat),
     beat: (seat: Seat) => call("beat", seat),

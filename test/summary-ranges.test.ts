@@ -1,11 +1,26 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
-import { type Joined, type Snapshot, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
+import {
+  type Joined,
+  type Snapshot,
+  type Summary,
+  type SummaryAck,
+  type SummaryCatchUp,
+  type SummaryEvent,
+  Together,
+} from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
+async function connected(client: ReturnType<typeof OpenCode.make>) {
+  for await (const event of client.event.subscribe()) {
+    if (event.type === "server.connected") return
+  }
+  throw new Error("Event stream closed before connecting")
+}
+
 if (Bun.which("opencode")) {
-  test("OpenCode replays A, saves XAB and reopens the entire multi-range edit", async () => {
+  test("OpenCode replays A after a lost reply and HTTP 503, then returns a snapshot after restart", async () => {
     await using server = botChatServer()
     const { client, project, baseUrl, env } = await server.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
@@ -17,6 +32,7 @@ if (Bun.which("opencode")) {
       const draft = (await rpc.open(seat, at)) as Summary
       return {
         draft,
+        since: (version: string) => rpc.catchUp({ ...seat, draftID: draft.draftID, version }, at),
         update: (change: object) =>
           rpc.update({ ...seat, draftID: draft.draftID, ...change }, at) as Promise<SummaryAck>,
       }
@@ -63,8 +79,81 @@ if (Bun.which("opencode")) {
     await expect(ada.update({ ...change, diff: left })).rejects.toMatchObject({ type: "request_id_conflict" })
     await expect(ada.update({ ...change, update: saved.update })).rejects.toMatchObject({ type: "version_mismatch" })
     expect(await ada.update(change)).toEqual({ ...saved, replayed: true })
+    const reply = (await ada.since("")) as SummaryCatchUp
+    if (!("ops" in reply)) throw new Error("Missing edits")
+    expect(reply).toMatchObject({ draftID: saved.draftID, version: saved.version, editors: saved.editors })
+    expect(reply.ops).toHaveLength(4)
+    expect(reply.ops[0]).toMatchObject({
+      writer: { memberID: ack.memberID },
+      seq: ack.seq,
+      requestID: ack.requestID,
+      previousVersion: "",
+      version: ack.version,
+      ranges: [pending.diff],
+    })
+    expect(reply.ops[3].ranges).toEqual([left, right])
     const next = await join((await server.start()).client)
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
+    for (const op of reply.ops) {
+      expect(await next.since(op.previousVersion)).toMatchObject({ summary: next.draft })
+    }
+    expect(await next.since(saved.version)).toMatchObject({ summary: next.draft })
+  }, 30_000)
+
+  test("OpenCode catches up after a delayed subscription without losing or repeating an edit", async () => {
+    await using server = botChatServer()
+    const { client, project, baseUrl, env } = await server.start()
+    const { id: room, location } = await client.session.create({ location: { directory: project } })
+    const at = { location }
+    const writer = client.rpc(Together)
+    const { memberID, secret } = (await retryUnavailable(() => writer.join({ room }, at))) as Joined
+    const initial = (await writer.open({ room, memberID, secret }, at)) as Summary
+    const { draftID } = initial
+    const seat = { room, memberID, secret, draftID }
+    const gate = Promise.withResolvers<void>()
+    const reader = OpenCode.make({
+      baseUrl,
+      headers: { authorization: `Basic ${btoa(`opencode:${env.OPENCODE_PASSWORD}`)}` },
+      fetch: (async (url, init) => {
+        await gate.promise
+        return fetch(url, init)
+      }) as typeof fetch,
+    })
+    const rpc = reader.rpc(Together)
+    const live: SummaryEvent[] = []
+    const last = Promise.withResolvers<void>()
+    const off = rpc.events.on("summary", ({ data }) => {
+      const event = data as unknown as SummaryEvent
+      if (event.room !== room) return
+      live.push(event)
+      if (event.op?.seq === 3) last.resolve()
+    })
+    const ready = connected(reader)
+    const write = (seq: number, version: string) =>
+      writer.update(
+        { ...seat, seq, version, diff: { start: 0, remove: 0, insert: String(seq) } },
+        at,
+      ) as Promise<SummaryAck>
+    const first = await write(1, "")
+    gate.resolve()
+    await ready
+    const editor = (await rpc.join({ room }, at)) as Joined
+    await rpc.open({ room, memberID: editor.memberID, secret: editor.secret }, at)
+    const second = await write(2, first.version)
+    const reply = (await rpc.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
+    if (!("ops" in reply)) throw new Error("Missing edits")
+    const third = await write(3, second.version)
+    await last.promise
+    off()
+    expect(reply.ops.map((op) => op.seq)).toEqual([1, 2])
+    expect(reply.ops.map((op) => op.previousVersion)).toEqual(["", first.version])
+    expect(live.map(({ op }) => op?.seq)).toEqual([undefined, 2, 3])
+    expect(live[0].summary.version).toBe(first.version)
+    expect(live.map((event) => event.order)).toEqual([reply.order - 1, reply.order, reply.order + 1])
+    for (const event of live) expect(event.lifetime).toBe(reply.lifetime)
+    expect(live[1].op).toEqual(reply.ops[1])
+    expect(live[2].op).toMatchObject({ previousVersion: reply.version, version: third.version })
+    expect(live[2].summary.text).toBe("321")
   }, 30_000)
 
   async function editors(server: ReturnType<typeof botChatServer>) {

@@ -32,9 +32,13 @@ export function sanitizeName(raw: string | undefined, slot: number): string {
 }
 
 export function join(presence: Presence, room: RoomKey, rawName: string | undefined, now: number): Seat {
-  const seats = presence.get(room) ?? new Map<string, Seat>()
-  presence.set(room, seats)
-  prune(seats, now)
+  let seats = presence.get(room)
+  if (seats) prune(seats, now)
+  // The seat map keys both live document caches, even before the next sweep.
+  if (!seats?.size) {
+    seats = new Map<string, Seat>()
+    presence.set(room, seats)
+  }
   const taken = new Set([...seats.values()].map((seat) => seat.slot))
   // Past the palette size a slot wraps onto an entry another slot holds, so prefer a slot whose entry is free.
   const used = new Set([...taken].map((slot) => slot % PALETTE.length))

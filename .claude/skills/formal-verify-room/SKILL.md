@@ -11,10 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 4 passing runs, then 4 mutants that must fail
+tla/check.sh          # everything: eight passing runs, then 26 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
+
+Four of those runs and four of those mutants are the room checks in the table below. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -78,7 +80,7 @@ The variables to watch: `seats` (room → member id → ticks since last seen), 
 
 Replay the path against the real code one step at a time before you call it a bug. A `bun test` case with an injected clock reproduces most paths: `tests/property/support/room.ts` `startRoom(now)` runs the real server on a fake host, and `test/tui-seat.test.ts` drives a seat with a fake RPC.
 
-- **Real bug**: the replay breaks the same way. Report it with the path in the code's words. Do not weaken the rule or the model to make it pass. Add a skipped test that shows it (see `test/desktop-chat-order.test.ts`) and fix the code only when asked.
+- **Real bug**: the replay breaks the same way. Report it with the path in the code's words. Do not weaken the rule or the model to make it pass. Add a skipped test that shows it and fix the code only when asked. The Desktop ordering test runs and ties sort by id (`test/desktop-chat-order.test.ts`).
 - **Modelling error**: the replay does not break. Common causes:
   - a step that is atomic in the model but has an `await` in the middle in the code, or the other way round;
   - a step the model allows that no caller makes, or a guard the code has and the model lacks;
@@ -135,7 +137,7 @@ Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The ch
 
 - It checks the model, not the TypeScript. A code change the model does not mirror is unchecked until someone updates the model.
 - `history` scans, retains and removes across several `await`s; the model makes each `history` call one step. `join` and `snapshot` are one step each.
-- Message order in the model is send order. Time ties are not modelled: `Merge` sorts by send order, as `view.ts` does by time then id. Desktop's `mergeMessages` sorts by time only, so it breaks ties by arrival; `test/desktop-chat-order.test.ts` (skipped) shows it.
+- Message order in the model is send order. Time ties are not modelled: `Merge` sorts by send order, as `view.ts` does by time then id. The Desktop ordering test runs and ties sort by id (`src/desktop/room.js`).
 - A client closing while its join is in flight is modelled for stop only; a rename in flight follows the same `stale` branch and is covered by `tests/property/seat-races.test.ts`. A crash while a join is in flight is not modelled.
 - Member ids and secrets are fresh values. Names, palette slots, text parsing, storage paging, the `globalThis` presence shared between plugin copies, and the invite flow are not modelled (see the property tests).
 - Bounds are those in the table above. Bugs that need more clients, rooms, joins or messages are not covered.

@@ -13,15 +13,7 @@ import {
   roster,
   type Seat,
 } from "./presence.ts"
-import {
-  type ChatEvent,
-  type ChatMessage,
-  type Joined,
-  type PresenceEvent,
-  type RoomKey,
-  type Snapshot,
-  Together,
-} from "./rpc.ts"
+import { type ChatEvent, type ChatMessage, type Joined, type RoomKey, type Snapshot, Together } from "./rpc.ts"
 import { SharedText, type TextChange } from "./shared-text.ts"
 import { summaryDrafts } from "./summary-draft.ts"
 
@@ -85,20 +77,11 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
         room,
-        members: roster(presence, room, now()),
         messages: await history(room),
         ...(await summaries.snapshot(room)),
       })
 
-      const announce = async (room: RoomKey) => {
-        await Promise.all([
-          registration.events.emit("presence", {
-            room,
-            members: roster(presence, room, now()),
-          } satisfies PresenceEvent),
-          summaries.prune(room),
-        ])
-      }
+      const announce = (room: RoomKey) => summaries.prune(room, (event) => registration.events.emit("presence", event))
 
       const canPrompt = ({ room, memberID, botKey }: BotGrant) => {
         const seat = presence.get(room)?.get(memberID)
@@ -147,6 +130,11 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           const result = await summaries.act("open", input)
           return typeof result === "string" ? error("not_member", "Not in this room; join again") : result
         },
+        catchUp: async (input, { error }) => {
+          const result = await summaries.act("catchUp", input)
+          if (result === "not_member") return error(result, "Not in this room; join again")
+          return typeof result === "string" ? error("draft_sent", "Open a draft first") : result
+        },
         update: async (input, { error }) => {
           const result = await summaries.act("update", input)
           if (result === "not_member") return error(result, "Not in this room; join again")
@@ -170,17 +158,20 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (memberID !== undefined || secret !== undefined) {
             const seat = memberID && secret && authenticate(presence, { room, memberID, secret }, now())
             if (!seat) return error("not_member", "Not in this room; join again")
+            const result = await snapshot(room)
+            if (!result.members.includes(seat.member)) return error("not_member", "Not in this room; join again")
             // The bot RPC only needs permission to prompt. Keep the seat secret in the room client.
             const botKey = botKeys.get(seat) ?? randomUUID()
             botKeys.set(seat, botKey)
-            return { ...(await snapshot(room)), botGrant: { room, memberID, botKey } }
+            return { ...result, botGrant: { room, memberID, botKey } }
           }
           return snapshot(room)
         },
       })
 
+      summaries.own(announce)
       const sweep = setInterval(() => {
-        for (const room of expire(presence, now())) void announce(room)
+        for (const room of expire(presence, now())) void summaries.sweep(room)
       }, sweepMs)
       // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
       const chatSweep = setInterval(async () => {
@@ -188,6 +179,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         await Promise.all(stale.map((entry) => ctx.storage.remove(entry.key)))
       }, chatSweepMs)
       return () => {
+        summaries.stop()
         clearInterval(sweep)
         clearInterval(chatSweep)
       }

@@ -180,7 +180,7 @@ test("after 15 s of silence the sweep drops a member once, across instances", as
   clock.now = 15_000
   await Bun.sleep(30)
   const announced = [...a.presence(room).slice(seenByA), ...b.presence(room).slice(seenByB)]
-  expect(announced).toEqual([{ room, members: [bo.members[1]] }])
+  expect(announced).toEqual([{ room, lifetime: expect.any(String), order: 3, members: [bo.members[1]] }])
   expect(await a.beat(room, ada)).toMatchObject({ type: "not_member" })
   expect(names(await a.snapshot(room))).toEqual(["Bo"])
 })

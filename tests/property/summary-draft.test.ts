@@ -156,7 +156,7 @@ test("mixed clients racing to send produce exactly one prompt", () =>
       expect(sent.sentBy?.memberID).toBe(clients[winner].memberID)
       expect(sent.text).toBe("Hello room!")
       expect(prompts[0]).toMatchObject({ sessionID: room, text: `Room summary from Writer ${winner}\nHello room!` })
-      expect(events.filter((e) => e.summary.sentBy)).toEqual([{ room, summary: sent }])
+      expect(events.filter((e) => e.summary.sentBy)).toMatchObject([{ room, summary: sent }])
       for (const client of clients) expect(await client.snapshot()).toEqual(sent)
     })
   }))
@@ -308,7 +308,7 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
     }
     expect(await b.snapshot()).toEqual(initial)
     expect(prompts).toHaveLength(0)
-    expect(events).toEqual([
+    expect(events).toMatchObject([
       { room, summary: initial },
       { room: otherRoom, summary: foreign },
       { room: otherRoom, summary: { ...foreign, editors: [] } },

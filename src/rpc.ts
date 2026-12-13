@@ -74,11 +74,25 @@ export type SummaryAck = Summary & {
   readonly committedVersion: number | null
 }
 
-export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary }
+export type SummaryOp = {
+  readonly writer: Member
+  readonly seq?: number
+  readonly requestID?: string
+  readonly previousVersion: string
+  readonly version: string
+  readonly ranges: TextDiff[]
+}
 
-export type Snapshot = {
-  readonly room: RoomKey
-  readonly members: readonly Member[]
+export type Cursor = { lifetime: string; order: number }
+export type SummaryEvent = Cursor & { readonly room: RoomKey; readonly summary: Summary; readonly op?: SummaryOp }
+
+export type SummaryCatchUp = Omit<PresenceEvent, "room"> &
+  (
+    | { readonly summary: Summary }
+    | (Pick<Summary, "draftID" | "version" | "editors"> & { readonly ops: readonly SummaryOp[] })
+  )
+
+export type Snapshot = PresenceEvent & {
   readonly summary?: Summary
   /** Oldest first. */
   readonly messages: readonly ChatMessage[]
@@ -89,7 +103,7 @@ export type Joined = Snapshot & {
   readonly secret: string
 }
 
-export type PresenceEvent = {
+export type PresenceEvent = Cursor & {
   readonly room: RoomKey
   readonly members: readonly Member[]
 }
@@ -148,6 +162,7 @@ export const Together = Rpc.define({
       errors: { ...notMember, ...editErrors },
     },
     open: { input: input(seat), output: object, errors: notMember },
+    catchUp: { input: input({ ...draft, version: string }), output: object, errors: draftErrors },
     update: {
       input: {
         ...input(draft),

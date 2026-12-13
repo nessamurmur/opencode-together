@@ -22,8 +22,8 @@ Run them from the repo root after `bun install --frozen-lockfile`. CI runs all f
 ## What passing looks like
 
 - `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
-- `bun test`: `0 fail`. The only skips are the known bugs listed below. A new skip is a new bug: list it there.
-- `tla/check.sh`: four `Model checking completed. No error has been found.`, four `OK: TLC caught the mutant`, exit 0.
+- `bun test`: `0 fail`. Check skipped tests against the environment guidance below.
+- `tla/check.sh`: eight `Model checking completed. No error has been found.`, 26 `OK: TLC caught the mutant`, exit 0. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures. `LifetimeOwnerCurrent.tla` reproduces a foreign sweep that omits a summary event and one that keeps the previous lifetime. `LifetimeOwner.tla` also checks that a sweep which expires a seat of an occupied room is announced by home with the next order and that the cursor agrees (`I9SweepAnnounced`). Three mutants break it: a sweep that emits nothing, an announcer that reads the deleted position instead of the recorded owner, and a teardown that clears the recorded owner when home stops.
 - `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
 
 ## Which checks a change needs
@@ -54,13 +54,17 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
+| `summary-delivery.test.ts`         | At authentication, queue waits, loads and roster reads, compare events and replies to the roster and order at each stamp.                                                                         |
+| `summary-conformance.test.ts`      | Hegel drives the real handlers through project loads, reloads and held saves. Compare events and replies with Lifetime.tla and bound owner entries by active rooms.                               |
+| `summary-ops.test.ts`              | Catch-up returns up to 64 edits from one lifetime or a snapshot, even during expiry. `previousVersion` exposes silent misses.                                                                     |
+| `summary-lifetimes.test.ts`        | Catch-up never replays edits from an earlier lifetime. A caller who loses their seat during the draft load while another seat remains gets `not_member`.                                          |
+| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries after HTTP 503 replay while the reply is retained. The draft keeps 64 replies.                                                                            |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
-## Known bugs (skipped tests)
+## Environment skips
 
-- `test/desktop-chat-order.test.ts`: Desktop shows two messages from one millisecond in arrival order, not send order, when their chat events arrive reversed. The terminal UI is right.
+Desktop chat ordering runs. A missing or inaccessible KVM device can skip real guest checks locally. The fake backend still runs. CI requires a real boot. Investigate any other skips.
 
 ## Read a property failure
 
@@ -109,6 +113,40 @@ In the scratch copy, match replies by the optional label instead of `seq`. The d
 bun install --frozen-lockfile
 sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
 bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
+```
+
+## Check summary replay
+
+Run `bun test tests/property/summary-conformance.test.ts` to compare the handlers with [Lifetime.tla](../../../tla/Lifetime.tla). Presence and summary events advance the order in occupied rooms. Replies read that order. If the last seat expires between presence and the join reply after reload, the reply has a new lifetime at order zero if the roster remains empty. An idle empty room can forget its lifetime after the queue drains.
+
+Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. For an authenticated [catch-up](../../../docs/summary.md#catch-up), an empty roster at reply time gives an order-zero snapshot if a draft exists, otherwise `draft_sent`. A nonempty roster without the caller gives `not_member`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent.
+
+The server keeps up to 64 operations in memory. A failed save, a lost storage acknowledgement, a reload of the plugin that owns the room, or loss of the last seat clears the history. An edit that commits across that boundary has no live or replayed operation. Each live or replayed operation carries `previousVersion`.
+
+A lost storage acknowledgement clears operation history. A lost RPC reply leaves it intact. In both cases, the server replays the same committed sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
+
+Check all sixteen server mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
+
+```sh
+sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
+sed -i '/^export class SharedText/i let stale: readonly SummaryOp[] = []
+  /if (log.length) this.current/a\    if (log.length) this.ops = stale
+  s/this.ops = \[\.\.\.this.ops, op\]/this.ops = stale = [...this.ops, op]/' src/shared-text.ts # restart returns
+sed -i '/return op ? announce/i\    if (op) await announce(room, draft, op)' src/summary-draft.ts # replay from every version
+sed -i 's/previousVersion: previous.version/previousVersion: change.version/' src/shared-text.ts # replay from every version
+sed -i 's/if (!seats?.size)/if (!seats)/' src/presence.ts # delayed saves
+sed -i '/if (!members.includes(seat.member)/d' src/summary-draft.ts # waiting for the draft
+sed -i 's/const ops = seats && cached?.doc.ops/const ops = cached?.doc.ops/' src/summary-draft.ts # expiry during catch-up
+sed -i '/await emit({ room, .*summary, .*op/i\    if (op) { op = { ...op }; delete op.previousVersion }' src/summary-draft.ts # silent miss
+sed -i 's/(!op || op === ops?.at(-1))/true/' src/summary-draft.ts # delayed saves never emit
+sed -i '/^    prune:/a\      const stale = positions.get(room)?.cursor
+  /const { at } = stamp(room, !!notify)/a\        if (stale) at.lifetime = stale.lifetime' src/summary-draft.ts # join after plugin reload
+sed -i '/^    prune:/,/return serial/{ /^      stamp(room)$/d; }' src/summary-draft.ts # lifetime reuse during
+sed -i 's/ && positions.get(room) === saving//' src/summary-draft.ts # reload race with a held
+sed -i '/^      positions.delete(room)$/d' src/summary-draft.ts # owner entries never
+sed -i '/if (cached && !(cached.doc instanceof rooms.implementation)) {/a\        position = undefined' src/summary-draft.ts # another project loads
+sed -i 's/const owner = (owners.has(room) ? owners.get(room) : directory) ?? directory/owners.set(room, directory); const owner = directory/' src/summary-draft.ts # foreign sweep then reload
+sed -i '/owners.get(room) !== directory/d' src/summary-draft.ts # foreign sweep then reload of the sweeping
 ```
 
 ## Keeping this skill true

@@ -57,7 +57,9 @@ test("Chat checks skill support, scrolls long skills, streams saved turns and re
     },
   } as unknown as Plugin.Context
   const botGrant = { room: "room", memberID: "member", botKey: "grant" }
-  const seat = { snapshot: async () => ({ room: "room", members: [], messages: [], botGrant }) }
+  const seat = {
+    snapshot: async () => ({ lifetime: "one", order: 1, room: "room", members: [], messages: [], botGrant }),
+  }
   roomSeats.set(ctx, () => seat)
   let deleted = false
   const bot = { id: "one", name: "Scout", job: "Check links" }

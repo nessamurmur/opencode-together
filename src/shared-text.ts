@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
-import type { DraftChange, TextDiff } from "./rpc.ts"
+import type { DraftChange, SummaryOp, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
 export type TextUpdate = { version: string; update: string; request?: string }
+const MAX_OPS = 64
 type Version = { version: string; state: Uint8Array; text: string }
+type TextEvent = { delta: ({ retain: number } | { delete: number } | { insert: string })[] }
+type ObservableText = ReturnType<Y.Doc["getText"]> & {
+  observe(listener: (event: TextEvent) => void): void
+  unobserve(listener: (event: TextEvent) => void): void
+}
 
 declare module "../vendor/yjs/yjs.cjs" {
   interface Doc {
@@ -41,18 +47,47 @@ function snapshot(doc: Y.Doc): Version {
   return { version, state, text: doc.getText("text").toString() }
 }
 
+function effectiveRanges(delta: TextEvent["delta"]) {
+  const result: TextDiff[] = []
+  let offset = 0
+  let edit: TextDiff | undefined
+  for (const part of delta) {
+    if ("retain" in part) {
+      offset += part.retain
+      edit = undefined
+      continue
+    }
+    if (!edit) {
+      edit = { start: offset, remove: 0, insert: "" }
+      result.push(edit)
+    }
+    if ("insert" in part) edit.insert += part.insert
+    else {
+      edit.remove += part.delete
+      offset += part.delete
+    }
+  }
+  return result
+}
+
 // A state vector filters insertions but Yjs still includes every past deletion.
 // The update event contains only the insertions and deletions in this transaction.
 function transaction(doc: Y.Doc, change: () => void) {
-  const result: { delta?: Uint8Array } = {}
+  const text = doc.getText("text") as ObservableText
+  const result: { delta?: Uint8Array; ranges: TextDiff[] } = { ranges: [] }
+  const captureText = ({ delta }: TextEvent) => {
+    result.ranges = effectiveRanges(delta)
+  }
   const capture = (delta: Uint8Array) => {
     result.delta = delta
   }
+  text.observe(captureText)
   doc.on("update", capture)
   try {
     doc.transact(change)
     return result
   } finally {
+    text.unobserve(captureText)
     doc.off("update", capture)
   }
 }
@@ -88,6 +123,8 @@ export class SharedText {
   private readonly empty: Version = { text: "", version: "", state: Y.encodeStateAsUpdate(this.doc) }
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
+
+  ops: readonly SummaryOp[] = []
 
   constructor(log: TextUpdate[] = []) {
     for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
@@ -136,7 +173,16 @@ export class SharedText {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
     const update = Buffer.from(result.delta).toString("base64")
-    const entry: TextUpdate = { version: this.current.version, update }
+    const op: SummaryOp = {
+      writer: seat.member,
+      ...(change.seq !== undefined && { seq: change.seq }),
+      ...(change.requestID !== undefined && { requestID: change.requestID }),
+      previousVersion: previous.version,
+      version: this.current.version,
+      ranges: result.ranges,
+    }
+    this.ops = [...this.ops, op].slice(-MAX_OPS)
+    const entry: TextUpdate = { version: op.version, update }
     if (change.seq === undefined) entry.request = id
     return [...log, entry]
   }
@@ -144,7 +190,7 @@ export class SharedText {
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
     const edits = ranges(diff)
     if (version !== base.version || !valid(base.text, edits)) return undefined
-    if (expectedVersion !== this.current.version) return {}
+    if (expectedVersion !== this.current.version) return { delta: undefined }
     // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
     const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
     if (edits.some((edit) => edit.insert) && Y.getState(this.doc.store, client)) return undefined
