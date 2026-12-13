@@ -160,3 +160,44 @@ if (Bun.which("opencode")) {
     expect(subscriptions).toBe(2)
   }, 30_000)
 }
+
+test("a stream close immediately before the reply wins even in the same turn", async () => {
+  const base = { draftID: "draft", version: "", text: "", editors: [], update: "" }
+  const stale = { members: [], lifetime: "room", order: 0, summary: base }
+  const reply = Promise.withResolvers<SummaryCatchUp>()
+  const reading = Promise.withResolvers<void>()
+  const end = Promise.withResolvers<IteratorResult<{ type: string }>>()
+  const stop = new AbortController()
+  let attempts = 0
+  const seen: number[] = []
+  const following = followSummary(
+    "room",
+    base,
+    (signal) => ({
+      [Symbol.asyncIterator]() {
+        const closed = ++attempts === 1 ? end : Promise.withResolvers<IteratorResult<{ type: string }>>()
+        signal.onabort = () => closed.resolve({ done: true, value: undefined })
+        const first = [{ done: false as const, value: { type: "server.connected" } }]
+        return {
+          next() {
+            const message = first.pop()
+            if (message) return Promise.resolve(message)
+            reading.resolve()
+            return closed.promise
+          },
+        }
+      },
+    }),
+    () => (attempts === 1 ? reply.promise : Promise.resolve({ ...stale, order: 1 })),
+    (state) => {
+      seen.push(state.order)
+      stop.abort()
+    },
+    stop.signal,
+  )
+  await reading.promise
+  end.resolve({ done: true, value: undefined })
+  reply.resolve(stale)
+  await following
+  expect(seen).toEqual([1])
+})
