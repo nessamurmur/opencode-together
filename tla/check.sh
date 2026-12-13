@@ -12,6 +12,11 @@ set -euo pipefail
 
 TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+# How many configs each list must hold, so a dropped entry fails the script.
+SPEC_RUNS=8
+COUNTEREXAMPLES=25
+# Each config the real model must pass.
+SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg)
 # Each mutant config and the rule TLC must report violated with it.
 MUTANTS=(
   "RoomMutant.cfg NoExpiredMemberShown"
@@ -40,6 +45,11 @@ MUTANTS=(
   "LifetimeQueueMutantForget.cfg I7EmptyAnchored"
   "LifetimeQueueMutantStale.cfg I8NoReuse"
 )
+
+if [ "${#SPECS[@]}" -ne "$SPEC_RUNS" ] || [ "${#MUTANTS[@]}" -ne "$COUNTEREXAMPLES" ]; then
+  echo "check.sh lists ${#SPECS[@]} model runs and ${#MUTANTS[@]} mutants; expected $SPEC_RUNS and $COUNTEREXAMPLES" >&2
+  exit 1
+fi
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
 
@@ -75,7 +85,7 @@ tlc() {
 
 check_spec() {
   local cfg module
-  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg; do
+  for cfg in "${SPECS[@]}"; do
     module=${cfg%.cfg}.tla
     if [[ $cfg == Room* ]]; then module=Room.tla; fi
     echo "== $module with $cfg"
