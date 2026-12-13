@@ -38,9 +38,10 @@ If a reply gets lost, retry the same edit with the **same** `seq`, base version,
 
 | Field              | Meaning                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |
+| `memberID`         | The seat that made the original write.                                                                 |
 | `seq`              | The sequence number of the original write.                                                             |
 | `requestID`        | Optional label of 1 to 128 characters. A retry returns the original label even if you change it.       |
-| `committedVersion` | The version after the write. A no-op keeps the version. A failed `expectedVersion` check gives `null`. |
+| `committedVersion` | The edit log length after each write. A no-op keeps it. A failed `expectedVersion` check gives `null`. |
 | `replayed`         | `false` on the first reply and `true` on a retry.                                                      |
 
 The room saves the highest accepted `seq` per seat and the last 64 sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks for retries before it checks the base version or whether someone sent the draft.
@@ -62,8 +63,11 @@ Without `seq` or `requestID`, legacy writes accept any known base and return a `
 
 ## Resume an offline edit
 
-Keep the original draft and ranges until you receive a reply. The `saveSummaryEdit` helper returns the acknowledgement in `result.summary`. On `stale_base` or `request_expired`, it reads `snapshot` and returns the latest summary instead.
+Keep the original draft and ranges until you receive a reply. The `saveSummaryEdit` helper checks the draft, seat, sequence number and committed version before returning `acknowledged`. Use `result.summary.version` as the base for your next edit.
 
+- If the reply lacks a valid acknowledgement, the helper throws `unrecognized_server`. An older server may already have applied the edit. Check the snapshot before retrying.
+- On `condition_failed`, the room skipped the edit because `expectedVersion` did not match. Review the draft in `result.summary`.
+- On `stale_base` or `request_expired`, the helper reads `snapshot` and returns the latest summary.
 - On `stale_base`, the helper rebases the ranges and preserves concurrent inserts and your `expectedVersion` condition. Submit `result.pending` with a fresh `seq`.
 - On `request_expired`, check the snapshot first. The edit might have landed, missed its condition, or never arrived. Rebase only the remaining changes on that snapshot and use a fresh `seq`. Automatically resubmitting the original edit could duplicate it.
 

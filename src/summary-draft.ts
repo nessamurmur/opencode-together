@@ -6,8 +6,7 @@ import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
-type Reply = Pick<SummaryAck, "seq" | "requestID" | "editors" | "committedVersion"> & {
-  memberID: string
+type Reply = Pick<SummaryAck, "memberID" | "seq" | "requestID" | "editors" | "committedVersion"> & {
   hash: string
   logLength: number
 }
@@ -126,7 +125,7 @@ export function summaryDrafts(
     if (seq !== undefined && seq <= (stored.highest?.[memberID] ?? -1)) {
       const reply = recent.find((r) => r.memberID === memberID && r.seq === seq)
       if (!reply) return "request_expired" as const
-      const { logLength, hash: savedHash, memberID: _writer, ...ack } = reply
+      const { logLength, hash: savedHash, ...ack } = reply
       if (savedHash !== hash) return "request_id_conflict" as const
       const original = new SharedText(stored.log.slice(0, logLength))
       return { ...original.view, draftID, ...ack, replayed: true } satisfies SummaryAck
@@ -142,9 +141,9 @@ export function summaryDrafts(
     }
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
-    const committedVersion = stale ? null : summary.version
-    const ack = { seq, committedVersion, ...(requestID !== undefined && { requestID }) }
-    const reply = { memberID, hash, logLength: log.length, editors: summary.editors, ...ack }
+    const committedVersion = stale ? null : log.length
+    const ack = { memberID, seq, committedVersion, ...(requestID !== undefined && { requestID }) }
+    const reply = { hash, logLength: log.length, editors: summary.editors, ...ack }
     const highest = { ...stored.highest, [memberID]: seq }
     const seats = presence.get(room)
     for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]

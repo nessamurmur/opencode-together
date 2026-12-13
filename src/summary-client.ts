@@ -16,8 +16,24 @@ export async function saveSummaryEdit(
 ) {
   const { draftID, version } = base
   try {
-    const summary = (await rpc.update({ ...edit, ...seat, draftID, version }, options)) as SummaryAck
-    return { status: "acknowledged", summary } as const
+    const request = { ...edit, ...seat, draftID, version }
+    const summary = (await rpc.update(request, options)) as SummaryAck
+    if (
+      typeof summary?.memberID === "string" &&
+      summary.draftID === draftID &&
+      summary.memberID === request.memberID &&
+      summary.seq === request.seq &&
+      Number.isSafeInteger(summary.seq) &&
+      summary.seq >= 0
+    ) {
+      const { committedVersion } = summary
+      const { expectedVersion } = request
+      if (typeof committedVersion === "number" && Number.isInteger(committedVersion) && committedVersion >= 0)
+        return { status: "acknowledged", summary } as const
+      if (committedVersion === null && expectedVersion !== undefined && expectedVersion !== summary.version)
+        return { status: "condition_failed", summary } as const
+    }
+    throw { type: "unrecognized_server", message: "The server did not confirm this summary edit" }
   } catch (error) {
     if (typeof error !== "object" || !error || !("type" in error)) throw error
     if (error.type !== "request_expired" && error.type !== "stale_base") throw error

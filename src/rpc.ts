@@ -67,10 +67,11 @@ export type Summary = {
 }
 
 export type SummaryAck = Summary & {
+  readonly memberID: string
   readonly seq: number
   readonly requestID?: string
   readonly replayed: boolean
-  readonly committedVersion: string | null
+  readonly committedVersion: number | null
 }
 
 export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary }

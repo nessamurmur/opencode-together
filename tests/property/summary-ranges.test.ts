@@ -31,7 +31,7 @@ async function draft() {
     async noOps(version: string, count: number, after = 0) {
       for (let i = 0; i < count; i++) {
         const ack = await update(bo, { version, diff: range(0, 0, ""), seq: after + i + 1 })
-        expect(ack.committedVersion).toBe(version)
+        expect(ack.version).toBe(version)
       }
     },
     async snapshot() {
@@ -92,7 +92,8 @@ const edit = gs.composite((tc) => {
     base += part.remove
     result += part.keep + part.insert
   }
-  return { base: base + tail, result: result + tail, diff }
+  const committedVersion = Number((base + tail).length > 0) + Number(diff.some((r) => r.remove || r.insert))
+  return { base: base + tail, result: result + tail, diff, committedVersion }
 })
 
 test("atomic ranges commit together or leave the competing edit intact", () =>
@@ -153,7 +154,7 @@ function roomClient(d: Awaited<ReturnType<typeof draft>>, drop?: (ack: SummaryAc
 
 test("retry after a lost reply and HTTP 503 recovers the original commit once", () =>
   hegel.testAsync(async (tc) => {
-    const { base, diff, result } = tc.draw(edit, "edit")
+    const { base, diff, result, committedVersion } = tc.draw(edit, "edit")
     const prefixes = tc.draw(gs.arrays(point, { minSize: 2, maxSize: 4 }), "teammate edits")
     await using d = await draft()
     const { version } = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
@@ -164,7 +165,7 @@ test("retry after a lost reply and HTTP 503 recovers the original commit once", 
     })
     await expect(rpc.update(input)).rejects.toMatchObject({ reason: "Transport" })
     expect(original?.text).toBe(result)
-    expect(original).toMatchObject({ seq: 1, requestID: "save", committedVersion: original?.version, replayed: false })
+    expect(original).toMatchObject({ seq: 1, requestID: "save", committedVersion, replayed: false })
     let expected = result
     for (const [i, prefix] of prefixes.entries()) {
       const current = await d.snapshot()
@@ -184,7 +185,7 @@ test(
   "a lost reply and 320 or more teammate writes recover one copy from the snapshot",
   () =>
     new hegel.Hegel(async (tc) => {
-      const { base, diff, result } = tc.draw(edit, "edit")
+      const { base, diff, result, committedVersion } = tc.draw(edit, "edit")
       const prefix = `!${tc.draw(point)}`
       const count = tc.draw(gs.integers({ minValue: 320, maxValue: 400 }))
       await using d = await draft()
@@ -197,7 +198,7 @@ test(
       const save = () => saveSummaryEdit(rpc, d.ada, before, request)
       await expect(save()).rejects.toMatchObject({ reason: "Transport" })
       const saved = await d.snapshot()
-      expect(original).toMatchObject({ text: result, committedVersion: saved.version, replayed: false })
+      expect(original).toMatchObject({ text: result, version: saved.version, committedVersion, replayed: false })
       expect(saved.text).toBe(result)
       let version = saved.version
       for (let i = 0; i < count; i++) {
@@ -235,7 +236,7 @@ test(
         expectedVersion: conditional ? "" : undefined,
       }
       const first = await d.update(d.ada, original)
-      expect(first.committedVersion).toBe(conditional ? null : first.version)
+      expect(first.committedVersion).toBe(conditional ? null : insert ? 2 : 1)
       await d.noOps(first.version, count)
       const latest = await d.update(d.bo, { version: first.version, diff: range(0, 0, "!"), seq: count + 1 })
       const before = await d.snapshot()
@@ -288,8 +289,15 @@ test("lost A, a teammate's X prefix and then B save XAB", async () => {
   await d.server.call("open", d.bo)
   await expect(rpc.update(pending)).rejects.toMatchObject({ cause: { status: 503 } })
   const ack = (await rpc.update({ ...pending, diff: [pending.diff] })) as SummaryAck
-  expect(ack).toEqual({ ...saved, committedVersion: saved.version, seq: 1, requestID: "a", replayed: true })
-  const next = await d.update(d.ada, { version: ack.committedVersion, diff: range(1, 0, "B"), seq: 2, requestID: "b" })
+  expect(ack).toEqual({
+    ...saved,
+    memberID: d.ada.memberID,
+    committedVersion: 1,
+    seq: 1,
+    requestID: "a",
+    replayed: true,
+  })
+  const next = await d.update(d.ada, { version: ack.version, diff: range(1, 0, "B"), seq: 2, requestID: "b" })
   expect(next.text).toBe("XAB")
 })
 
@@ -502,7 +510,8 @@ test("the same save persists the ranges and the reply even if storage loses its 
     ...saved,
     seq: 1,
     requestID: "save",
-    committedVersion: saved.version,
+    memberID: d.ada.memberID,
+    committedVersion: 1,
     replayed: true,
   })
   expect((await d.snapshot()).text).toBe("XAB")
@@ -563,7 +572,7 @@ test("rebasing does not relax a condition or move an offline edit to another dra
   const response = await saveSummaryEdit(rpc, d.ada, base, edit)
   if (response.status !== "stale_base") throw new Error("Missing rebased edit")
   const result = await saveSummaryEdit(rpc, d.ada, response.summary, { ...response.pending, seq: 2 })
-  expect(result).toMatchObject({ status: "acknowledged", summary: { committedVersion: null, text: "human" } })
+  expect(result).toMatchObject({ status: "condition_failed", summary: { committedVersion: null, text: "human" } })
   const rollover = {
     update: rpc.update,
     async snapshot() {

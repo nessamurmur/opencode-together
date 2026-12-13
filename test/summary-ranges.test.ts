@@ -66,9 +66,10 @@ if (Bun.which("opencode")) {
     await bo.update({ version: bo.draft.version, diff: { start: 0, remove: 0, insert: "X" } })
     await expect(ada.update(pending)).rejects.toMatchObject({ cause: { status: 503 } })
     const ack = await ada.update({ ...pending, diff: [pending.diff] })
-    expect(ack).toMatchObject({ text: "A", seq: 1, requestID: "a", replayed: true, committedVersion: bo.draft.version })
+    expect(ack).toMatchObject({ text: "A", seq: 1, requestID: "a", replayed: true, committedVersion: 1 })
+    expect(ack.version).toBe(bo.draft.version)
     const { version, text } = await ada.update({
-      version: ack.committedVersion,
+      version: ack.version,
       seq: 2,
       diff: { start: 1, remove: 0, insert: "B" },
     })
@@ -81,7 +82,7 @@ if (Bun.which("opencode")) {
       ada.update({ ...change, diff: [left, { ...right, insert: "🦊".repeat(65_536) }] }),
     ).rejects.toMatchObject({ type: "invalid_update" })
     const saved = await ada.update(change)
-    expect(saved).toMatchObject({ text: "🦊Ae\u0301", committedVersion: saved.version, replayed: false })
+    expect(saved).toMatchObject({ text: "🦊Ae\u0301", committedVersion: 4, replayed: false })
     await expect(ada.update({ ...change, diff: left })).rejects.toMatchObject({ type: "request_id_conflict" })
     await expect(ada.update({ ...change, update: saved.update })).rejects.toMatchObject({ type: "version_mismatch" })
     expect(await ada.update(change)).toEqual({ ...saved, replayed: true })
@@ -114,6 +115,11 @@ if (Bun.which("opencode")) {
     for (const bad of [{ requestID: "alone" }, { seq: -1 }, { seq: 0.5 }, { seq: Number.MAX_SAFE_INTEGER + 1 }]) {
       await expect(ada.update({ ...edit, ...bad }, at)).rejects.toMatchObject({ type: "invalid_update" })
     }
+    const idle = { seq: 0, diff: { start: 0, remove: 0, insert: "" } }
+    expect(await saveSummaryEdit(ada, seat, base, idle, at)).toMatchObject({
+      status: "acknowledged",
+      summary: { memberID: seat.memberID, seq: 0, committedVersion: 0 },
+    })
     const write = () => ada.update({ ...edit, seq: 5 }, at) as Promise<SummaryAck>
     const replies = await Promise.all([write(), write(), write()])
     expect(replies.map((r) => r.replayed).sort()).toEqual([false, true, true])
