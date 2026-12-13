@@ -14,15 +14,6 @@ const step = gs.record({
 type Server = Awaited<ReturnType<typeof startRoom>>
 const presence: Presence = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1"))
 
-// A reload leaves the cached document with a different module's prototype.
-const oldModule = "../../src/shared-text.ts?before-reload"
-const oldText: typeof import("../../src/shared-text.ts") = await import(oldModule)
-
-function cachedDocument(room: string) {
-  const cache = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1"))
-  return cache.live.get(presence.get(room)).doc
-}
-
 async function run(server: Server, tc: hegel.TestCase) {
   const steps = tc.draw(gs.arrays(step, { minSize: 1, maxSize: 5 }), "steps")
   const room = freshRoom()
@@ -87,7 +78,7 @@ async function run(server: Server, tc: hegel.TestCase) {
       if (seats === "one leaves") expect(event.summary.editors).not.toContainEqual(writer.members.at(-1))
     }
     await server.leave(writer)
-    if (seats === "reuse") Object.setPrototypeOf(cachedDocument(room), oldText.SharedText.prototype)
+    if (seats === "reuse") await server.reload()
     const checkpoint = await catchUp()
     const reset = emptied || seats === "reuse"
     expect(checkpoint.lifetime !== before.lifetime).toBe(reset)
@@ -176,7 +167,7 @@ test("join after plugin reload stamps presence, join and catch-up in one new lif
   await d.write("X")
   const before = await d.snapshot(d.room)
   expect(before.order).toBe(5)
-  Object.setPrototypeOf(cachedDocument(d.room), oldText.SharedText.prototype)
+  await d.reload()
   const cy = await d.join(d.room, "C")
   const event = d.events.at(-1)?.data as PresenceEvent
   expect(event.lifetime).not.toBe(before.lifetime)
@@ -184,6 +175,17 @@ test("join after plugin reload stamps presence, join and catch-up in one new lif
   expect(cy).toMatchObject(event)
   if (!cy.summary) throw new Error("Missing draft")
   expect(await d.since()).toEqual({ lifetime: cy.lifetime, order: cy.order, members: cy.members, summary: cy.summary })
+})
+
+test("join after plugin reload uses the new lifetime even when presence was already queued", async () => {
+  await using d = await openedRoom()
+  const joining = d.join(d.room, "C")
+  await d.reload(false)
+  const joined = await joining
+  const event = d.events.at(-1)?.data as PresenceEvent
+  expect(event.lifetime).not.toBe(d.ada.lifetime)
+  expect(event.order).toBe(1)
+  expect(joined).toMatchObject(event)
 })
 
 const pause = ["authentication", "queue", "load", "roster"] as const
@@ -199,7 +201,6 @@ async function race(
   change: { elapsed: number; reload: boolean; join: boolean },
 ) {
   await using d = await openedRoom()
-  const doc = cachedDocument(d.room)
   const queued = at === "queue"
   const release = queued ? await delaySave(d) : undefined
   if (!queued) await d.write("X")
@@ -209,9 +210,10 @@ async function race(
   const names = [...(expired ? [] : ["A"]), ...(change.join ? ["C"] : [])]
   let entering: ReturnType<typeof d.join> | undefined
   let time = 0
+  let reload: Promise<void> | undefined
   function interrupt() {
     time = change.elapsed
-    if (change.reload) Object.setPrototypeOf(doc, oldText.SharedText.prototype)
+    if (change.reload) reload = d.reload(false)
     if (change.join) entering = d.join(d.room, "C")
   }
 
@@ -235,6 +237,7 @@ async function race(
   }
   const reply = await pending
   expect(time).toBe(change.elapsed)
+  await reload
   const joined = await entering
   const snapshot = await d.snapshot(d.room)
   const { lifetime, members, summary } = snapshot

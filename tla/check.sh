@@ -29,6 +29,8 @@ MUTANTS=(
   "LifetimeMutantStatus.cfg I4RosterStatus"
   "LifetimeCurrentQueue.cfg I4RosterStatus"
   "LifetimeCurrentJoin.cfg I3OneLifetime"
+  "LifetimeCurrentCopy.cfg I5StableOwner"
+  "LifetimeMutantCopy.cfg I5StableOwner"
 )
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }

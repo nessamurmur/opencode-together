@@ -11,9 +11,10 @@ import type {
   SummaryAck,
   SummaryCatchUp,
   SummaryEvent,
+  SummaryOp,
 } from "../../src/rpc.ts"
-import { Lifetime, type Method, type Stamp } from "./support/lifetime-model.ts"
-import { freshRoom, startRoom } from "./support/room.ts"
+import { type Draft, Lifetime, type Method, type Op, type Stamp } from "./support/lifetime-model.ts"
+import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 
 type Server = Awaited<ReturnType<typeof startRoom>>
 const names = (members: readonly Member[]) => members.map((m) => m.name)
@@ -59,7 +60,8 @@ class Room {
   readonly joins: (() => Promise<void>)[] = []
   gate?: ReturnType<typeof hold>
   draftID = ""
-  version = ""
+  readonly versions = [""]
+  readonly copies: Server[] = []
   next = 0
   seq = 0
   early = false
@@ -79,6 +81,30 @@ class Room {
     })
   }
 
+  // Versions are opaque. Bind each new one at the edit acknowledgement and
+  // compare every snapshot, event and replay against that same chain.
+  draft(actual: Summary | undefined, expected: Draft | undefined) {
+    if (!expected) return expect(actual).toBeUndefined()
+    expect(actual).toMatchObject({
+      draftID: this.draftID,
+      text: expected.text,
+      version: this.versions[expected.version],
+    })
+    expect(actual?.sentBy?.name).toBe(expected.sentBy)
+    expect(actual?.editors.map((m) => m.name)).toEqual(expected.editors)
+  }
+
+  op(actual: SummaryOp | undefined, expected: Op | undefined, life: number) {
+    if (!expected) return expect(actual).toBeUndefined()
+    expect(expected.source).toBe(life)
+    expect(actual).toMatchObject({
+      seq: expected.seq,
+      writer: { name: expected.writer },
+      previousVersion: this.versions[expected.previousVersion],
+      version: this.versions[expected.version],
+    })
+  }
+
   check() {
     expect(this.early).toBe(false)
     const events = this.server.events.splice(0)
@@ -91,9 +117,8 @@ class Room {
       if (event.kind === "presence") expect(names((data as PresenceEvent).members)).toEqual(event.members)
       else {
         const { summary, op } = data as SummaryEvent
-        expect(summary.text).toBe(event.text)
-        expect(op?.seq).toBe(event.seq)
-        expect(!!op).toBe(event.seq !== undefined)
+        this.draft(summary, event.draft)
+        this.op(op, event.op, event.life)
       }
     }
   }
@@ -102,7 +127,7 @@ class Room {
     const expected = this.model.snapshot()
     this.cursor(reply, expected)
     expect(names(reply.members)).toEqual(expected.members)
-    expect(reply.summary?.text).toBe(expected.text)
+    this.draft(reply.summary, expected.draft)
   }
 
   // Admission is immediate. Presence and draft requests wait for the room queue.
@@ -147,8 +172,7 @@ class Room {
     this.model.editors.add(name)
     this.model.summary()
     this.draftID = result.draftID
-    expect(result.text).toBe(this.model.text)
-    expect(names(result.editors)).toEqual([...this.model.editors])
+    this.draft(result, this.model.view())
   }
 
   async leave(name: string, delay = false) {
@@ -178,53 +202,87 @@ class Room {
   }
 
   async reload(fresh = true) {
-    this.model.reload()
+    this.model.reload(fresh)
     await this.server.reload(fresh)
   }
 
-  edit() {
+  async loadCopy() {
+    const entry = await freshPlugin()
+    this.model.loadCopy()
+    this.copies.push(await startRoom(this.model.now, undefined, `project-${this.copies.length}`, entry))
+  }
+
+  edit(name = "A", insert = "X") {
     return this.server.call("update", {
-      ...this.seats.A,
+      ...this.seats[name],
       draftID: this.draftID,
-      version: this.version,
+      version: this.versions.at(-1),
       seq: ++this.seq,
-      diff: { start: this.model.text.length, remove: 0, insert: "X" },
+      diff: { start: this.model.text.length, remove: 0, insert },
     })
   }
 
-  async request(method: Method, delay?: "save" | "summary") {
+  // Hold the real storage acknowledgement after persist has removed the
+  // document and committed the edit. Restore resumes the same request.
+  async uncache(name = "A", insert = "X") {
+    return this.request("edit", "save", name, insert)
+  }
+
+  async restore() {
+    expect(this.model.saving).toBeDefined()
+    await this.release()
+  }
+
+  async request(method: Method, delay?: "save" | "summary", name = "A", insert = "X") {
     const m = this.model
-    const admitted = m.request("A")
+    const admitted = m.request(name)
     if (delay) this.gate = hold(this.server, delay)
     const reply =
       method === "edit"
-        ? this.edit()
-        : this.server.call(method, {
-            ...this.seats.A,
-            draftID: this.draftID,
-            version: "",
-          })
+        ? this.edit(name, insert)
+        : this.server.call(method, { ...this.seats[name], draftID: this.draftID, version: "" })
+    const seq = this.seq
     if (!admitted) {
       expect(await reply).toMatchObject({ type: "not_member" })
       return
     }
-    if (delay === "save") expect(m.reply("edit", "A")).toBe("accepted")
-    if (delay) await this.gate?.waitForPause(reply)
-    await this.queue(reply, (value) => {
-      const status = delay === "save" ? "accepted" : m.reply(method, "A")
+    const decide = () => {
+      const status = m.reply(method, name)
       if (status === "accepted") {
-        m.releaseSave()
-        expect(value).toMatchObject(m.ack())
-        this.version = (value as SummaryAck).version
+        m.delaySave()
+        m.uncache()
+      }
+      return status
+    }
+    if (delay) await this.gate?.waitForPause(reply)
+    if (delay === "save") expect(decide()).toBe("accepted")
+    await this.queue(reply, (value) => {
+      const status = delay === "save" ? "accepted" : decide()
+      if (status === "accepted") {
+        const editors = m.restore()
+        m.releaseSave(name, seq, insert)
+        const ack = value as SummaryAck
+        expect(ack).toMatchObject({ ...m.ack(), memberID: this.seats[name].memberID, seq })
+        expect(ack.version).toBeString()
+        expect(this.versions).not.toContain(ack.version)
+        this.versions.push(ack.version)
+        this.draft(ack, { ...m.view(), editors })
       } else if (status === "sent") {
-        expect(value).toMatchObject({ sentBy: { name: "A" }, text: m.text })
+        this.draft(value as Summary, m.view())
       } else if (status === "ops" || status === "snapshot") {
         const result = value as SummaryCatchUp
-        this.cursor(result, m.stamp())
-        expect(names(result.members)).toEqual([...m.seats.keys()])
-        expect("ops" in result ? "ops" : "snapshot").toBe(status)
-        if ("ops" in result) expect(result.ops.map((op) => op.seq)).toEqual(m.history)
-        else expect(result.summary.text).toBe(m.text)
+        const expected = m.snapshot()
+        this.cursor(result, expected)
+        expect(names(result.members)).toEqual(expected.members)
+        expect("ops" in result).toBe(status === "ops")
+        expect("summary" in result).toBe(status === "snapshot")
+        if ("ops" in result) {
+          expect(result.draftID).toBe(this.draftID)
+          expect(result.version).toBe(this.versions[m.text.length])
+          expect(names(result.editors)).toEqual(m.view().editors)
+          expect(result.ops).toHaveLength(m.history.length)
+          for (const [index, op] of result.ops.entries()) this.op(op, m.history[index], expected.life)
+        } else this.draft(result.summary, expected.draft)
       } else expect(value).toMatchObject({ type: status })
     })
   }
@@ -238,6 +296,7 @@ class Room {
   async [Symbol.asyncDispose]() {
     this.gate?.release()
     await this.server.stop()
+    for (const copy of this.copies) await copy.stop()
   }
 }
 
@@ -250,13 +309,31 @@ async function start(draft = true, prompt?: (request: { text: string }) => Promi
   return r
 }
 
+test("another project loads while a committed save is uncached", async () => {
+  await using r = await start()
+  await r.join("B")
+  await r.open("B")
+  await r.request("edit")
+  r.check()
+  await r.uncache("B", "Y")
+  r.check()
+  await r.loadCopy()
+  r.check()
+  await r.join("C")
+  r.check()
+  await r.restore()
+  r.check()
+  await r.request("catchUp")
+  r.check()
+})
+
 test.each(["fresh module", "cached entry"])("reload race with a held committed save (%s)", async (entry) => {
   await using r = await start()
   await r.join("B")
   r.check()
   await r.open("B")
   r.check()
-  await r.request("edit", "save")
+  await r.uncache()
   r.check()
   await r.reload(entry === "fresh module")
   r.check()
@@ -389,7 +466,7 @@ test("a successful retry commits silently if the last seat expires during the sa
   storage.set = set
   r.check()
   r.seq = 0
-  await r.request("edit", "save")
+  await r.uncache()
   await r.request("catchUp")
   r.expire(15_000)
   await r.release()
@@ -439,17 +516,22 @@ const machine: hegel.stateful.StateMachine<Room> = {
       tc.assume(r.model.seats.size > 0)
       return r.reload(tc.draw(gs.booleans()))
     },
-    delaySave: (tc, r) => {
+    loadCopy: (_, r) => r.loadCopy(),
+    uncache: (tc, r) => {
       tc.assume(!r.gate && !r.model.sent && r.model.seats.has("A"))
-      return r.request("edit", "save")
+      return r.uncache()
     },
     delayCleanup: (tc, r) => {
       // An expired but unswept seat can still keep the document cached, skipping the read.
       tc.assume(!r.gate && !r.model.sent && r.next === 0 && r.model.seats.has("A"))
       return r.leave("A", true)
     },
+    restore: (tc, r) => {
+      tc.assume(!!r.model.saving)
+      return r.restore()
+    },
     release: (tc, r) => {
-      tc.assume(!!r.gate)
+      tc.assume(!!r.gate && !r.model.saving)
       return r.release()
     },
     catchUp: (_, r) => r.request("catchUp"),

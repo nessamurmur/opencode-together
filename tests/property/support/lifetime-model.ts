@@ -1,22 +1,27 @@
-// Lifetime.tla, with a concrete clock instead of fresh and one X per commit.
+// Lifetime.tla, with a concrete clock instead of fresh and one character per commit.
 // Start before Init so the setup events count too. A queue of continuations in
 // the driver lets several instances of the spec's single request overlap.
 export type Method = "catchUp" | "edit" | "send"
 export type Stamp = { life: number; order: number }
-type Event = Stamp & ({ kind: "presence"; members: string[] } | { kind: "summary"; text: string; seq?: number })
+export type Op = { source: number; previousVersion: number; version: number; seq: number; writer: string }
+export type Draft = { version: number; text: string; editors: string[]; sentBy?: string }
+type Event = Stamp & ({ kind: "presence"; members: string[] } | { kind: "summary"; draft: Draft; op?: Op })
 
 export class Lifetime {
   now = 0
   seats = new Map<string, number>()
   life = 0
   order = 0
-  history: number[] = []
+  history: Op[] = []
   events: Event[] = []
   editors = new Set<string>()
   text = ""
   sent = false
   draft = false
-  saving = 0
+  project = Symbol()
+  implementation = this.project
+  document: symbol | undefined = this.project
+  saving?: { life: number; document: symbol; editors: string[] }
 
   // ChangeSeats, Reset and Clear
   changeSeats(next: Map<string, number>, reload = false) {
@@ -30,6 +35,7 @@ export class Lifetime {
 
   // Join
   join(name: string) {
+    if (this.document) this.document = this.implementation
     this.changeSeats(new Map(this.seats).set(name, this.now))
   }
 
@@ -53,8 +59,10 @@ export class Lifetime {
     this.changeSeats(new Map([...this.seats].filter(([, seen]) => this.now - seen < 15_000)))
   }
 
-  // Reload
-  reload() {
+  // Reload tears down the original project. LoadCopy leaves its room running.
+  reload(fresh: boolean) {
+    if (fresh) this.project = Symbol()
+    this.implementation = this.project
     this.changeSeats(this.seats, true)
   }
 
@@ -78,29 +86,55 @@ export class Lifetime {
     return before !== this.editors.size
   }
 
-  // Emit for draft snapshots on open, cleanup and Send
-  summary(seq?: number) {
-    this.events.push({ kind: "summary", ...this.stamp(true), text: this.text, seq })
+  view(): Draft {
+    const editors = [...this.seats.keys()].filter((name) => this.editors.has(name))
+    return { version: this.text.length, text: this.text, editors, sentBy: this.sent ? "A" : undefined }
   }
 
-  // JoinReply and ordinary snapshots
+  // Emit for ReleaseSave. Open, editor cleanup and Send also emit snapshots.
+  summary(op?: Op) {
+    this.events.push({ kind: "summary", ...this.stamp(true), draft: this.view(), op })
+  }
+
+  // JoinReply, plus the same read for ordinary snapshots and catch-up.
   snapshot() {
-    return { ...this.stamp(), members: [...this.seats.keys()], text: this.draft ? this.text : undefined }
+    return { ...this.stamp(), members: [...this.seats.keys()], draft: this.draft ? this.view() : undefined }
   }
 
-  // DelaySave
+  // LoadCopy changes the single process-wide implementation.
+  loadCopy() {
+    this.implementation = Symbol()
+  }
+
+  // DelaySave for a preceding edit, or the accepted branch of EmitReply.
   delaySave() {
-    this.saving = this.life
+    this.document = this.implementation
+    this.saving = { life: this.life, document: this.document, editors: this.view().editors }
   }
 
-  // ReleaseSave. A stale write still commits.
-  releaseSave() {
-    this.text += "X"
-    if (this.saving === this.life) {
-      this.history.push(this.text.length)
-      this.summary(this.text.length)
+  // Uncache during the storage write.
+  uncache() {
+    this.document = undefined
+  }
+
+  // Restore the saved document only for its original room lifetime.
+  restore() {
+    if (!this.saving || this.document) throw new Error("No uncached save")
+    if (this.saving.life === this.life) this.document = this.saving.document
+    return this.saving.editors
+  }
+
+  // Publish includes ReleaseSave. A stale write still commits without an event.
+  releaseSave(writer: string, seq: number, insert: string) {
+    const previousVersion = this.text.length
+    this.text += insert
+    if (this.document) {
+      this.document = this.implementation
+      const op = { source: this.life, previousVersion, version: this.text.length, seq, writer }
+      this.history.push(op)
+      this.summary(op)
     }
-    this.saving = 0
+    this.saving = undefined
   }
 
   // Request and Authenticate happen together before queuing.
@@ -108,12 +142,13 @@ export class Lifetime {
     return this.seats.has(name)
   }
 
-  // Dequeue, ReadRoster and EmitReply. LiveStatus extends the cached-draft
-  // model with absent drafts and Send. Check membership after the load.
+  // The driver resumes at Dequeue after the preceding save, and at ReadRoster
+  // after a held load. EmitReply uses that roster. Send and missing drafts
+  // extend LiveStatus. The driver calls delaySave for an accepted edit.
   reply(method: Method, name: string) {
     if (!this.seats.has(name) && (method !== "catchUp" || this.seats.size)) return "not_member"
     if (!this.draft) return "draft_sent"
-    if (method === "catchUp") return this.history[0] === 1 && !this.sent ? "ops" : "snapshot"
+    if (method === "catchUp") return this.history[0]?.previousVersion === 0 && !this.sent ? "ops" : "snapshot"
     if (this.sent) return "draft_sent"
     if (method === "send") {
       if (!this.text) return "empty_draft"
@@ -122,12 +157,11 @@ export class Lifetime {
       this.summary()
       return "sent"
     }
-    this.delaySave()
     return "accepted"
   }
 
   // EditReply
   ack() {
-    return { text: this.text, committedVersion: this.text.length, replayed: false }
+    return { committedVersion: this.text.length, replayed: false }
   }
 }

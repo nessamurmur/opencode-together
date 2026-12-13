@@ -9,7 +9,7 @@ OldDequeue ==
     /\ phase = "queued" /\ saving = 0
     /\ IF "A" \in seats THEN Dequeue
           ELSE /\ Emit(method, "not_member", life) /\ phase' = "done"
-               /\ UNCHANGED <<seats, fresh, pending, joining, method, saving, text, history, changes>>
+               /\ UNCHANGED <<seats, fresh, pending, joining, method, saving, version, history, changes>>
 
 DelayedEdit == DelaySave /\ UNCHANGED cached
 QueueCatchUp == saving # 0 /\ Request("catchUp") /\ UNCHANGED cached
@@ -23,8 +23,8 @@ QueueNext ==
     \/ OldDequeue \/ ((ReadRoster \/ EmitReply) /\ UNCHANGED cached)
     \/ UNCHANGED <<vars, cached>>
 QueueSpec ==
-    /\ Init /\ seats = {"A"} /\ cached = Cursor(life, order)
-    /\ [][QueueNext]_<<vars, cached>>
+    /\ Start /\ seats = {"A"} /\ cached = Cursor(life, order)
+    /\ [][QueueNext /\ UNCHANGED <<copies, preserved>>]_<<allVars, cached>>
 
 \* Reload leaves seats.cursor intact until load reconstructs the cached
 \* document. Presence increments that cursor, then the join reads the new one.
@@ -36,15 +36,15 @@ OldPresence ==
     /\ pending /\ pending' = FALSE
     /\ LET at == Cursor(cached.lifetime, cached.order + 1)
        IN /\ output' = [kind |-> "presence", at |-> at, status |-> "event",
-                        source |-> cached.lifetime, members |-> seats]
+                        source |-> cached.lifetime, members |-> seats, version |-> version, ops |-> <<>>]
           /\ joining' = [stage |-> "reply", expected |-> life, sent |-> at.lifetime]
           /\ order' = at.order /\ issued' = issued + 1
-    /\ UNCHANGED <<life, history, seats, fresh, method, phase, saving, text, changes, cached>>
+    /\ UNCHANGED <<life, history, seats, fresh, method, phase, saving, version, changes, cached>>
 
 LoadCached ==
     /\ joining.stage = "reply" /\ cached.lifetime # life
     /\ cached' = Cursor(life, 0) /\ order' = 0 /\ output' = [kind |-> "none"]
-    /\ UNCHANGED <<life, issued, history, seats, fresh, pending, joining, method, phase, saving, text, changes>>
+    /\ UNCHANGED <<life, issued, history, seats, fresh, pending, joining, method, phase, saving, version, changes>>
 
 JoinC == Join /\ UNCHANGED cached
 OldJoinReply == cached.lifetime = life /\ JoinReply /\ UNCHANGED cached
@@ -52,6 +52,23 @@ JoinNext ==
     \/ OldReload \/ JoinC \/ OldPresence \/ LoadCached \/ OldJoinReply
     \/ UNCHANGED <<vars, cached>>
 JoinSpec ==
-    /\ Init /\ seats = {"A", "B"} /\ cached = Cursor(life, order)
-    /\ [][JoinNext]_<<vars, cached>>
+    /\ Start /\ seats = {"A", "B"} /\ cached = Cursor(life, order)
+    /\ [][JoinNext /\ UNCHANGED <<copies, preserved>>]_<<allVars, cached>>
+
+\* At a3a0abc a join records the latest implementation even while the
+\* document is absent. The restored document then fails the prototype test.
+RecognizesDocument == recorded = document
+CopyStep == AdvanceModel /\ UNCHANGED cached
+HoldSecondEdit == saving = 0 /\ CopyStep /\ saving' = life /\ phase' = "idle"
+UncacheDraft == saving # 0 /\ cache = "live" /\ CopyStep
+LoadProject == cache = "uncached" /\ implementation = 1 /\ CopyStep /\ implementation' = 2
+AdmitC == implementation = 2 /\ ~pending /\ CopyStep /\ "C" \in seats'
+RestoreDraft == cache = "uncached" /\ pending /\ CopyStep /\ cache' = "restored"
+StampCommit == cache = "restored" /\ CopyStep
+CopyNext ==
+    \/ HoldSecondEdit \/ UncacheDraft \/ LoadProject \/ AdmitC \/ RestoreDraft \/ StampCommit
+    \/ UNCHANGED <<allVars, cached>>
+CopySpec ==
+    /\ Start /\ seats = {"A", "B"} /\ cached = Cursor(life, order)
+    /\ [][CopyNext]_<<allVars, cached>>
 =============================================================================
