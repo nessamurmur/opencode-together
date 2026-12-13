@@ -28,9 +28,9 @@ async function draft() {
     draftID,
     prompts,
     update,
-    async noOps(version: string, count: number) {
+    async noOps(version: string, count: number, after = 0) {
       for (let i = 0; i < count; i++) {
-        const ack = await update(bo, { version, diff: range(0, 0, ""), requestID: String(i) })
+        const ack = await update(bo, { version, diff: range(0, 0, ""), seq: after + i + 1 })
         expect(ack.committedVersion).toBe(version)
       }
     },
@@ -60,15 +60,20 @@ test("10,000 identified no-ops keep one counter and 64 replies for one seat", ()
     const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
     const drafts = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1"))
     const { stored } = drafts.live.get(seats)
+    expect(seats.size).toBe(1)
     expect(drafts.evicted?.get(seats.get(memberID))?.ids.size ?? 0).toBe(0)
     expect(drafts.editors.get(room).size).toBe(1)
     expect(d.server.storage.data.size).toBe(1)
     expect(await d.server.storage.get(`summary/${room}/`)).toEqual(stored)
-    expect(stored.log).toHaveLength(0)
-    expect(stored.highest).toEqual({ [memberID]: 10_000 * step })
-    expect(stored.recent.map((reply: { seq: number }) => reply.seq)).toEqual(
+    const { recent, ...rest } = stored
+    expect(rest).toEqual({ draftID: d.draftID, log: [], highest: { [memberID]: 10_000 * step }, horizon: 0 })
+    expect(recent.map((reply: { seq: number }) => reply.seq)).toEqual(
       Array.from({ length: 64 }, (_, i) => (9_937 + i) * step),
     )
+    const oldest = { version: "", seq: step, diff: range(0, 0, "") }
+    expect(await d.update(d.ada, oldest)).toMatchObject({ type: "request_expired" })
+    expect(await d.update(d.ada, { ...oldest, diff: range(0, 0, "!") })).toMatchObject({ type: "request_expired" })
+    expect((await d.snapshot()).text).toBe("")
   })
     .settings({ testCases: 3 })
     .run())
@@ -106,7 +111,7 @@ test("atomic ranges commit together or leave the competing edit intact", () =>
     expect(await d.update(d.ada, { version, diff: bad })).toMatchObject({ type: "invalid_update" })
     expect(await d.snapshot()).toEqual(before)
     const changes = d.server.events.length
-    const batch = () => d.update(d.ada, { ...guard, diff, requestID: "batch" })
+    const batch = () => d.update(d.ada, { ...guard, diff, seq: 1 })
     const other = () => d.update(d.bo, { ...guard, diff: range(start, 0, insert) })
     const [a, b] = await Promise.all(first ? [other(), batch()] : [batch(), other()])
     const competing = base.slice(0, start) + insert + base.slice(start)
@@ -117,7 +122,7 @@ test("atomic ranges commit together or leave the competing edit intact", () =>
     expect((await d.snapshot()).text).toBe(b.text)
     expect(d.server.events.length - changes).toBe(1)
     if (first) {
-      const merged = await d.update(d.ada, { version, diff, requestID: "merge" })
+      const merged = await d.update(d.ada, { version, diff, seq: 2 })
       expect(merged.text).toContain(insert)
       expect(merged.text.replace(insert, "")).toBe(result)
       expect((await d.snapshot()).text).toBe(merged.text)
@@ -152,14 +157,14 @@ test("retry after a lost reply and HTTP 503 recovers the original commit once", 
     const prefixes = tc.draw(gs.arrays(point, { minSize: 2, maxSize: 4 }), "teammate edits")
     await using d = await draft()
     const { version } = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
-    const input = { ...d.ada, draftID: d.draftID, version, diff, requestID: "save" }
+    const input = { ...d.ada, draftID: d.draftID, version, diff, seq: 1, requestID: "save" }
     let original: SummaryAck | undefined
     const rpc = roomClient(d, (ack) => {
       original = ack
     })
     await expect(rpc.update(input)).rejects.toMatchObject({ reason: "Transport" })
     expect(original?.text).toBe(result)
-    expect(original).toMatchObject({ requestID: "save", committedVersion: original?.version, replayed: false })
+    expect(original).toMatchObject({ seq: 1, requestID: "save", committedVersion: original?.version, replayed: false })
     let expected = result
     for (const [i, prefix] of prefixes.entries()) {
       const current = await d.snapshot()
@@ -188,7 +193,7 @@ test(
       const rpc = roomClient(d, (ack) => {
         original = ack
       })
-      const request = { diff, requestID: "lost" }
+      const request = { diff, seq: 1 }
       const save = () => saveSummaryEdit(rpc, d.ada, before, request)
       await expect(save()).rejects.toMatchObject({ reason: "Transport" })
       const saved = await d.snapshot()
@@ -196,7 +201,7 @@ test(
       expect(saved.text).toBe(result)
       let version = saved.version
       for (let i = 0; i < count; i++) {
-        const ack = await d.update(d.bo, { version, diff: range(0, 0, prefix), requestID: String(i) })
+        const ack = await d.update(d.bo, { version, diff: range(0, 0, prefix), seq: i + 1 })
         version = ack.version
       }
       const latest = await d.snapshot()
@@ -223,6 +228,7 @@ test(
       await using d = await draft()
       const initial = await d.update(d.bo, { version: "", diff: range(0, 0, "x") })
       const original = {
+        seq: 1,
         requestID,
         version: initial.version,
         diff: range(0, 0, insert),
@@ -231,12 +237,12 @@ test(
       const first = await d.update(d.ada, original)
       expect(first.committedVersion).toBe(conditional ? null : first.version)
       await d.noOps(first.version, count)
-      const latest = await d.update(d.bo, { version: first.version, diff: range(0, 0, "!"), requestID: "more" })
+      const latest = await d.update(d.bo, { version: first.version, diff: range(0, 0, "!"), seq: count + 1 })
       const before = await d.snapshot()
       const events = d.server.events.length
-      for (const version of ["", initial.version, first.version, latest.version]) {
-        const change = { version, requestID, diff: range(0, 0, `${insert}?`) }
-        expect(await d.update(d.ada, change)).toMatchObject({ type: "request_id_conflict" })
+      for (const version of [latest.version, first.version, initial.version, ""]) {
+        const change = { version, seq: 1, requestID, diff: range(0, 0, `${insert}?`) }
+        expect(await d.update(d.ada, change)).toMatchObject({ type: "request_expired" })
       }
       expect(await d.update(d.ada, original)).toMatchObject({ type: "request_expired" })
       expect(await d.snapshot()).toEqual(before)
@@ -252,19 +258,20 @@ test("an offline edit rebases onto the snapshot without deleting a teammate's in
     const offset = [...base].slice(0, position).join("").length
     await using d = await draft()
     const before = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
-    const after = await d.update(d.bo, { version: before.version, diff: range(offset, 0, "!"), requestID: "first" })
+    const after = await d.update(d.bo, { version: before.version, diff: range(offset, 0, "!"), seq: 0 })
     await d.noOps(after.version, 64)
     const rpc = roomClient(d)
-    const request = { diff, requestID: "offline" }
+    const request = { diff, seq: 1, requestID: "offline" }
     const latest = await d.snapshot()
     const response = await saveSummaryEdit(rpc, d.ada, before, request)
     expect(response.status).toBe("stale_base")
     expect(response.summary).toEqual(latest)
     expect(await d.snapshot()).toEqual(latest)
     if (response.status !== "stale_base") throw new Error("Missing rebased edit")
-    const retry = () => saveSummaryEdit(rpc, d.ada, response.summary, response.pending)
+    expect(response.pending).not.toHaveProperty("seq")
+    const retry = () => saveSummaryEdit(rpc, d.ada, response.summary, { ...response.pending, seq: 2 })
     const saved = await retry()
-    expect(saved).toMatchObject({ status: "acknowledged", summary: { requestID: "offline", replayed: false } })
+    expect(saved).toMatchObject({ status: "acknowledged", summary: { seq: 2, requestID: "offline", replayed: false } })
     expect(saved.summary.text).toContain("!")
     expect(saved.summary.text.replace("!", "")).toBe(result)
     expect(await retry()).toMatchObject({ summary: { text: saved.summary.text, replayed: true } })
@@ -273,14 +280,16 @@ test("an offline edit rebases onto the snapshot without deleting a teammate's in
 
 test("lost A, a teammate's X prefix and then B save XAB", async () => {
   await using d = await draft()
-  const pending = { version: "", diff: range(0, 0, "A"), requestID: "a" }
-  await d.update(d.ada, pending)
+  const pending = { ...d.ada, draftID: d.draftID, version: "", diff: range(0, 0, "A"), seq: 1, requestID: "a" }
+  const rpc = roomClient(d, () => {})
+  await expect(rpc.update(pending)).rejects.toMatchObject({ reason: "Transport" })
   const saved = await d.snapshot()
   await d.update(d.bo, { version: saved.version, diff: range(0, 0, "X") })
   await d.server.call("open", d.bo)
-  const ack = await d.update(d.ada, { ...pending, diff: [pending.diff] })
-  expect(ack).toEqual({ ...saved, committedVersion: saved.version, requestID: "a", replayed: true })
-  const next = await d.update(d.ada, { version: ack.committedVersion, diff: range(1, 0, "B"), requestID: "b" })
+  await expect(rpc.update(pending)).rejects.toMatchObject({ cause: { status: 503 } })
+  const ack = (await rpc.update({ ...pending, diff: [pending.diff] })) as SummaryAck
+  expect(ack).toEqual({ ...saved, committedVersion: saved.version, seq: 1, requestID: "a", replayed: true })
+  const next = await d.update(d.ada, { version: ack.committedVersion, diff: range(1, 0, "B"), seq: 2, requestID: "b" })
   expect(next.text).toBe("XAB")
 })
 
@@ -289,7 +298,7 @@ test("Send sees the whole replacement across a teammate's insert or none of it",
     await using d = await draft()
     const dog = await d.update(d.ada, { version: "", diff: range(0, 0, "dog") })
     const { version } = await d.update(d.bo, { version: dog.version, diff: range(1, 0, "!") })
-    const edit = { version, diff: [range(0, 1, ""), range(2, 2, "cat")], requestID: "replace" }
+    const edit = { version, diff: [range(0, 1, ""), range(2, 2, "cat")], seq: 1 }
     const replace = () => d.update(d.ada, edit)
     const send = () => d.server.call("send", { ...d.bo, draftID: d.draftID })
     const [a, b] = await Promise.all(sendFirst ? [send(), replace()] : [replace(), send()])
@@ -306,7 +315,7 @@ test("invalid lists and an aggregate insert over 65,536 code points change nothi
   const before = await d.update(d.ada, { version: "", diff: range(0, 0, "🦊ab") })
   const { version } = before
   const full = "🦊".repeat(65_536)
-  const change = (diff: TextDiff[]) => d.update(d.bo, { version, diff, requestID: "edit" })
+  const change = (diff: TextDiff[]) => d.update(d.bo, { version, diff, seq: 1 })
   const start = range(0, 2, "A")
   for (const invalid of [
     [],
@@ -327,102 +336,150 @@ test("invalid lists and an aggregate insert over 65,536 code points change nothi
   expect(ok.text).toBe(`A${full.slice(2)}`)
 })
 
-test("request IDs belong to one draft and member and cover the base, condition and ranges", async () => {
+test("only a valid sequence number opts in to replay", async () => {
   await using d = await draft()
-  const input = { version: "", diff: range(0, 0, "A"), requestID: "one" }
+  const edit = { version: "", diff: range(0, 0, "A") }
+  for (const seq of [undefined, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, "1"]) {
+    expect(await d.update(d.ada, { ...edit, seq, requestID: "id" })).toMatchObject({ type: "invalid_update" })
+  }
+  const summary = await d.update(d.ada, edit)
+  expect(summary.text).toBe("A")
+  expect(summary).not.toHaveProperty("replayed")
+  expect(await d.update(d.ada, { ...edit, seq: 0 })).toMatchObject({ text: "AA", seq: 0, replayed: false })
+})
+
+test("gaps expire skipped numbers and simultaneous retries commit once", () =>
+  hegel.testAsync(async (tc) => {
+    const seq = tc.draw(gs.integers({ minValue: 2, maxValue: 100_000 }))
+    const insert = tc.draw(point)
+    await using d = await draft()
+    const first = { version: "", diff: range(0, 0, "A"), seq: 0 }
+    const original = await d.update(d.ada, first)
+    const next = { version: original.version, diff: range(1, 0, insert), seq }
+    const events = d.server.events.length
+    const [saved, duplicate, changed] = await Promise.all([
+      d.update(d.ada, next),
+      d.update(d.ada, next),
+      d.update(d.ada, { ...next, diff: range(1, 0, "!") }),
+    ])
+    expect(saved).toMatchObject({ seq, text: `A${insert}`, replayed: false })
+    expect(duplicate).toEqual({ ...saved, replayed: true })
+    expect(changed).toMatchObject({ type: "request_id_conflict" })
+    const late = { version: saved.version, diff: range(0, 0, "?"), seq: seq - 1 }
+    expect(await d.update(d.ada, late)).toMatchObject({ type: "request_expired" })
+    expect(await d.update(d.ada, first)).toEqual({ ...original, replayed: true })
+    expect((await d.snapshot()).text).toBe(`A${insert}`)
+    expect(d.server.events).toHaveLength(events + 1)
+  }))
+
+test("sequence numbers belong to one draft and member and cover the base, condition and ranges", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), seq: 1, requestID: "one" }
   const first = await d.update(d.ada, input)
   for (const change of [{ version: first.version }, { expectedVersion: "" }, { diff: range(0, 0, "B") }]) {
     expect(await d.update(d.ada, { ...input, ...change })).toMatchObject({ type: "request_id_conflict" })
   }
   expect(await d.update(d.ada, { ...input, update: first.update })).toMatchObject({ type: "version_mismatch" })
+  expect(await d.update(d.ada, { ...input, requestID: "two" })).toEqual({ ...first, replayed: true })
   expect((await d.update(d.bo, input)).text).toBe("AA")
-  expect((await d.update(d.ada, { ...input, requestID: "two" })).text).toBe("AAA")
+  expect((await d.update(d.ada, { ...input, seq: 2 })).text).toBe("AAA")
   await d.server.call("send", { ...d.ada, draftID: d.draftID })
   const next = (await d.server.call("open", d.ada)) as Summary
   expect(await d.update(d.ada, input)).toMatchObject({ type: "draft_sent" })
   expect(await d.update(d.ada, { ...input, draftID: next.draftID })).toMatchObject({ text: "A", replayed: false })
 })
 
-test("Ada cannot reuse an ID for B after Bo evicts the reply for A", async () => {
+test("the next sequenced write drops counters for departed seats", async () => {
   await using d = await draft()
-  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const change = { version: "", diff: range(0, 0, ""), seq: 1 }
+  await d.update(d.bo, change)
+  await d.server.leave(d.bo)
+  await d.update(d.ada, change)
+  const stored = await d.server.storage.get(`summary/${d.ada.room}/`)
+  expect(stored).toMatchObject({ highest: { [d.ada.memberID]: 1 } })
+  expect(stored).not.toHaveProperty(`highest.${d.bo.memberID}`)
+})
+
+test("Ada cannot reuse a sequence number for B after Bo evicts the reply for A", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
   await d.noOps(first.version, 64)
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
   const changed = { ...input, diff: range(0, 0, "B") }
-  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_expired" })
   expect(await d.snapshot()).toMatchObject({ text: "A", version: first.version })
 })
 
-test("evicted request IDs distinguish exact retries from changed edits", () =>
+test("evicted sequence numbers reject exact retries and changed edits", () =>
   hegel.testAsync(async (tc) => {
     const requestID = String(tc.draw(gs.integers({ minValue: 0, maxValue: 63 })))
     const insert = tc.draw(text)
     const count = tc.draw(gs.integers({ minValue: 64, maxValue: 319 }))
     await using d = await draft()
-    const input = { version: "", diff: range(0, 0, insert), requestID }
+    const input = { version: "", diff: range(0, 0, insert), seq: 1, requestID }
     const first = await d.update(d.ada, input)
     await d.noOps(first.version, count)
     const before = await d.snapshot()
     const events = d.server.events.length
     for (const change of [{ diff: range(0, 0, `${insert}!`) }, { expectedVersion: "" }]) {
-      expect(await d.update(d.ada, { ...input, ...change })).toMatchObject({ type: "request_id_conflict" })
+      expect(await d.update(d.ada, { ...input, ...change })).toMatchObject({ type: "request_expired" })
     }
     expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
     expect(await d.snapshot()).toEqual(before)
     expect(d.server.events).toHaveLength(events)
   }))
 
-test("after 320 no-ops by Bo, Ada cannot reuse her ID for B or save on the empty base", async () => {
+test("after 320 no-ops by Bo, Ada cannot reuse her sequence number for B or save on the empty base", async () => {
   await using d = await draft()
-  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
   await d.noOps(first.version, 320)
   const before = await d.snapshot()
   const events = d.server.events.length
   const changed = { ...input, diff: range(0, 0, "B") }
-  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
-  expect(await d.update(d.ada, { ...changed, version: first.version })).toMatchObject({ type: "request_id_conflict" })
-  expect(await d.update(d.ada, { ...changed, requestID: "new" })).toMatchObject({ type: "stale_base" })
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_expired" })
+  expect(await d.update(d.ada, { ...changed, version: first.version })).toMatchObject({ type: "request_expired" })
+  expect(await d.update(d.ada, { ...changed, seq: 2 })).toMatchObject({ type: "stale_base" })
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
   expect(before.text).toBe("A")
   expect(await d.snapshot()).toEqual(before)
   expect(d.server.events).toHaveLength(events)
 })
 
-test("a missed condition still reserves its ID after 320 newer requests", async () => {
+test("a missed condition still reserves its sequence number after 320 newer requests", async () => {
   await using d = await draft()
-  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
-  const missed = { ...input, expectedVersion: "", requestID: "miss" }
+  const missed = { ...input, expectedVersion: "", seq: 2 }
   expect((await d.update(d.ada, missed)).committedVersion).toBeNull()
   await d.noOps(first.version, 319)
   expect(await d.update(d.ada, missed)).toMatchObject({ type: "request_expired" })
-  const changed = { requestID: "miss", diff: range(1, 0, "B"), version: first.version }
-  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  const changed = { seq: 2, diff: range(1, 0, "B"), version: first.version }
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_expired" })
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
-  await d.update(d.bo, { version: first.version, requestID: "last", diff: range(0, 0, "") })
-  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  await d.update(d.bo, { version: first.version, seq: 320, diff: range(0, 0, "") })
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_expired" })
   expect(await d.update(d.ada, missed)).toMatchObject({ type: "request_expired" })
-  expect(await d.update(d.ada, { ...changed, requestID: "new" })).toMatchObject({ text: "AB", replayed: false })
+  expect(await d.update(d.ada, { ...changed, seq: 3 })).toMatchObject({ text: "AB", replayed: false })
 })
 
 test("the last 64 identified replies include no-ops and missed conditions", async () => {
   await using d = await draft()
-  const input = { version: "", diff: range(0, 0, "A"), requestID: "first" }
+  const input = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const first = await d.update(d.ada, input)
-  const stale = { ...input, expectedVersion: "", requestID: "conditional" }
+  const stale = { ...input, expectedVersion: "", seq: 2 }
   const missed = await d.update(d.ada, stale)
   expect(missed.committedVersion).toBeNull()
   await d.noOps(first.version, 62)
   expect(await d.update(d.ada, input)).toEqual({ ...first, replayed: true })
-  await d.update(d.bo, { version: first.version, diff: range(1, 0, "B"), requestID: "last" })
+  await d.update(d.bo, { version: first.version, diff: range(1, 0, "B"), seq: 63 })
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
   expect(await d.update(d.ada, stale)).toEqual({ ...missed, replayed: true })
   expect((await d.snapshot()).text).toBe("AB")
   const sent = (await d.server.call("send", { ...d.bo, draftID: d.draftID })) as Summary
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
-  expect(await d.update(d.ada, { ...input, requestID: "new" })).toMatchObject({ type: "draft_sent" })
+  expect(await d.update(d.ada, { ...input, seq: 3 })).toMatchObject({ type: "draft_sent" })
   expect(await d.snapshot()).toEqual(sent)
   expect(d.prompts).toEqual(["Room summary from Bo\nAB"])
 })
@@ -431,7 +488,7 @@ test("the same save persists the ranges and the reply even if storage loses its 
   await using d = await draft()
   const { storage } = d.server
   const save = storage.set
-  const input = { version: "", diff: [range(0, 0, "A"), range(0, 0, "B")], requestID: "save" }
+  const input = { version: "", diff: [range(0, 0, "A"), range(0, 0, "B")], seq: 1, requestID: "save" }
   storage.set = async (key, value) => {
     await save(key, value)
     throw new Error("lost storage reply")
@@ -443,6 +500,7 @@ test("the same save persists the ranges and the reply even if storage loses its 
   await d.update(d.bo, { version: saved.version, diff: range(0, 0, "X") })
   expect(await d.update(d.ada, input)).toEqual({
     ...saved,
+    seq: 1,
     requestID: "save",
     committedVersion: saved.version,
     replayed: true,
@@ -452,16 +510,16 @@ test("the same save persists the ranges and the reply even if storage loses its 
 
 test("the horizon includes its oldest retained version and leaves legacy edits alone", async () => {
   await using d = await draft()
-  const first = { version: "", diff: range(0, 0, "A"), requestID: "a" }
+  const first = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const a = await d.update(d.ada, first)
-  const second = { version: a.version, diff: range(1, 0, "B"), requestID: "b" }
+  const second = { version: a.version, diff: range(1, 0, "B"), seq: 0 }
   const b = await d.update(d.bo, second)
-  const c = await d.update(d.bo, { version: b.version, diff: range(2, 0, "C"), requestID: "c" })
-  await d.noOps(c.version, 61)
-  const idle = { version: "", diff: range(0, 0, ""), requestID: "idle" }
+  const c = await d.update(d.bo, { version: b.version, diff: range(2, 0, "C"), seq: 1 })
+  await d.noOps(c.version, 61, 1)
+  const idle = { version: "", diff: range(0, 0, ""), seq: 2 }
   expect((await d.update(d.ada, idle)).text).toBe("ABC")
   expect(await d.update(d.bo, second)).toEqual({ ...b, replayed: true })
-  const pending = { version: a.version, diff: range(0, 0, "X"), requestID: "fresh" }
+  const pending = { version: a.version, diff: range(0, 0, "X"), seq: 3 }
   expect(await d.update(d.ada, pending)).toMatchObject({ type: "stale_base" })
   expect(await d.update(d.ada, { ...pending, version: "unknown" })).toMatchObject({ type: "invalid_update" })
   const accepted = await d.update(d.ada, { ...pending, version: b.version })
@@ -474,10 +532,10 @@ test("the horizon includes its oldest retained version and leaves legacy edits a
 test("the horizon and the evicting reply survive a lost storage acknowledgement together", async () => {
   await using d = await draft()
   const save = d.server.storage.set
-  const first = { version: "", diff: range(0, 0, "A"), requestID: "a" }
+  const first = { version: "", diff: range(0, 0, "A"), seq: 1 }
   const a = await d.update(d.ada, first)
   await d.noOps(a.version, 63)
-  const next = { version: a.version, diff: range(1, 0, "B"), requestID: "b" }
+  const next = { version: a.version, diff: range(1, 0, "B"), seq: 64 }
   d.server.storage.set = async () => {
     throw new Error("write failed")
   }
@@ -490,21 +548,21 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
   await expect(d.update(d.bo, next)).rejects.toThrow("lost reply")
   d.server.storage.set = save
   expect(await d.update(d.bo, next)).toMatchObject({ text: "AB", replayed: true })
-  expect(await d.update(d.ada, { ...first, requestID: "new" })).toMatchObject({ type: "stale_base" })
-  expect(await d.update(d.ada, { ...first, version: a.version })).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, { ...first, seq: 2 })).toMatchObject({ type: "stale_base" })
+  expect(await d.update(d.ada, { ...first, version: a.version })).toMatchObject({ type: "request_expired" })
   expect((await d.snapshot()).text).toBe("AB")
 })
 
 test("rebasing does not relax a condition or move an offline edit to another draft", async () => {
   await using d = await draft()
   const base = await d.snapshot()
-  const saved = await d.update(d.bo, { version: "", diff: range(0, 0, "human"), requestID: "save" })
+  const saved = await d.update(d.bo, { version: "", diff: range(0, 0, "human"), seq: 0 })
   await d.noOps(saved.version, 64)
   const rpc = roomClient(d)
-  const edit = { requestID: "generate", expectedVersion: "", diff: range(0, 0, "generated") }
+  const edit = { seq: 1, expectedVersion: "", diff: range(0, 0, "generated") }
   const response = await saveSummaryEdit(rpc, d.ada, base, edit)
   if (response.status !== "stale_base") throw new Error("Missing rebased edit")
-  const result = await saveSummaryEdit(rpc, d.ada, response.summary, response.pending)
+  const result = await saveSummaryEdit(rpc, d.ada, response.summary, { ...response.pending, seq: 2 })
   expect(result).toMatchObject({ status: "acknowledged", summary: { committedVersion: null, text: "human" } })
   const rollover = {
     update: rpc.update,
@@ -514,7 +572,7 @@ test("rebasing does not relax a condition or move an offline edit to another dra
       return rpc.snapshot(d.ada)
     },
   }
-  await expect(saveSummaryEdit(rollover, d.ada, base, { ...edit, requestID: "late" })).rejects.toMatchObject({
+  await expect(saveSummaryEdit(rollover, d.ada, base, { ...edit, seq: 3 })).rejects.toMatchObject({
     type: "draft_sent",
   })
   expect((await d.snapshot()).text).toBe("")

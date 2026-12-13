@@ -23,15 +23,15 @@ function ranges(diff: DraftChange["diff"]) {
 
 export function fingerprint(seat: Seat, change: DraftChange) {
   if ("update" in change || !change.diff) return undefined
-  const { version, requestID, expectedVersion } = change
+  const { version, seq, expectedVersion } = change
   const edits = ranges(change.diff)
   if (!edits.length || edits.some((edit) => !edit)) return undefined
   const tuples = edits.map(({ start, remove, insert }) => [start, remove, insert])
   // Keep the trailing null so retries match single ranges in older logs.
   const request =
-    requestID === undefined && tuples.length === 1
+    seq === undefined && tuples.length === 1
       ? [seat.member.memberID, version, ...tuples[0], null]
-      : [seat.member.memberID, version, requestID, expectedVersion, tuples]
+      : [seat.member.memberID, version, seq, expectedVersion, tuples]
   return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
@@ -148,25 +148,28 @@ export class SharedText {
   ): TextUpdate[] | undefined | "stale_base"
   append(log: TextUpdate[], seat: Seat, change: DraftChange, id = fingerprint(seat, change), horizon = 0) {
     if (!id) return undefined
-    if (change.requestID === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
+    if (change.seq === undefined && log.some((entry) => (entry.request ?? entry.version) === id)) return log
 
     const previous = this.current
     let base = previous
     if (change.version !== base.version) {
       const end = log.findIndex((entry) => entry.version === change.version) + 1
       if (!end && change.version !== "") return undefined
-      if (change.requestID !== undefined && end < horizon) return "stale_base"
+      if (change.seq !== undefined && end < horizon) return "stale_base"
       base = end ? new SharedText(log.slice(0, end)).current : this.empty
     }
     const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
     if (!result.delta) return log
     const last = log.at(-1)
-    if (last && !last.request) {
+    // Older logs stored the request hash in place of the snapshot version.
+    if (last && last.request === undefined && last.version !== previous.version) {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
     const update = Buffer.from(result.delta).toString("base64")
-    return [...log, { version: this.current.version, request: id, update }]
+    const entry: TextUpdate = { version: this.current.version, update }
+    if (change.seq === undefined) entry.request = id
+    return [...log, entry]
   }
 
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {

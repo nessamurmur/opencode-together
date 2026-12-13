@@ -15,6 +15,7 @@ export type TextDiff = { start: number; remove: number; insert: string }
 export type DraftChange = {
   version: string
   diff: TextDiff | TextDiff[]
+  seq?: number
   requestID?: string
   expectedVersion?: string
 }
@@ -66,7 +67,8 @@ export type Summary = {
 }
 
 export type SummaryAck = Summary & {
-  readonly requestID: string
+  readonly seq: number
+  readonly requestID?: string
   readonly replayed: boolean
   readonly committedVersion: string | null
 }
@@ -113,6 +115,7 @@ const draftChange = {
   version: string,
   diff: { anyOf: [range, { type: "array", items: range }] },
   expectedVersion: string,
+  seq: { type: "number" },
   requestID: { type: "string", minLength: 1, maxLength: 128 },
 }
 // Let the handler return version_mismatch even when an old client also sends a malformed diff.

@@ -6,12 +6,11 @@ import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
-type Reply = Pick<SummaryAck, "requestID" | "editors" | "committedVersion"> & {
+type Reply = Pick<SummaryAck, "seq" | "requestID" | "editors" | "committedVersion"> & {
   memberID: string
   hash: string
   logLength: number
 }
-type Binding = Pick<Reply, "memberID" | "requestID" | "hash">
 const MAX_REPLIES = 64
 type Stored = {
   draftID: string
@@ -19,7 +18,7 @@ type Stored = {
   sent?: Sent
   recent?: Reply[]
   horizon?: number
-  expired?: Binding[]
+  highest?: Record<string, number>
 }
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
@@ -30,13 +29,11 @@ type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
   editors?: Map<RoomKey, Set<string>>
-  evicted?: WeakMap<Seat, { draftID: string; ids: Map<string, string> }>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-shared[key].evicted ??= new WeakMap()
-const { queue, live, editors, evicted } = shared[key]
+const { queue, live, editors } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -107,10 +104,7 @@ export function summaryDrafts(
     const seats = presence.get(room)
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
-    if (opener) {
-      editors.set(room, new Set([opener]))
-      if (seats) for (const seat of seats.values()) evicted.delete(seat)
-    }
+    if (opener) editors.set(room, new Set([opener]))
     if (draft.stored.sent) {
       editors.delete(room)
       await deliver(room, draft.stored.sent)
@@ -123,61 +117,42 @@ export function summaryDrafts(
     return announce(room, draft)
   }
 
-  // The base can change on reuse. Only the original seat can present the same member ID.
-  function remember(room: RoomKey, draftID: string, { memberID, requestID, hash }: Binding) {
-    const writer = presence.get(room)?.get(memberID)
-    if (!writer) return
-    let history = evicted.get(writer)
-    if (history?.draftID !== draftID) {
-      history = { draftID, ids: new Map() }
-      evicted.set(writer, history)
-    }
-    history.ids.set(requestID, hash)
-  }
-
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
-    const { room, draftID, memberID, requestID, expectedVersion } = request
+    const { room, draftID, memberID, seq, requestID, expectedVersion } = request
+    if (seq === undefined ? requestID !== undefined : !Number.isSafeInteger(seq) || seq < 0)
+      return "invalid_update" as const
     const hash = fingerprint(seat, request)
-    if (!hash) return "invalid_update" as const
     const recent = stored.recent ?? []
-    if (requestID !== undefined) {
-      if (stored.expired) {
-        const { expired, ...rest } = stored
-        for (const binding of expired) remember(room, draftID, binding)
-        stored = { ...rest, horizon: recent[0].logLength }
-      }
-      const reply = recent.find((r) => r.memberID === memberID && r.requestID === requestID)
-      const history = evicted.get(seat)
-      const known = reply?.hash ?? (history?.draftID === draftID ? history.ids.get(requestID) : undefined)
-      if (known) {
-        if (known !== hash) return "request_id_conflict" as const
-        if (!reply) return "request_expired" as const
-        const { logLength, editors, committedVersion } = reply
-        const original = new SharedText(stored.log.slice(0, logLength))
-        return { ...original.view, draftID, editors, requestID, committedVersion, replayed: true } satisfies SummaryAck
-      }
-      if (stored.log.some((entry) => entry.request === hash)) return "request_expired" as const
+    if (seq !== undefined && seq <= (stored.highest?.[memberID] ?? -1)) {
+      const reply = recent.find((r) => r.memberID === memberID && r.seq === seq)
+      if (!reply) return "request_expired" as const
+      const { logLength, hash: savedHash, memberID: _writer, ...ack } = reply
+      if (savedHash !== hash) return "request_id_conflict" as const
+      const original = new SharedText(stored.log.slice(0, logLength))
+      return { ...original.view, draftID, ...ack, replayed: true } satisfies SummaryAck
     }
+    if (!hash) return "invalid_update" as const
     if (stored.sent) return "draft_sent" as const
     const log = doc.append(stored.log, seat, request, hash, stored.horizon)
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
-    if (requestID === undefined) {
+    if (seq === undefined) {
       if (log === stored.log) return view(room, { stored, doc })
       return save(room, { stored: { ...stored, log }, doc })
     }
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
     const committedVersion = stale ? null : summary.version
-    const reply = { memberID, requestID, hash, logLength: log.length, editors: summary.editors, committedVersion }
-    const next = { ...stored, log, recent: [...recent, reply].slice(-MAX_REPLIES) }
-    if (recent.length === MAX_REPLIES) {
-      remember(room, draftID, recent[0])
-      next.horizon = next.recent[0].logLength
-    }
+    const ack = { seq, committedVersion, ...(requestID !== undefined && { requestID }) }
+    const reply = { memberID, hash, logLength: log.length, editors: summary.editors, ...ack }
+    const highest = { ...stored.highest, [memberID]: seq }
+    const seats = presence.get(room)
+    for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]
+    const next = { ...stored, log, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
+    if (recent.length === MAX_REPLIES) next.horizon = next.recent[0].logLength
     await persist(room, { stored: next, doc })
     if (log !== stored.log) await emit({ room, summary })
-    return { ...summary, requestID, committedVersion, replayed: false } satisfies SummaryAck
+    return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
   function act(method: "open" | "update" | "send", input: unknown) {

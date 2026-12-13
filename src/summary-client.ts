@@ -5,7 +5,7 @@ import { rebase } from "./shared-text.ts"
 
 export { Together } from "./rpc.ts"
 
-type Edit = Omit<DraftChange, "version"> & { requestID: string }
+type Edit = Omit<DraftChange, "version"> & { seq: number }
 
 export async function saveSummaryEdit(
   rpc: Pick<RpcClient<typeof Together>, "update" | "snapshot">,
@@ -25,7 +25,8 @@ export async function saveSummaryEdit(
     if (!summary || summary.draftID !== draftID) throw { type: "draft_sent", message: "The draft was replaced" }
     if (error.type === "request_expired") return { status: "request_expired", summary } as const
     if (summary.sentBy) throw { type: "draft_sent", message: "The draft was sent" }
-    const pending = { ...edit, diff: rebase(base, summary, edit.diff) }
+    const { seq, ...change } = edit
+    const pending = { ...change, diff: rebase(base, summary, edit.diff) }
     return { status: "stale_base", summary, pending } as const
   }
 }

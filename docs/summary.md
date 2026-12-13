@@ -7,11 +7,12 @@ Call Together's `join` method for the room. Pass the returned `memberID` and `se
 `update` accepts one range or a nonempty list of ranges. This call changes `d!og` to `!cat` in one write.
 
 ```ts
+let seq = 0 // Initialize once per seat and draft.
 const edit = {
   ...seat,
   draftID: draft.draftID,
   version: draft.version,
-  requestID: crypto.randomUUID(),
+  seq: ++seq,
   diff: [
     { start: 0, remove: 1, insert: "" },
     { start: 2, remove: 2, insert: "cat" },
@@ -31,49 +32,50 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 ## Recover a lost reply
 
-Use a new `requestID` of 1 to 128 characters for each write. Retry the same request with the same member and draft. The reply includes the original summary and three fields.
+Keep one counter for each `memberID` and `draftID` pair. Increment it before each new write. Use a nonnegative safe integer for `seq`. Gaps are allowed. Send writes in order. If the room accepts 7 before it sees 6, it will reject 6 as expired.
+
+If a reply gets lost, retry the same edit with the **same** `seq`, base version, condition, and ranges. A single range and a list containing that range are equivalent. The reply includes the original summary and these fields.
 
 | Field              | Meaning                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |
-| `requestID`        | The ID supplied by the writer.                                                                         |
+| `seq`              | The sequence number of the original write.                                                             |
+| `requestID`        | Optional label of 1 to 128 characters. A retry returns the original label even if you change it.       |
 | `committedVersion` | The version after the write. A no-op keeps the version. A failed `expectedVersion` check gives `null`. |
 | `replayed`         | `false` on the first reply and `true` on a retry.                                                      |
 
-The room saves the last 64 replies to requests with IDs across all members of the draft. No-ops and failed `expectedVersion` checks count. Retries do not move the window.
+The room saves the highest accepted `seq` per seat and the last 64 sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks for retries before it checks the base version or whether someone sent the draft.
 
-| Request                                                        | Result                                                                                    |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Exact retry within the window                                  | The room replays the original reply, even after another edit or Send.                     |
-| Exact retry after eviction                                     | `request_expired`. The room processed the request. Read `snapshot` before editing again.  |
-| Same member and ID with a different base, condition, or ranges | `request_id_conflict`, even after eviction. A single range equals a list with that range. |
-| New ID on a known base older than the horizon                  | `stale_base`. The room rejected the edit. Rebase it on the latest snapshot.               |
+| Request                                                          | Result                                                                     |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Retained `seq`, same edit                                        | Replay the original reply, even after another edit or Send.                |
+| Retained `seq`, different base, condition, or ranges             | `request_id_conflict`.                                                     |
+| Evicted or skipped `seq` at or below the highest accepted number | `request_expired`, even if you change the edit or use the current version. |
+| Higher `seq`, known base below the horizon                       | `stale_base`. The room rejected the edit.                                  |
 
-None of these requests changes the draft. Send preserves retry history and rejects new writes with `draft_sent`. Opening the next draft resets the window and the horizon. Requests for the previous draft then return `draft_sent`.
+None of these requests changes the draft. Send rejects new writes with `draft_sent`. Opening the next draft resets the counters, reply window, and horizon. Requests for the previous draft then return `draft_sent`.
 
 ## Which versions the room accepts
 
-The room orders versions by their position in the edit log. The empty version has position zero. Version strings are opaque. The horizon starts at zero. After each eviction, it is the log position of the snapshot in the oldest remaining reply.
+The horizon is the oldest base allowed for a new sequenced write. It starts at the empty version. After each eviction, it moves to the snapshot version in the oldest remaining reply. The room compares positions in the edit log. Treat version strings as opaque.
 
-Every new write with a `requestID` must have a base at or above the horizon. The room checks known IDs first. A saved change has a base strictly before its commit. When its reply leaves the window, that commit is at or before the horizon. An exact retry therefore has a base below the horizon.
-
-A no-op or a failed condition can share a version with the oldest reply. A changed request can also supply a newer base. The horizon alone cannot detect either case. For each active member, the room keeps the ID and request hash of each evicted reply in memory. This costs one entry per eviction until the member leaves, the seat expires, or the next draft opens. IDs are independent across members and drafts.
-
-Without `requestID`, the room accepts any known base and returns a `Summary`. A duplicate logged edit returns the latest draft. These writes do not consume reply slots.
+Without `seq` or `requestID`, legacy writes accept any known base and return a `Summary`. They use no reply slots. A duplicate logged edit returns the latest draft. If you supply `requestID` without `seq`, the room returns `invalid_update`.
 
 ## Resume an offline edit
 
-Keep the original draft and ranges until the room acknowledges the request. The `saveSummaryEdit` helper returns an acknowledgement as `result.summary` with status `acknowledged`. It reads `snapshot` on `stale_base` or `request_expired`. Only `stale_base` produces a pending edit. The helper preserves concurrent insertions and the original `expectedVersion` condition.
+Keep the original draft and ranges until you receive a reply. The `saveSummaryEdit` helper returns the acknowledgement in `result.summary`. On `stale_base` or `request_expired`, it reads `snapshot` and returns the latest summary instead.
+
+- On `stale_base`, the helper rebases the ranges and preserves concurrent inserts and your `expectedVersion` condition. Submit `result.pending` with a fresh `seq`.
+- On `request_expired`, check the snapshot first. The edit might have landed, missed its condition, or never arrived. Rebase only the remaining changes on that snapshot and use a fresh `seq`. Automatically resubmitting the original edit could duplicate it.
 
 ```ts
 import { saveSummaryEdit } from "opencode-together/summary"
 
-const change = { requestID: edit.requestID, diff: edit.diff }
+const change = { seq: edit.seq, diff: edit.diff }
 let result = await saveSummaryEdit(rpc, seat, draft, change, { location })
 if (result.status === "stale_base") {
-  result = await saveSummaryEdit(rpc, seat, result.summary, result.pending, { location })
+  const rebased = { ...result.pending, seq: ++seq }
+  result = await saveSummaryEdit(rpc, seat, result.summary, rebased, { location })
 }
 ```
 
-Keep the rebased request for transport retries. If the horizon moves again, repeat the same step. On `request_expired`, use `result.summary` and check the text before making another edit. The original reply could have reported a failed condition.
-
-If your seat expires or the server restarts, rejoin and read the draft. The new member ID has separate retry history. Check whether the edit already landed before you submit it under the new ID.
+Keep the rebased request for transport retries. If the horizon moves again, repeat the same step. If your seat expires or the server restarts, rejoin and check the snapshot before you resubmit anything. A new seat starts its own counter.
