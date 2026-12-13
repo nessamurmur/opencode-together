@@ -100,10 +100,8 @@ test("a raw append survives a concurrent replacement in either delivery order", 
     text.delete(0, 1)
     text.insert(0, "B")
   })
-  for (const [first, second] of [
-    [append, replace],
-    [replace, append],
-  ]) {
+  const conflict = raw("", 42, (text) => text.insert(0, "X!+"))
+  function deliver(first: TextChange, second: TextChange) {
     const server = draft()
     server.edit(ada, first)
     const reopened = draft(server.log)
@@ -111,9 +109,10 @@ test("a raw append survives a concurrent replacement in either delivery order", 
     expect(merged.text).toBe("!B")
     const replay = draft(reopened.log)
     expect(replay.view).toEqual(merged)
-    const conflict = raw("", 42, (text) => text.insert(0, "X!+"))
     replay.reject(cy, conflict)
+    return merged
   }
+  expect(deliver(append, replace)).toEqual(deliver(replace, append))
 })
 
 test("raw replacements with a reused insertion ID fail atomically in either order", () => {
