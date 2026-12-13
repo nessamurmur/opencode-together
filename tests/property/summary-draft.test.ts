@@ -4,7 +4,7 @@ import * as gs from "@hegeldev/hegel/generators"
 import type { Plugin, StorageEntry, StorageScanOptions } from "@opencode/plugin"
 import { diff, type Joined, type Snapshot, type Summary, type SummaryEvent } from "../../src/rpc.ts"
 import { createPlugin } from "../../src/server.ts"
-import type { TextChange } from "../../src/shared-text.ts"
+import type { SharedText, TextChange } from "../../src/shared-text.ts"
 import * as Y from "../../vendor/yjs/yjs.cjs"
 import { freshRoom } from "./support/room.ts"
 
@@ -215,6 +215,38 @@ test("after every seat leaves, the log restores stale edits and a sent draft sta
   } finally {
     await c.close()
   }
+})
+
+test("a live upgrade preserves the human edit when generated text expects an empty draft", async () => {
+  const { room, join } = host()
+  const ada = await join("Ada")
+  const initial = await ada.open()
+  const { draftID } = initial
+  const human = await ada.update(draftID, terminal(initial, "Human"))
+
+  // The previous plugin left a live document whose append ignored expectedVersion.
+  const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
+  const cached: { doc: Pick<SharedText, "view" | "append"> } = Reflect.get(
+    globalThis,
+    Symbol.for("opencode-together/summary@1"),
+  ).live.get(seats)
+  const { doc } = cached
+  cached.doc = {
+    get view() {
+      return doc.view
+    },
+    append: (log, seat, { version, diff }) => doc.append(log, seat, { version, diff }),
+  }
+
+  const bo = await join("Bo")
+  const result = await bo.update(draftID, { ...terminal(initial, "Generated"), expectedVersion: initial.version })
+  await ada.close()
+  await bo.close()
+  const reopened = await join("Cy")
+  await reopened.close()
+  const expected = { text: "Human", version: human.version }
+  expect(result).toMatchObject(expected)
+  expect(reopened.summary).toMatchObject(expected)
 })
 
 test("a failed write cannot leak into the next snapshot or prompt", async () => {
