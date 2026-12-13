@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
-import { authenticate, type Credentials, cursor, type Presence, roster, type Seat } from "./presence.ts"
+import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
 import type {
+  Cursor,
   DraftChange,
   DraftRequest,
   Member,
+  PresenceEvent,
   RoomKey,
   Summary,
   SummaryAck,
@@ -30,18 +32,21 @@ type Stored = {
 }
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
+type Position = { seats?: Map<string, Seat>; cursor: Cursor; implementation: typeof SharedText }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
 type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
+  positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-const { queue, live, editors } = shared[key]
+shared[key].positions ??= new Map()
+const { queue, live, editors, positions } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -65,25 +70,42 @@ export function summaryDrafts(
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
 ) {
-  function active(room: RoomKey, members = roster(presence, room, now())) {
+  function active(room: RoomKey, members: Member[]) {
     const ids = editors.get(room)
     return ids ? members.filter((member) => ids.has(member.memberID)) : []
   }
 
-  function view(room: RoomKey, { stored, doc }: Draft, members?: Member[]): Summary {
+  function view(room: RoomKey, { stored, doc }: Draft, members: Member[]): Summary {
     if (stored.sent) return { ...stored.sent, editors: [] }
     return { draftID: stored.draftID, ...doc.view, editors: active(room, members) }
   }
 
-  function position(room: RoomKey) {
+  // Lifetime.tla maps Authenticate to act, Dequeue to serial and ReadRoster / Reload to stamp.
+  // Only queued callbacks stamp. EmitPresence uses prune, ReleaseSave uses announce,
+  // JoinReply uses snapshot and EmitReply uses the position in act.
+  function stamp(room: RoomKey, event = false, op?: SummaryEvent["op"]) {
     const members = roster(presence, room, now())
-    const seats = members.length ? presence.get(room) : undefined
-    return { at: { ...cursor(seats), members }, ops: seats && live.get(seats)?.doc.ops }
+    const current = presence.get(room)
+    const seats = members.length ? current : undefined
+    const cached = current && live.get(current)
+    const reload = cached && !(cached.doc instanceof SharedText)
+    if (reload) cached.doc = new SharedText(cached.stored.log)
+    let position = positions.get(room)
+    if (!position || position.seats !== seats || position.implementation !== SharedText || reload) {
+      position = { seats, implementation: SharedText, cursor: { lifetime: randomUUID(), order: 0 } }
+      positions.set(room, position)
+    }
+    const ops = seats && cached?.doc.ops
+    const send = event && (!op || op === ops?.at(-1))
+    if (send && seats) position.cursor.order++
+    return { at: { ...position.cursor, members }, ops, send }
   }
 
-  function catchUp(draft: Draft, seat: Seat, { room, draftID, version }: Request): SummaryCatchUp | "not_member" {
-    const { at, ops } = position(room)
-    if (at.members.length && !at.members.includes(seat.member)) return "not_member"
+  function catchUp(
+    draft: Draft,
+    { room, draftID, version }: Request,
+    { at, ops }: ReturnType<typeof stamp>,
+  ): SummaryCatchUp {
     const summary = view(room, draft, at.members)
     if (summary.sentBy || draftID !== summary.draftID || !ops?.length) return { ...at, summary }
     const start = version === summary.version ? ops.length : ops.findIndex((op) => op.previousVersion === version)
@@ -91,10 +113,13 @@ export function summaryDrafts(
     return { ...at, draftID, version: summary.version, editors: summary.editors, ops: ops.slice(start) }
   }
 
-  async function announce(room: RoomKey, draft: Draft, seats = presence.get(room), op?: SummaryEvent["op"]) {
-    const summary = view(room, draft)
-    if (op && (seats !== presence.get(room) || !roster(presence, room, now()).length)) return summary
-    await emit({ room, ...cursor(seats, true), summary, ...(op && { op }) })
+  async function announce(room: RoomKey, draft: Draft, op?: SummaryEvent["op"]) {
+    const {
+      at: { members, ...cursor },
+      send,
+    } = stamp(room, true, op)
+    const summary = view(room, draft, members)
+    if (send) await emit({ room, ...cursor, summary, ...(op && { op }) })
     return summary
   }
 
@@ -108,22 +133,15 @@ export function summaryDrafts(
   async function load(room: RoomKey) {
     const seats = presence.get(room)
     const cached = seats && live.get(seats)
-    if (cached) {
-      // A plugin reload leaves the previous implementation's methods on the cached document.
-      if (!(cached.doc instanceof SharedText)) {
-        delete seats.cursor
-        cached.doc = new SharedText(cached.stored.log)
-      }
-      return cached
-    }
+    if (cached) return cached
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return
+    const draft = { stored, doc: new SharedText(stored.log) }
     if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
       await deliver(room, stored.sent)
-      await emit({ room, ...cursor(seats, true), summary: { ...stored.sent, editors: [] } })
+      await announce(room, draft)
     }
-    const draft = { stored, doc: new SharedText(stored.log) }
     if (seats) live.set(seats, draft)
     return draft
   }
@@ -146,14 +164,13 @@ export function summaryDrafts(
   }
 
   async function saveEdit(room: RoomKey, draft: Draft, previous: SharedText["ops"]) {
-    const seats = presence.get(room)
     const { ops } = draft.doc
     const op = ops === previous ? undefined : ops.at(-1)
     await persist(room, draft)
-    return op ? announce(room, draft, seats, op) : view(room, draft)
+    return op ? announce(room, draft, op) : view(room, draft, stamp(room).at.members)
   }
 
-  async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
+  async function update({ stored, doc }: Draft, seat: Seat, request: Request, members: Member[]) {
     const { room, draftID, memberID, seq, requestID, expectedVersion } = request
     if (seq === undefined ? requestID !== undefined : !Number.isSafeInteger(seq) || seq < 0)
       return "invalid_update" as const
@@ -174,10 +191,10 @@ export function summaryDrafts(
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
     if (seq === undefined) {
-      if (log === stored.log) return view(room, { stored, doc })
+      if (log === stored.log) return view(room, { stored, doc }, members)
       return saveEdit(room, { stored: { ...stored, log }, doc }, previous)
     }
-    const summary = view(room, { stored, doc })
+    const summary = view(room, { stored, doc }, members)
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
     const committedVersion = stale ? null : log.length
     const ack = { memberID, seq, committedVersion, ...(requestID !== undefined && { requestID }) }
@@ -191,33 +208,35 @@ export function summaryDrafts(
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
-  function act(method: "open" | "update" | "send" | "catchUp", input: unknown) {
+  async function act(method: "open" | "update" | "send" | "catchUp", input: unknown) {
     const request = input as Request
     const { room, draftID } = request
+    const seat = authenticate(presence, request, now())
+    if (!seat) return "not_member" as const
     return serial(room, async () => {
-      const seat = authenticate(presence, request, now())
-      if (!seat) return "not_member" as const
       if (method === "update" && "update" in request) return "version_mismatch" as const
       const draft = await load(room)
-      if (method === "update" && !authenticate(presence, request, now())) return "not_member" as const
+      const position = stamp(room)
+      const { members } = position.at
+      if (!members.includes(seat.member) && (method !== "catchUp" || members.length)) return "not_member" as const
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
           return save(room, { stored: { draftID: randomUUID(), log: [] }, doc: new SharedText() }, id)
         }
         const ids = editors.get(room) ?? new Set<string>()
-        if (ids.has(id)) return view(room, draft)
+        if (ids.has(id)) return view(room, draft, members)
         ids.add(id)
         editors.set(room, ids)
         return announce(room, draft)
       }
-      if (method === "catchUp" && draft) return catchUp(draft, seat, request)
+      if (method === "catchUp" && draft) return catchUp(draft, request, position)
       if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
-      if (method === "update") return update(draft, seat, request)
+      if (method === "update") return update(draft, seat, request, members)
       const { stored, doc } = draft
       if (stored.sent) return "draft_sent" as const
       if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
-        return view(room, draft)
+        return view(room, draft, members)
       const sent = { draftID, ...doc.view, sentBy: seat.member }
       if (!sent.text.trim()) return "empty_draft" as const
       return save(room, { stored: { ...stored, sent }, doc })
@@ -226,21 +245,23 @@ export function summaryDrafts(
 
   return {
     act,
-    prune: (room: RoomKey, seats = presence.get(room)) =>
+    prune: (room: RoomKey, notify?: (event: PresenceEvent) => Promise<void>) =>
       serial(room, async () => {
+        const { at } = stamp(room, !!notify)
+        if (notify) await notify({ room, ...at })
         const ids = editors.get(room)
         if (!ids) return
-        const members = active(room)
+        const members = active(room, at.members)
         if (members.length === ids.size) return
         if (members.length) editors.set(room, new Set(members.map((member) => member.memberID)))
         else editors.delete(room)
         const draft = await load(room)
-        if (draft && !draft.stored.sent) await announce(room, draft, seats)
+        if (draft && !draft.stored.sent) await announce(room, draft)
       }),
     snapshot: (room: RoomKey) =>
       serial(room, async () => {
         const draft = await load(room)
-        const { at } = position(room)
+        const { at } = stamp(room)
         return { ...at, ...(draft && { summary: view(room, draft, at.members) }) }
       }),
   }

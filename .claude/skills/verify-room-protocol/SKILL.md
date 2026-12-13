@@ -23,7 +23,7 @@ Run them from the repo root after `bun install --frozen-lockfile`. CI runs all f
 
 - `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
 - `bun test`: `0 fail`. Check skipped tests against the environment guidance below.
-- `tla/check.sh`: five `Model checking completed. No error has been found.`, nine `OK: TLC caught the mutant`, exit 0.
+- `tla/check.sh`: six `Model checking completed. No error has been found.`, 15 `OK: TLC caught the mutant`, exit 0. The last two reproduce the queued expiry and reload failures in `LifetimeCurrent.tla`.
 - `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
 
 ## Which checks a change needs
@@ -54,9 +54,9 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-delivery.test.ts`         | A delayed save never emits an operation into a later room lifetime. Snapshots and catch-up agree on version, members and editors.                                                                 |
+| `summary-delivery.test.ts`         | Expiry, joins and reloads at authentication, queue waits, draft loads and roster reads keep events and replies in one lifetime with the current order and roster.                                 |
 | `summary-ops.test.ts`              | Catch-up returns up to 64 edits from one lifetime or a snapshot, even during expiry. `previousVersion` exposes silent misses.                                                                     |
-| `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. An expired caller gets `not_member` if someone joined before the roster check.             |
+| `summary-lifetimes.test.ts`        | Catch-up never replays edits from an earlier lifetime. At reply time, an expired caller gets `not_member` with a nonempty roster or an order-zero snapshot with an empty roster.                  |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries after HTTP 503 replay while the reply is retained. The draft keeps 64 replies.                                                                            |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
@@ -118,24 +118,26 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 Summary and presence events, room snapshots, and [catch-up replies](../../../docs/summary.md#catch-up) carry a lifetime ID and order. Every draft snapshot includes its version. Live and replayed operations include `previousVersion`, even after a silent save. Catch-up returns the operations after the requested version while retained, otherwise a snapshot. Restart clears the 64-edit memory log. This change does not alter Send or editor departure.
 
-Run `bun test tests/property/summary-*.test.ts -t "expiry during catch-up|catchUp waiting"` for both expiry outcomes. If the roster stays empty, the reply is a snapshot at order zero for the new lifetime. If someone joins before the roster check, the expired caller gets `not_member`.
+Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. At the step that stamps an authenticated catch-up reply, an empty roster gives a snapshot for the new lifetime at order zero. If the roster is nonempty and the caller has no seat, the reply is `not_member`. After reload, the first presence event and join reply share a new lifetime.
 
-After a lost acknowledgement, the server replays the same sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
+A lost storage acknowledgement clears operation history. A lost RPC reply leaves it intact. In both cases, the server replays the same committed sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
 
-Check all nine replay mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
+Check all ten replay mutants. The last reads the lifetime before the queue owner handles a reload. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
 sed -i '/^export class SharedText/i let stale: readonly SummaryOp[] = []
   /if (log.length) this.current/a\    if (log.length) this.ops = stale
   s/this.ops = \[\.\.\.this.ops, op\]/this.ops = stale = [...this.ops, op]/' src/shared-text.ts # restart returns
-sed -i '/return op ? announce/i\    if (op) await announce(room, draft, seats, op)' src/summary-draft.ts # replay from every version
+sed -i '/return op ? announce/i\    if (op) await announce(room, draft, op)' src/summary-draft.ts # replay from every version
 sed -i 's/previousVersion: previous.version/previousVersion: change.version/' src/shared-text.ts # replay from every version
 sed -i 's/if (!seats?.size)/if (!seats)/' src/presence.ts # delayed saves
-sed -i '/!authenticate(presence, request, now())/d' src/summary-draft.ts # waiting for the draft
-sed -i 's/const { at, ops } = position(room)/const { at } = position(room); const { ops } = draft.doc/' src/summary-draft.ts # expiry during catch-up
+sed -i '/if (!members.includes(seat.member)/d' src/summary-draft.ts # waiting for the draft
+sed -i 's/const ops = seats && cached?.doc.ops/const ops = cached?.doc.ops/' src/summary-draft.ts # expiry during catch-up
 sed -i '/await emit({ room, .*summary, .*op/i\    if (op) { op = { ...op }; delete op.previousVersion }' src/summary-draft.ts # silent miss
-sed -i 's/seats !== presence.get(room) || //' src/summary-draft.ts # delayed saves never emit
+sed -i 's/(!op || op === ops?.at(-1))/true/' src/summary-draft.ts # delayed saves never emit
+sed -i '/const { at } = stamp(room, !!notify)/i\        const stale = positions.get(room)?.cursor
+  /const { at } = stamp(room, !!notify)/a\        if (stale) at.lifetime = stale.lifetime' src/summary-draft.ts # join after plugin reload
 ```
 
 ## Keeping this skill true

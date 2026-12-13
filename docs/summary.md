@@ -33,7 +33,9 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 Summary and presence events, room snapshots, and catch-up replies carry a room lifetime ID (`lifetime`) and an `order` within that lifetime. Each summary event includes the full draft. Every draft snapshot includes its `version`.
 
-Each live or replayed `op` includes the writer, the draft's `previousVersion` immediately before the edit, the resulting `version`, and the effective UTF-16 `ranges`. The operation also includes `seq` and `requestID` when supplied. All listeners see `requestID`. Retries, rejected edits, missed conditions, and no-ops add no operations.
+Each live or replayed `op` includes the writer, the draft's `previousVersion` immediately before the edit, the resulting `version`, and the effective UTF-16 `ranges`. The operation also includes `seq` and `requestID` when supplied. All listeners see `requestID`.
+
+Replays of committed edits add no operations. If a save failed before committing, a successful retry applies the edit and emits its operation. Rejected edits, missed conditions, and no-ops add no operations.
 
 If storage saves an edit but loses the acknowledgement, the server releases the room queue without a recovery read. The edit can have no live event and leave no gap in `order`. The next operation's `previousVersion` still identifies the saved version.
 
@@ -41,19 +43,17 @@ If storage saves an edit but loses the acknowledgement, the server releases the 
 
 `rpc.catchUp({ ...seat, draftID, version }, { location })` reads the lifetime, order, roster, and operations together. While the room retains the history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. Otherwise the server returns a snapshot with the current members.
 
-The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, lost acknowledgement, plugin reload, or loss of the last seat clears that history. After a restart, catch-up returns a snapshot. Replay resumes with the first new edit. A sent or replaced draft or an unknown version also yields a snapshot. If the room has no draft, the server returns `draft_sent`.
+The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, a lost storage acknowledgement, a plugin reload, or loss of the last seat clears that history. Losing the RPC reply after storage acknowledges the save leaves the history intact.
 
-If the last seat expires during catch-up and the roster remains empty, the server returns a snapshot for the new lifetime at order zero with no members or editors. If someone joins before the roster check, the expired caller gets `not_member`.
+After a restart, catch-up returns a snapshot. Replay resumes with the first new edit. A sent or replaced draft or an unknown version also yields a snapshot. If the room has no draft, the server returns `draft_sent`.
 
-## Scope
-
-This change does not alter Send or editor departure. Client resync behaviour is out of scope here and lives in the shared client PR.
+The server authenticates the caller before queuing catch-up. It checks the live roster when it assigns the reply's lifetime and order. If the roster is empty at that step, the reply is a snapshot for the new lifetime at order zero with no members or editors. If the roster is nonempty and the caller has no seat, the server returns `not_member`.
 
 ## Retry replies
 
 The server tracks `seq` per seat and draft. It accepts nonnegative safe integers and allows gaps. If the room accepts 7 before it sees 6, it rejects 6 as expired.
 
-After a lost acknowledgement, the server replays the original reply for the same edit, valid seat, draft, and `seq` while the reply is retained. After eviction, that retry returns `request_expired`. A single range and a list containing that range are equivalent. The reply includes the original summary and these fields.
+If the edit committed but the RPC reply or storage acknowledgement was lost, the server replays the original reply for the same edit, valid seat, draft, and `seq` while the reply is retained. After eviction, that retry returns `request_expired`. A single range and a list containing that range are equivalent. The reply includes the original summary and these fields.
 
 | Field              | Meaning                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |

@@ -39,20 +39,23 @@ test("a delayed or lost save acknowledgement never broadcasts an old edit to a n
     }
     const pending = d.update()
     await saved.promise
+    const start = d.events.length
     const leaving = Promise.all([d.leave(d.ada), d.leave(bo)])
     const entering = d.join(d.room, "Cy")
-    const roster = d.events.at(-1)?.data
-    const start = d.summaries().length
+    expect(await d.beat(bo)).toMatchObject({ type: "not_member" })
+    expect(d.events).toHaveLength(start)
     release.resolve()
     if (lost) await expect(pending).rejects.toThrow("lost acknowledgement")
     else await pending
     await leaving
     const cy = await entering
+    const live = d.events.slice(start)
+    const presence = live.filter((e) => e.name === "presence")
+    expect(presence).toHaveLength(3)
+    for (const { data } of presence) expect(data).toMatchObject({ lifetime: cy.lifetime, members: [{ name: "Cy" }] })
     await d.leave(cy)
-    expect(roster).toMatchObject({ members: [{ name: "Cy" }] })
     expect(cy.summary).toMatchObject({ text: "A", editors: [] })
-    const live = d.summaries().slice(start)
-    expect(live.filter((e) => e.op)).toHaveLength(0)
+    expect(live.filter((e) => (e.data as SummaryEvent).op)).toHaveLength(0)
   }
 })
 
@@ -112,4 +115,19 @@ test("both catch-up replies exclude departed editors and advance past their join
     const editors = "summary" in reply ? reply.summary.editors : reply.editors
     expect(editors.map((m) => m.name)).toEqual(["Ada"])
   }
+})
+
+test("retrying an uncommitted edit emits one operation and replaying it emits none", async () => {
+  await using d = await session()
+  const { set } = d.storage
+  d.storage.set = async () => {
+    throw new Error("save failed")
+  }
+  await expect(d.update()).rejects.toThrow("save failed")
+  d.storage.set = set
+  expect(await d.update()).toMatchObject({ text: "A", replayed: false })
+  expect(await d.update()).toMatchObject({ text: "A", replayed: true })
+  const ops = d.summaries().flatMap(({ op }) => op ?? [])
+  expect(ops).toHaveLength(1)
+  expect(await d.since("")).toMatchObject({ ops })
 })

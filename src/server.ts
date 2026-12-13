@@ -6,7 +6,6 @@ import {
   authenticate,
   beat,
   type Credentials,
-  cursor,
   expire,
   join,
   leave,
@@ -14,15 +13,7 @@ import {
   roster,
   type Seat,
 } from "./presence.ts"
-import {
-  type ChatEvent,
-  type ChatMessage,
-  type Joined,
-  type PresenceEvent,
-  type RoomKey,
-  type Snapshot,
-  Together,
-} from "./rpc.ts"
+import { type ChatEvent, type ChatMessage, type Joined, type RoomKey, type Snapshot, Together } from "./rpc.ts"
 import { SharedText, type TextChange } from "./shared-text.ts"
 import { summaryDrafts } from "./summary-draft.ts"
 
@@ -90,16 +81,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ...(await summaries.snapshot(room)),
       })
 
-      const announce = async (room: RoomKey, seats = presence.get(room)) => {
-        await Promise.all([
-          registration.events.emit("presence", {
-            room,
-            ...cursor(seats, true),
-            members: roster(presence, room, now()),
-          } satisfies PresenceEvent),
-          summaries.prune(room, seats),
-        ])
-      }
+      const announce = (room: RoomKey) => summaries.prune(room, (event) => registration.events.emit("presence", event))
 
       const canPrompt = ({ room, memberID, botKey }: BotGrant) => {
         const seat = presence.get(room)?.get(memberID)
@@ -120,8 +102,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         },
         leave: async (input) => {
           const credentials = input as Credentials
-          const seats = presence.get(credentials.room)
-          if (leave(presence, credentials)) await announce(credentials.room, seats)
+          if (leave(presence, credentials)) await announce(credentials.room)
           return {}
         },
         beat: async (input, { error }) =>
@@ -177,17 +158,19 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (memberID !== undefined || secret !== undefined) {
             const seat = memberID && secret && authenticate(presence, { room, memberID, secret }, now())
             if (!seat) return error("not_member", "Not in this room; join again")
+            const result = await snapshot(room)
+            if (!result.members.includes(seat.member)) return error("not_member", "Not in this room; join again")
             // The bot RPC only needs permission to prompt. Keep the seat secret in the room client.
             const botKey = botKeys.get(seat) ?? randomUUID()
             botKeys.set(seat, botKey)
-            return { ...(await snapshot(room)), botGrant: { room, memberID, botKey } }
+            return { ...result, botGrant: { room, memberID, botKey } }
           }
           return snapshot(room)
         },
       })
 
       const sweep = setInterval(() => {
-        for (const [room, seats] of expire(presence, now())) void announce(room, seats)
+        for (const room of expire(presence, now())) void announce(room)
       }, sweepMs)
       // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
       const chatSweep = setInterval(async () => {
