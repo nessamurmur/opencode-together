@@ -127,14 +127,15 @@ function member(m: Member) {
   )
 }
 
-// Open returns an opaque version. Only the initial snapshot guarantees a known log length.
+// An opaque nonempty log has at least one entry. Only a known count proves the next position.
 function nextCommit(base: Snapshot) {
   if (!base.version) return 1
   return base.committedVersion == null ? undefined : base.committedVersion + 1
 }
 
-function decodeAck(raw: unknown, memberID: string, request: Edit, base: Snapshot) {
+function decodeAck(raw: unknown, memberID: string, request: Edit, base: Snapshot, minimum: number) {
   if (!raw || typeof raw !== "object") return null
+  if ("type" in raw && raw.type === "request_expired") return { status: "unresolved" as const }
   const a = raw as Partial<SummaryAck>
   const n = a.committedVersion
   if (
@@ -157,12 +158,13 @@ function decodeAck(raw: unknown, memberID: string, request: Edit, base: Snapshot
   const expected = nextCommit(base)
   if (
     typeof n !== "number" ||
-    !Number.isSafeInteger(n) ||
-    (expected === undefined ? n < 2 : n !== expected) ||
+    !Number.isInteger(n) ||
+    // The server log is an array. Never promote an opaque reply's count to a known position.
+    (expected === undefined ? n <= minimum || n >= 2 ** 32 : n !== expected) ||
     a.text !== request.diff.reduceRight(apply, base.text)
   )
     return null
-  return { status: "accepted" as const, replayed: a.replayed, version: a.version, committedVersion: n }
+  return { status: "accepted" as const, replayed: a.replayed, version: a.version, committedVersion: expected }
 }
 
 const limit = 65_536
@@ -187,7 +189,10 @@ export class SummaryOT {
   private seq = 0
   private pending: Edit | null = null
   private buffer: Op[] = []
-  private late: Op | null = null
+  private late: Op[] | null = null
+  private minimum: number
+  // Expiry leaves the write queued and blocks sends until reconciliation, which is outside this client.
+  private blocked = false
   private readonly waiting = new Map<string, Remote>()
   private readonly seen = new Set<string>()
 
@@ -195,6 +200,7 @@ export class SummaryOT {
     private base: Snapshot,
     private readonly memberID: string,
   ) {
+    this.minimum = base.committedVersion ?? Number(!!base.version)
     this.visible = base.text
   }
 
@@ -207,6 +213,8 @@ export class SummaryOT {
   }
 
   reset(snapshot: Snapshot) {
+    if (this.blocked) return
+    this.minimum = snapshot.committedVersion ?? Number(!!snapshot.version)
     if (snapshot.draftID !== this.base.draftID) this.seq = 0
     this.base = snapshot
     this.visible = snapshot.text
@@ -216,13 +224,24 @@ export class SummaryOT {
     this.seen.clear()
   }
 
+  get unresolved() {
+    return this.blocked ? this.pending : null
+  }
+
   resend() {
-    return this.pending
+    return this.blocked ? null : this.pending
   }
 
   /** Keep typing visible but out of the draft until rollover. Send only when submission is ready. */
   markSubmitBoundary() {
     this.late ??= []
+  }
+
+  /** Release held typing after Send returns empty_draft. */
+  cancelSubmitBoundary() {
+    if (this.late) this.buffer.push(...this.late)
+    this.late = null
+    return this.pending ? null : this.schedule()
   }
 
   get submission() {
@@ -248,17 +267,13 @@ export class SummaryOT {
     if (!remove && !insert) return null
     this.visible = apply(this.text, diff)
     const op = [{ start, remove, insert }]
-    if (this.late) this.late = compose(this.late, op)
-    else {
-      const last = this.buffer.at(-1)
-      const merged = last && compose(last, op)
-      if (merged?.length === 0) this.buffer.pop()
-      else if (merged && merged.reduce((n, r) => n + [...r.insert].length, 0) <= limit)
-        this.buffer[this.buffer.length - 1] = merged
-      else this.buffer.push(op)
-      if (!this.pending) return this.schedule()
-    }
-    return null
+    const queue = this.late ?? this.buffer
+    const last = queue.at(-1)
+    const merged = last && compose(last, op)
+    if (merged?.length === 0) queue.pop()
+    else if (merged && merged.reduce((n, r) => n + [...r.insert].length, 0) <= limit) queue[queue.length - 1] = merged
+    else queue.push(op)
+    return this.late || this.pending ? null : this.schedule()
   }
 
   private schedule() {
@@ -269,49 +284,54 @@ export class SummaryOT {
   }
 
   onAck(request: Edit, raw: unknown, selection?: Selection) {
-    if (request !== this.pending)
+    if (request !== this.resend())
       return { status: "ignored" as const, replayed: undefined, ...this.render([], null, selection) }
-    const ack = decodeAck(raw, this.memberID, request, this.base)
+    const ack = decodeAck(raw, this.memberID, request, this.base, this.minimum)
+    if (ack?.status === "unresolved") this.blocked = true
     if (ack?.status !== "accepted")
       return {
         status: ack?.status ?? ("invalid_ack" as const),
         replayed: ack?.replayed,
         ...this.render([], null, selection),
       }
-    this.advance(request.diff, ack.version, ack.committedVersion)
+    this.advance(request.diff, ack.version)
     return { ...ack, ...this.drain(this.schedule(), selection) }
   }
 
   onRemote(request: Pick<Edit, "draftID" | "version" | "diff">, version: string, selection?: Selection) {
+    if (this.blocked) return this.render([], null, selection)
     if (request.draftID === this.base.draftID && request.version !== version && !this.seen.has(request.version))
       this.waiting.set(request.version, { diff: request.diff, version })
     return this.drain(null, selection)
   }
 
-  private advance(diff: Op, version: string, committedVersion?: number) {
+  private advance(diff: Op, version: string) {
+    this.minimum++
+    const committedVersion = nextCommit(this.base)
     this.seen.add(this.version)
     this.base = { draftID: this.base.draftID, version, committedVersion, text: diff.reduceRight(apply, this.base.text) }
   }
 
   private throughBuffer(remote: Op) {
-    this.buffer = this.buffer
-      .map((op) => {
-        const [after, queued] = transform(remote, op)
-        remote = after
-        return queued
-      })
-      .filter((op) => op.length)
-    if (this.late) [remote, this.late] = transform(remote, this.late)
+    const through = (queue: Op[]) =>
+      queue
+        .map((op) => {
+          const [after, queued] = transform(remote, op)
+          remote = after
+          return queued
+        })
+        .filter((op) => op.length)
+    this.buffer = through(this.buffer)
+    if (this.late) this.late = through(this.late)
     return remote.toReversed()
   }
 
-  private drain(send: Edit | null, selection?: Selection) {
-    const changes: Op = []
+  private drain(send: Edit | null, selection?: Selection, changes: Op = []) {
     while (true) {
       const next = this.waiting.get(this.version)
       if (!next) break
       this.waiting.delete(this.version)
-      this.advance(next.diff, next.version, nextCommit(this.base))
+      this.advance(next.diff, next.version)
       if (this.pending) this.buffer.unshift(this.pending.diff)
       changes.push(...this.throughBuffer(next.diff))
       send = this.schedule()
@@ -319,23 +339,15 @@ export class SummaryOT {
     return this.render(changes, send, selection)
   }
 
-  /** An evicted reply alone cannot tell whether the write landed. Supply the
-   * resolved outcome and the editor's Unicode-aware snapshot diff. */
-  rebase(
-    request: Edit,
-    snapshot: Snapshot,
-    reason: "stale_base" | { request_expired: "saved" | "unsaved" },
-    compare: (before: string, after: string) => TextDiff,
-    selection?: Selection,
-  ) {
-    if (request !== this.pending || snapshot.draftID !== request.draftID) return this.render([], null, selection)
-    let before = this.base.text
-    if (reason !== "stale_base" && reason.request_expired === "saved") before = request.diff.reduceRight(apply, before)
-    else this.buffer.unshift(request.diff)
+  /** After stale_base, supply exact peer ranges from the request base to the snapshot. */
+  rebase(request: Edit, snapshot: Snapshot, ranges: Op, selection?: Selection) {
+    if (request !== this.resend() || snapshot.draftID !== request.draftID) return this.render([], null, selection)
+    this.buffer.unshift(request.diff)
     this.seen.add(this.version)
+    this.minimum = snapshot.committedVersion ?? this.minimum + 1
     this.base = snapshot
-    const changes = this.throughBuffer(before === snapshot.text ? [] : [compare(before, snapshot.text)])
-    return this.render(changes, this.schedule(), selection)
+    const changes = this.throughBuffer(ranges)
+    return this.drain(this.schedule(), selection, changes)
   }
 
   private render(changes: TextDiff[], send: Edit | null, selection?: Selection) {
@@ -348,9 +360,8 @@ export class SummaryOT {
 
   /** Roll back a permanent rejection. For an uncertain write use resend(). */
   onReject(request: Edit, selection?: Selection) {
-    if (request !== this.pending) return this.render([], null, selection)
-    if (this.late) this.buffer.push(this.late)
-    this.late = null
+    if (request !== this.resend()) return this.render([], null, selection)
+    this.cancelSubmitBoundary()
     let offset = 0
     const inverse = request.diff.map(({ start, remove, insert }) => {
       const part = { start: start + offset, remove: insert.length, insert: this.base.text.slice(start, start + remove) }
@@ -361,14 +372,15 @@ export class SummaryOT {
   }
 
   rollover(next: Snapshot, outcome: Edit | "unsaved" | "unknown", selection?: Selection) {
-    const unresolved = outcome === "unknown" ? this.pending : null
+    if (outcome === "unknown" && this.pending) this.blocked = true
+    if (this.blocked) return { ...this.render([], null, selection), unresolved: this.pending }
     let length = this.base.text.length
     if (this.pending) {
-      if (outcome === this.pending || unresolved) {
+      if (outcome === this.pending) {
         for (const r of this.pending.diff) length += r.insert.length - r.remove
       } else this.buffer.unshift(this.pending.diff)
     }
-    if (this.late) this.buffer.push(this.late)
+    if (this.late) this.buffer.push(...this.late)
     const late = this.buffer.reduce(compose, [])
     const [clear] = transform([{ start: 0, remove: length, insert: "" }], late)
     const insert = late.map((part) => part.insert).join("")
@@ -378,6 +390,6 @@ export class SummaryOT {
     const points = [...insert]
     for (let i = 0; i < points.length; i += limit)
       this.applyLocal({ start: this.text.length, remove: 0, insert: points.slice(i, i + limit).join("") })
-    return { changes, send: this.pending, unresolved, selection: selection && changes.reduce(move, selection) }
+    return { changes, send: this.pending, unresolved: null, selection: selection && changes.reduce(move, selection) }
   }
 }

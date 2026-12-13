@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
-import { diff, type Joined, type Snapshot, type Summary, type SummaryAck, type TextDiff, Together } from "../src/rpc.ts"
+import { type Joined, type Snapshot, type Summary, type SummaryAck, type TextDiff, Together } from "../src/rpc.ts"
 import { SummaryOT, updateInput } from "../src/summary-ot.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 import { DraftServer } from "../tests/property/support/summary-ot.ts"
@@ -284,7 +284,7 @@ test("two valid pastes roll over without exceeding the request limit or splittin
   expect(next.log.map(({ request }) => [...request.diff[0].insert].length)).toEqual([65_536, 1])
 })
 
-test("with no old draft or receipt only B moves and A remains available for review", () => {
+test("without a receipt both A and B stay queued", () => {
   for (const committed of [true, false]) {
     const server = new DraftServer("")
     const client = new SummaryOT(server.snapshot, "0")
@@ -295,7 +295,9 @@ test("with no old draft or receipt only B moves and A remains available for revi
     const { unresolved } = client.rollover(next.snapshot, "unknown")
     expect(unresolved).toEqual(request)
     expect(unresolved?.diff[0].insert).toBe("A")
-    expect(save(next, client)).toBe("B")
+    expect(client.resend()).toBeNull()
+    expect(client.text).toBe("AB")
+    expect(next.snapshot.text).toBe("")
     expect(server.snapshot.text).toBe(committed ? "A" : "P")
   }
 })
@@ -473,27 +475,40 @@ if (Bun.which("opencode")) {
 }
 
 for (const outcome of ["stale_base", "saved", "unsaved"] as const) {
-  test(`rebase after ${outcome === "stale_base" ? outcome : `request_expired (${outcome})`} uses a new seq for only remaining edits`, async () => {
-    await using d = await editors()
-    const { client, ada, server, other, update } = d
-    const a = write(client, range(0, 0, "A"), range(1, 0, "B"))
-    const input = updateInput(ada, a)
-    const version = outcome === "saved" ? (await update(input)).version : ""
-    const xa = await other(version, range(0, 0, "X"))
-    if (outcome === "unsaved") expect((await update(input)).committedVersion).toBeNull()
-    for (let i = 1; i <= 65; i++) await other(xa.version, range(0, 0), i)
-    const type = outcome === "stale_base" ? outcome : "request_expired"
-    expect(await update(input)).toMatchObject({ type })
-    const { summary } = await server.snapshot(ada.room)
-    if (!summary) throw new Error("no snapshot")
-    client.rebase(a, summary, outcome === "stale_base" ? outcome : { request_expired: outcome }, diff)
-    expect(write(client).seq).toBeGreaterThan(a.seq)
-    while (client.resend()) {
-      const edit = write(client)
-      expect(client.onAck(edit, await update(updateInput(ada, edit))).status).toBe("accepted")
-    }
-    expect((await server.snapshot(ada.room)).summary?.text).toBe("XAB")
-  })
+  test(
+    outcome === "stale_base"
+      ? "stale_base retries with a fresh seq"
+      : `request_expired stays unresolved when ${outcome}`,
+    async () => {
+      await using d = await editors()
+      const { client, ada, server, other, update } = d
+      const a = write(client, range(0, 0, "A"), range(1, 0, "B"))
+      const input = updateInput(ada, a)
+      const version = outcome === "saved" ? (await update(input)).version : ""
+      const xa = await other(version, range(0, 0, "X"))
+      if (outcome === "unsaved") expect((await update(input)).committedVersion).toBeNull()
+      for (let i = 1; i <= 65; i++) await other(xa.version, range(0, 0), i)
+      const type = outcome === "stale_base" ? outcome : "request_expired"
+      const failure = await update(input)
+      expect(failure).toMatchObject({ type })
+      if (type === "request_expired") {
+        expect(client.onAck(a, failure).status).toBe("unresolved")
+        expect(client.unresolved).toBe(a)
+        expect(client.resend()).toBeNull()
+        expect(client.text).toBe("AB")
+        return
+      }
+      const { summary } = await server.snapshot(ada.room)
+      if (!summary) throw new Error("no snapshot")
+      client.rebase(a, summary, [range(0, 0, "X")])
+      expect(write(client).seq).toBeGreaterThan(a.seq)
+      while (client.resend()) {
+        const edit = write(client)
+        expect(client.onAck(edit, await update(updateInput(ada, edit))).status).toBe("accepted")
+      }
+      expect((await server.snapshot(ada.room)).summary?.text).toBe("XAB")
+    },
+  )
 }
 
 test("deleting all buffered typing leaves no empty write", () => {
@@ -517,4 +532,76 @@ test("a rejected multi-range edit cancels Send and keeps later typing", () => {
   client.onReject(replacement)
   expect(save(server, client)).toBe("d!og.")
   expect(client.submission).toBeNull()
+})
+
+test("Send keeps a deletion between peer inserts and drains the next prefix before retry", async () => {
+  await using d = await editors()
+  const dog = await d.other("", range(0, 0, "dog"))
+  const client = new SummaryOT(dog, d.ada.memberID)
+  const deletion = write(client, range(0, 3))
+  client.markSubmitBoundary()
+  const ranges = [range(0, 0, "X"), range(3, 0, "Y")]
+  const wrapped = await d.update({ ...d.bo, draftID: dog.draftID, version: dog.version, diff: ranges })
+  for (let i = 1; i <= 65; i++) await d.other(wrapped.version, range(0, 0), i)
+  expect(await d.update(updateInput(d.ada, deletion))).toMatchObject({ type: "stale_base" })
+  const { summary } = await d.server.snapshot(d.ada.room)
+  if (!summary) throw new Error("Missing snapshot")
+  const prefix = range(0, 0, "!")
+  const next = await d.other(summary.version, prefix)
+  client.onRemote({ ...summary, diff: [prefix] }, next.version)
+  const { send, selection } = client.rebase(deletion, summary, ranges, caret(0))
+  expect(selection).toEqual(caret(3))
+  if (!send) throw new Error("Lost deletion")
+  expect(client.onAck(send, await d.update(updateInput(d.ada, send))).status).toBe("accepted")
+  await d.server.call("send", { ...d.ada, ...client.submission })
+  expect(d.prompts).toEqual(["Room summary from Ada\n!XY"])
+})
+
+test("after empty_draft a second Enter sends B", async () => {
+  await using d = await editors()
+  const dog = await d.other("", range(0, 0, "dog"))
+  const client = new SummaryOT(dog, d.ada.memberID)
+  client.markSubmitBoundary()
+  const deletion = range(0, 3)
+  const empty = await d.other(dog.version, deletion)
+  client.onRemote({ ...dog, diff: [deletion] }, empty.version)
+  expect(await d.server.call("send", { ...d.ada, ...client.submission })).toMatchObject({ type: "empty_draft" })
+  expect(client.cancelSubmitBoundary()).toBeNull()
+  const b = client.applyLocal(range(0, 0, "B"))
+  if (!b) throw new Error("Missing write after empty_draft")
+  client.markSubmitBoundary()
+  client.onAck(b, await d.update(updateInput(d.ada, b)))
+  await d.server.call("send", { ...d.ada, ...client.submission })
+  expect(d.prompts).toEqual(["Room summary from Ada\nB"])
+})
+
+test("an opaque open followed by a peer commit excludes 2 and still accepts 3 and 4", async () => {
+  await using d = await editors()
+  const x = await d.other("", range(0, 0, "X"))
+  const client = new SummaryOT((await d.server.call("open", d.ada)) as Summary, d.ada.memberID)
+  const prefix = range(0, 0, "Y")
+  const y = await d.other(x.version, prefix)
+  client.onRemote({ ...x, diff: [prefix] }, y.version)
+  const a = write(client, range(2, 0, "A"))
+  const ack = await d.update(updateInput(d.ada, a))
+  expect(ack.committedVersion).toBe(3)
+  for (const committedVersion of [2, Number.MAX_SAFE_INTEGER])
+    expect(client.onAck(a, { ...ack, committedVersion }).status).toBe("invalid_ack")
+  expect(client.onAck(a, ack).status).toBe("accepted")
+  const b = write(client, range(3, 0, "B"))
+  const next = await d.update(updateInput(d.ada, b))
+  expect(next.committedVersion).toBe(4)
+  expect(client.onAck(b, next).status).toBe("accepted")
+  expect(client.text).toBe("YXAB")
+})
+
+test("canceling Send releases both held pastes within the write limit", () => {
+  const server = new DraftServer("")
+  const client = new SummaryOT(server.snapshot, "0")
+  client.markSubmitBoundary()
+  const paste = "a".repeat(65_536)
+  client.applyLocal(range(0, 0, paste))
+  client.applyLocal(range(paste.length, 0, "🦊"))
+  expect(client.cancelSubmitBoundary()?.diff).toEqual([range(0, 0, paste)])
+  expect(save(server, client)).toBe(`${paste}🦊`)
 })
