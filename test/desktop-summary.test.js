@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRoom } from "../src/desktop/room.js"
 import { summaryRoom } from "../src/desktop/summary.js"
+import { diff } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
 import { createDraft } from "../src/tui/summary-diff.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
@@ -99,8 +100,12 @@ async function together(run) {
     const input = page.children.find((child) => child.ariaLabel === "Room summary")
     const send = page.children.at(-1)
     const type = (value) => {
+      const { start, remove, insert } = diff(input.value, value)
+      input.setSelectionRange(start, start + remove)
+      input.onbeforeinput({ data: insert })
       input.value = value
-      input.oninput()
+      input.setSelectionRange(start + insert.length, start + insert.length)
+      input.oninput({ data: insert })
     }
     expect(heading.textContent).toBe("Editing · Ada, Bo")
     expect(terminal.summary.editors.map((m) => m.name)).toEqual(["Ada", "Bo"])
@@ -448,10 +453,29 @@ test("Enter keeps the word after a rejected replacement paste before a pending p
     input.setSelectionRange(0, 5)
     input.onbeforeinput({ inputType: "insertFromPaste", data: null })
     input.setSelectionRange(5, 5)
-    type("paste.")
+    input.value = "paste."
+    input.oninput({ inputType: "insertFromPaste", data: null })
     input.onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} })
     await settle()
     expect(prompts).toEqual(["Room summary from Bo\nReady."])
+  })
+})
+
+test("rejecting a replacement keeps later edits on either side of it", async () => {
+  await together(async ({ type, settle, input, rpc, ada }) => {
+    type("Status: ready")
+    await settle()
+    const update = rpc.update
+    rpc.update = async () => {
+      rpc.update = update
+      throw Object.assign(new Error("invalid_update"), { type: "invalid_update" })
+    }
+    type("Status: waiting")
+    type("(waiting")
+    type("(waiting)")
+    await settle()
+    expect(input.value).toBe("(ready)")
+    expect((await rpc.snapshot(ada)).summary.text).toBe(input.value)
   })
 })
 
@@ -505,7 +529,7 @@ test("two valid pastes move to the next draft within the per-request limit", asy
       return update(request)
     }
     const first = "a".repeat(32_769)
-    const second = "b".repeat(32_769)
+    const second = `${"b".repeat(32_766)}🦊b`
     const { draftID, version } = read().summary
     const sent = rpc.send({ ...ada, draftID, expectedVersion: version })
     type(`${first}dog`)
@@ -563,7 +587,8 @@ test("backspace removes the selected occurrence of a repeated character", async 
     input.setSelectionRange(1, 1)
     input.onbeforeinput({ inputType: "deleteContentBackward" })
     input.setSelectionRange(0, 0)
-    type("a")
+    input.value = "a"
+    input.oninput({ inputType: "deleteContentBackward" })
     await rpc.update({ ...ada, draftID, version, diff: { start: 1, remove: 0, insert: "!" } })
     await settle()
     expect(input.value).toBe("!a")

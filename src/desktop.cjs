@@ -2047,18 +2047,6 @@ function pickModel(option, small, session) {
 // src/desktop/summary.js
 init_dom();
 init_room();
-function diff(before, after) {
-  const a = [...before];
-  const b = [...after];
-  let left = 0;
-  let right = 0;
-  while (left < a.length && a[left] === b[left])
-    left++;
-  while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right))
-    right++;
-  const middle = (chars) => chars.slice(left, chars.length - right).join("");
-  return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
-}
 var Y;
 function documentFor(summary) {
   if (!Y) {
@@ -2075,132 +2063,157 @@ async function insertionID(member, { version, diff: { start, remove, insert } })
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
   return 2 ** 52 + Number(new DataView(digest).getBigUint64(0) >> 12n);
 }
-function rangeQueue(base) {
-  let doc;
-  const queue = [];
-  const deletedBefore = new Map;
-  let chars = Array.from({ length: base.text.length }, (_, index) => ({ index }));
-  let text = base.text;
-  function position({ source, index }, after = false) {
-    return source ? { item: { client: source.client, clock: index }, tname: "text", assoc: after ? -1 : 0 } : Y.createRelativePositionFromTypeIndex(doc.getText("text"), index + Number(after), after ? -1 : 0);
+function sliceRuns(runs, start, end = Infinity) {
+  const result = [];
+  for (const run of runs) {
+    const from = Math.max(0, start);
+    const length = Math.min(run.length, end) - from;
+    if (length > 0)
+      result.push({ ...run, offset: run.offset + from, length });
+    start -= run.length;
+    end -= run.length;
+    if (end <= 0)
+      break;
   }
-  function change({ start, remove, insert }) {
-    const end = start + remove;
-    const left = chars[start - 1];
-    const right = chars[end];
-    let replacement;
-    if (insert && (!remove || right?.source)) {
-      const deleted = deletedBefore.get(right);
-      const after = !remove && !!left && (!!left.source || !right && !deleted);
-      const anchor = after ? left : right?.source ? right : deleted ?? right;
-      replacement = { anchor, after, remove: 0, insert };
-      queue.push(replacement);
-    }
-    if (!insert && chars[start]?.source)
-      deletedBefore.set(right, chars[start]);
-    for (let to = end;to > start; ) {
-      let from = to - 1;
-      while (from > start && chars[from - 1].source === chars[from].source && chars[from - 1].index + 1 === chars[from].index)
-        from--;
-      const edit = { anchor: chars[from], after: false, remove: to - from, insert: replacement ? "" : insert };
-      queue.push(edit);
-      replacement ??= edit;
-      to = from;
-    }
-    const added = Array.from({ length: insert.length }, (_, index) => ({ source: replacement, index }));
-    chars = chars.slice(0, start).concat(added, chars.slice(end));
-    text = text.slice(0, start) + insert + text.slice(end);
+  return result;
+}
+function spliceRuns(runs, edit) {
+  const { start, remove, insert } = edit;
+  const before = sliceRuns(runs, 0, start);
+  if (insert)
+    before.push({ source: edit, offset: 0, length: insert.length });
+  return before.concat(sliceRuns(runs, start + remove));
+}
+function rangeQueue(base) {
+  const queue = [];
+  const initial = [{ offset: 0, length: base.text.length }];
+  let runs = initial;
+  let saved = base.text;
+  let text = saved;
+  function change(diff) {
+    if (!diff.remove && !diff.insert)
+      return;
+    queue.push({ ...diff });
+    text = replace(text, diff);
+  }
+  function replace(value, { start, remove, insert }) {
+    return value.slice(0, start) + insert + value.slice(start + remove);
+  }
+  function accept() {
+    const edit = queue.shift();
+    runs = spliceRuns(runs, edit);
+    saved = replace(saved, edit);
   }
   function reject(input) {
-    const failed = queue.shift();
-    deletedBefore.clear();
-    const kept = [];
-    let corrected = "";
-    for (const [i, char] of chars.entries()) {
-      if (char.source === failed)
-        continue;
-      kept.push(char);
-      corrected += text[i];
+    const [failed, ...later] = queue.splice(0);
+    let projected = spliceRuns([{ offset: 0, length: saved.length }], failed);
+    const restored = saved.slice(failed.start, failed.start + failed.remove);
+    let gap = failed.start;
+    text = saved;
+    const kept = (from, to) => sliceRuns(projected, from, to).reduce((total, run) => total + (run.source === failed ? 0 : run.length), 0);
+    for (const edit of later) {
+      const end = edit.start + edit.remove;
+      const start = kept(0, edit.start) + (edit.start >= gap ? restored.length : 0);
+      const crosses = edit.start < gap && end > gap;
+      const remove = kept(edit.start, end) + (crosses ? restored.length : 0);
+      change({ start, remove, insert: crosses ? restored + edit.insert : edit.insert });
+      if (crosses)
+        gap = edit.start;
+      else if (edit.start < gap)
+        gap += edit.insert.length - edit.remove;
+      projected = spliceRuns(projected, edit);
     }
-    for (const edit of queue) {
-      if (edit.anchor?.source !== failed)
-        continue;
-      edit.anchor = failed.anchor;
-      edit.after = failed.after;
-      edit.remove = failed.remove;
-    }
-    chars = kept;
-    input.value = text = corrected;
+    input.value = text;
   }
-  function requests({ anchor, after, remove, insert }, latest) {
-    const { draftID, version } = base;
-    if (!anchor?.source) {
-      const start = (anchor?.index ?? 0) + Number(after);
-      return [{ draftID, version, diff: { start, remove, insert } }];
-    }
+  function rebase(edit, latest) {
+    const { start, remove, insert } = edit;
+    const end = start + remove;
+    const targets = sliceRuns(runs, start, end);
+    const left = sliceRuns(runs, start - 1, start)[0];
+    const right = sliceRuns(runs, end, end + 1)[0];
+    if (runs === initial)
+      return { version: base.version, diff: { start, remove, insert } };
+    if (targets.length === 1 && !targets[0].source && !right?.source)
+      return { version: base.version, diff: { start: targets[0].offset, remove, insert } };
+    if (!remove && left && right && !left.source && sliceRuns(runs, start - 1, start + 1).length === 1)
+      return { version: base.version, diff: { start: right.offset, remove, insert } };
+    const original = documentFor(base);
     const current = documentFor(latest);
-    const locate = (index, end) => Y.createAbsolutePositionFromRelativePosition(position({ ...anchor, index }, end), current).index;
-    const ranges = [];
-    const end = anchor.index + remove;
-    for (let clock = anchor.index;clock < end; ) {
-      const item = Y.getItem(current.store, { client: anchor.source.client, clock });
-      const to = Math.min(end, item.id.clock + item.length);
-      if (!item.deleted)
-        ranges.push({ start: locate(clock, false), remove: to - clock, insert: "" });
-      clock = to;
+    const position = (run, after) => locate(run, after, original, current);
+    let at = left && (left.source || !right) ? position(left, true) : right ? position(right, false) : 0;
+    let from;
+    let kept = "";
+    for (const run of targets) {
+      for (let i = 0;i < run.length; ) {
+        const point = { ...run, offset: run.offset + i };
+        const id = relative(point, false, original).item;
+        const item = Y.getItem(current.store, id);
+        const size = Math.min(run.length - i, item.id.clock + item.length - id.clock);
+        if (!item.deleted) {
+          const index = position(point, false);
+          if (from !== undefined)
+            kept += latest.text.slice(at, index);
+          from ??= index;
+          at = index + size;
+        }
+        i += size;
+      }
     }
-    const at = remove ? locate(end - 1, true) : locate(anchor.index, after);
-    const last = ranges.at(-1);
-    if (!last || last.start + last.remove !== at)
-      ranges.push({ start: at, remove: 0, insert });
-    else
-      last.insert = insert;
+    original.destroy();
     current.destroy();
-    return ranges.reverse().map((diff) => ({ draftID, version: latest.version, diff }));
+    from ??= at;
+    return { version: latest.version, diff: { start: from, remove: at - from, insert: kept + insert } };
+  }
+  function relative({ source, offset }, after, original) {
+    if (!source)
+      return Y.createRelativePositionFromTypeIndex(original.getText("text"), offset + Number(after), after ? -1 : 0);
+    return { item: { client: source.client, clock: offset + source.prefix }, tname: "text", assoc: after ? -1 : 0 };
+  }
+  function locate(run, after, original, current) {
+    return Y.createAbsolutePositionFromRelativePosition(relative(run, after, original), current).index;
   }
   async function request(latest, member) {
     const edit = queue[0];
     if (!edit.request) {
-      const [first, ...rest] = requests(edit, latest);
-      edit.request = first;
-      queue.splice(1, 0, ...rest.map((request) => ({ request })));
+      const { version, diff } = rebase(edit, latest);
+      edit.prefix = diff.insert.length - edit.insert.length;
+      edit.request = { draftID: base.draftID, version, diff };
     }
-    if (edit.insert)
+    if (edit.request.diff.insert)
       edit.client = await insertionID(member, edit.request);
     return edit.request;
   }
   function render(input, next) {
-    if (base.version === next.version && text === next.text)
+    if (base.version === next.version && runs === initial)
       return;
-    doc = documentFor(base);
+    const original = documentFor(base);
+    const current = documentFor(next);
     const { selectionStart: start, selectionEnd: end, selectionDirection } = input;
     const caret = (index, after) => {
-      if (!chars.length)
-        return 0;
-      index = Math.min(index, chars.length);
-      if (index === chars.length || index && (after || chars[index - 1].source))
-        return position(chars[index - 1], true);
-      return position(chars[index]);
+      index = Math.min(index, saved.length);
+      const left = sliceRuns(runs, index - 1, index)[0];
+      const right = sliceRuns(runs, index, index + 1)[0];
+      if (left && (after || left.source || !right))
+        return locate(left, true, original, current);
+      return right ? locate(right, false, original, current) : 0;
     };
     const first = caret(start, false);
-    const last = start === end ? first : caret(end, true);
-    Y.applyUpdate(doc, Uint8Array.from(atob(next.update), (c) => c.charCodeAt(0)));
-    const offset = (relative) => relative ? Y.createAbsolutePositionFromRelativePosition(relative, doc).index : 0;
     input.value = next.text;
-    input.setSelectionRange(offset(first), offset(last), selectionDirection);
-    doc.destroy();
+    input.setSelectionRange(first, start === end ? first : caret(end, true), selectionDirection);
+    original.destroy();
+    current.destroy();
   }
   return {
     change,
+    accept,
     reject,
     request,
     render,
     queue,
     lateText() {
-      if (queue.some((item) => item.remove))
-        return text;
-      const pending = new Set(queue);
-      return chars.filter(({ source }) => pending.has(source)).map(({ source, index }) => source.insert[index]).join("");
+      const late = queue.reduce(spliceRuns, [{ offset: 0, length: saved.length }]);
+      const pending = late.map(({ source, offset, length }) => source?.insert.slice(offset, offset + length)).join("");
+      return text.length - pending.length < saved.length ? text : pending;
     },
     get text() {
       return text;
@@ -2295,20 +2308,14 @@ function summaryRoom(session, option) {
         if (opening) {
           next = await call("open");
           opening = seat !== sender;
-          if (edit?.client) {
-            const current = documentFor(next);
-            if (Y.getState(current.store, edit.client))
-              edits.queue.shift();
-            current.destroy();
-          }
         } else if (!draft || draft.sentBy)
           break;
         else if (receipt)
           next = receipt;
         else if (edit) {
           const request = await edits.request(draft, sender.memberID);
-          next = await client.update({ ...sender, ...request }, { location });
-          edits.queue.shift();
+          next = request.diff.remove || request.diff.insert ? await client.update({ ...sender, ...request }, { location }) : draft;
+          edits.accept();
         } else if (refresh) {
           refresh = false;
           next = (await call("snapshot")).summary;
@@ -2338,6 +2345,12 @@ function summaryRoom(session, option) {
           throw error;
         next = receipt ?? (await call("snapshot")).summary;
       }
+      if (edit?.client && edits.queue[0] === edit) {
+        const current = documentFor(receipt ?? next);
+        if (Y.getState(current.store, edit.client))
+          edits.accept();
+        current.destroy();
+      }
       if (next.sentBy || draftID !== next.draftID) {
         receipt = undefined;
         if (edits?.queue.length) {
@@ -2347,7 +2360,13 @@ function summaryRoom(session, option) {
           show(next);
           const insert = next.text && late ? `
 ${late}` : late;
-          edits.change({ start: next.text.length, remove: 0, insert });
+          for (let from = 0;from < insert.length; ) {
+            let end = Math.min(from + 65536, insert.length);
+            if (end < insert.length && !insert.slice(from, end).isWellFormed())
+              end--;
+            edits.change({ start: edits.text.length, remove: 0, insert: insert.slice(from, end) });
+            from = end;
+          }
           input.value = edits.text;
           sending = false;
           note.textContent = "Your edit moved to a new draft.";
@@ -2408,24 +2427,15 @@ ${late}` : late;
       draw();
     }
   };
-  input.oninput = () => {
-    const before = edits.text;
-    let change;
-    if (selection) {
-      const [start, end] = selection;
-      if (input.value.length < before.length && input.selectionStart <= start) {
-        const at = input.selectionStart;
-        const remove = before.length - input.value.length;
-        if (before.slice(0, at) + before.slice(at + remove) === input.value)
-          change = { start: at, remove, insert: "" };
-      }
-      const insert = input.value.slice(start, input.selectionStart);
-      if (before.slice(0, start) + insert + before.slice(end) === input.value)
-        change = { start, remove: end - start, insert };
-      selection = undefined;
-    }
-    if (before !== input.value)
-      edits.change(change ?? diff(before, input.value));
+  input.oninput = (event) => {
+    const caret = input.selectionStart;
+    const delta = input.value.length - edits.text.length;
+    const [from, to] = selection ?? [caret - (event.data?.length ?? Math.max(0, delta)), caret - delta];
+    selection = undefined;
+    const start = event.inputType === "insertCompositionText" && event.data ? caret - event.data.length : Math.min(from, caret);
+    const end = Math.max(to, input.selectionEnd - delta);
+    const insert = input.value.slice(start, end + delta);
+    edits.change({ start, remove: end - start, insert });
     note.textContent = "";
     flush();
   };
