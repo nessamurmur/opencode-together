@@ -121,7 +121,7 @@ Run `bun test tests/property/summary-conformance.test.ts` to compare the handler
 
 Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. For an authenticated [catch-up](../../../docs/summary.md#catch-up), an empty roster at reply time gives an order-zero snapshot if a draft exists, otherwise `draft_sent`. A nonempty roster without the caller gives `not_member`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent.
 
-The server keeps up to 64 operations in memory. Only a reload of the plugin that owns the room, or loss of the last seat, clears the history. An edit that commits across that boundary has no live or replayed operation. Each live or replayed operation carries `previousVersion`.
+The server keeps up to 64 operations in memory. A failed save, a lost storage acknowledgement, a reload of the plugin that owns the room, or loss of the last seat clears the history. An edit that commits across that boundary has no live or replayed operation. Each live or replayed operation carries `previousVersion`.
 
 A lost storage acknowledgement clears operation history. A lost RPC reply leaves it intact. In both cases, the server replays the same committed sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
 
