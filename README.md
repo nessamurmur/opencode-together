@@ -112,6 +112,8 @@ Open **Diff** to see lines added and removed per file as the agent works. Diff c
 
 In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
+If you write a client, see the [shared summary API](docs/summary.md) for range edits and retries.
+
 The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
 
 The model that writes the summary is:

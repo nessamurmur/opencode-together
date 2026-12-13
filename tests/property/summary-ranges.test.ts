@@ -1,0 +1,245 @@
+import { expect, test } from "bun:test"
+import * as hegel from "@hegeldev/hegel"
+import * as gs from "@hegeldev/hegel/generators"
+import { OpenCode } from "@opencode/client"
+import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
+import { freshRoom, startRoom } from "./support/room.ts"
+
+const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
+
+async function draft() {
+  const prompts: string[] = []
+  const server = await startRoom(0, async ({ text }) => void prompts.push(text))
+  const room = freshRoom()
+  async function join(name: string) {
+    const { memberID, secret } = await server.join(room, name)
+    return { memberID, secret, room }
+  }
+  const ada = await join("Ada")
+  const bo = await join("Bo")
+  const { draftID } = (await server.call("open", ada)) as Summary
+  const update = (seat: typeof ada, change: object) =>
+    server.call("update", { ...seat, draftID, ...change }) as Promise<SummaryAck>
+  return {
+    server,
+    ada,
+    bo,
+    draftID,
+    prompts,
+    update,
+    async snapshot() {
+      const { summary } = await server.snapshot(room)
+      if (!summary) throw new Error("Missing draft")
+      return summary
+    },
+    async [Symbol.asyncDispose]() {
+      await server.leave(ada)
+      await server.leave(bo)
+      await server.stop()
+    },
+  }
+}
+
+const point = gs.sampledFrom(["a", "b", "🦊", "e\u0301", "\u0301", "日", "�", "\n"])
+const text = gs.arrays(point, { maxSize: 5 }).map((s) => s.join(""))
+const edit = gs.composite((tc) => {
+  const parts = tc.draw(gs.arrays(gs.record({ keep: text, remove: text, insert: text }), { minSize: 2, maxSize: 6 }))
+  const tail = tc.draw(text)
+  let base = ""
+  let result = ""
+  const diff: TextDiff[] = []
+  for (const part of parts) {
+    base += part.keep
+    diff.push(range(base.length, part.remove.length, part.insert))
+    base += part.remove
+    result += part.keep + part.insert
+  }
+  return { base: base + tail, result: result + tail, diff }
+})
+
+test("atomic ranges commit together or leave the competing edit intact", () =>
+  hegel.testAsync(async (tc) => {
+    const { base, diff, result } = tc.draw(edit, "edit")
+    const points = [...base]
+    const offset = tc.draw(gs.integers({ maxValue: points.length, minValue: 0 }), "teammate position")
+    const start = points.slice(0, offset).join("").length
+    const insert = `!${tc.draw(point, "teammate insert")}`
+    const first = tc.draw(gs.booleans(), "teammate first")
+    await using d = await draft()
+    const before = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
+    const { version } = before
+    const guard = { version, expectedVersion: version }
+    const bad = [...diff, range(base.length + 1, 0, "!")]
+    expect(await d.update(d.ada, { version, diff: bad })).toMatchObject({ type: "invalid_update" })
+    expect(await d.snapshot()).toEqual(before)
+    const changes = d.server.events.length
+    const batch = () => d.update(d.ada, { ...guard, diff, requestID: "batch" })
+    const other = () => d.update(d.bo, { ...guard, diff: range(start, 0, insert) })
+    const [a, b] = await Promise.all(first ? [other(), batch()] : [batch(), other()])
+    const competing = base.slice(0, start) + insert + base.slice(start)
+    const winner = first ? competing : result
+    expect(a.text).toBe(winner)
+    const noop = diff.every((r) => !r.remove && !r.insert)
+    expect(b.text).toBe(noop ? competing : winner)
+    expect((await d.snapshot()).text).toBe(b.text)
+    expect(d.server.events.length - changes).toBe(1)
+    if (first) {
+      const merged = await d.update(d.ada, { version, diff, requestID: "merge" })
+      expect(merged.text).toContain(insert)
+      expect(merged.text.replace(insert, "")).toBe(result)
+      expect((await d.snapshot()).text).toBe(merged.text)
+    }
+  }))
+
+test("retry after a lost reply and HTTP 503 recovers the original commit once", () =>
+  hegel.testAsync(async (tc) => {
+    const { base, diff, result } = tc.draw(edit, "edit")
+    const prefixes = tc.draw(gs.arrays(point, { minSize: 2, maxSize: 4 }), "teammate edits")
+    await using d = await draft()
+    const { version } = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
+    const input = { ...d.ada, draftID: d.draftID, version, diff, requestID: "save" }
+    let original: SummaryAck | undefined
+    let attempts = 0
+    const rpc = OpenCode.make({
+      baseUrl: "file:///",
+      fetch: (async (_, init) => {
+        const { input } = JSON.parse(String(init?.body))
+        const output = (await d.server.call("update", input)) as SummaryAck
+        if (++attempts === 1) {
+          original = output
+          throw new Error("lost reply")
+        }
+        if (attempts === 2) return new Response(null, { status: 503 })
+        return Response.json({ output })
+      }) as typeof fetch,
+    }).rpc(Together)
+    await expect(rpc.update(input)).rejects.toMatchObject({ reason: "Transport" })
+    expect(original?.text).toBe(result)
+    expect(original).toMatchObject({ requestID: "save", committedVersion: original?.version, replayed: false })
+    let expected = result
+    for (const [i, prefix] of prefixes.entries()) {
+      const current = await d.snapshot()
+      await d.update(d.bo, { version: current.version, diff: range(0, 0, prefix) })
+      expected = prefix + expected
+      if (!i) await expect(rpc.update(input)).rejects.toMatchObject({ cause: { status: 503 } })
+      expect((await d.snapshot()).text).toBe(expected)
+    }
+    const latest = await d.snapshot()
+    const count = d.server.events.length
+    expect(await rpc.update(input)).toEqual({ ...original, replayed: true })
+    expect(await d.snapshot()).toEqual(latest)
+    expect(d.server.events).toHaveLength(count)
+  }))
+
+test("lost A, a teammate's X prefix and then B save XAB", async () => {
+  await using d = await draft()
+  const pending = { version: "", diff: range(0, 0, "A"), requestID: "a" }
+  await d.update(d.ada, pending)
+  const saved = await d.snapshot()
+  await d.update(d.bo, { version: saved.version, diff: range(0, 0, "X") })
+  await d.server.call("open", d.bo)
+  const ack = await d.update(d.ada, { ...pending, diff: [pending.diff] })
+  expect(ack).toEqual({ ...saved, committedVersion: saved.version, requestID: "a", replayed: true })
+  const next = await d.update(d.ada, { version: ack.committedVersion, diff: range(1, 0, "B"), requestID: "b" })
+  expect(next.text).toBe("XAB")
+})
+
+test("Send sees the whole replacement across a teammate's insert or none of it", async () => {
+  for (const sendFirst of [true, false]) {
+    await using d = await draft()
+    const dog = await d.update(d.ada, { version: "", diff: range(0, 0, "dog") })
+    const { version } = await d.update(d.bo, { version: dog.version, diff: range(1, 0, "!") })
+    const edit = { version, diff: [range(0, 1, ""), range(2, 2, "cat")], requestID: "replace" }
+    const replace = () => d.update(d.ada, edit)
+    const send = () => d.server.call("send", { ...d.bo, draftID: d.draftID })
+    const [a, b] = await Promise.all(sendFirst ? [send(), replace()] : [replace(), send()])
+    const sent = sendFirst ? "d!og" : "!cat"
+    expect(d.prompts).toEqual([`Room summary from Bo\n${sent}`])
+    expect((await d.snapshot()).text).toBe(sent)
+    if (sendFirst) expect(b).toMatchObject({ type: "draft_sent" })
+    else expect(await replace()).toEqual({ ...(a as SummaryAck), replayed: true })
+  }
+})
+
+test("invalid lists and an aggregate insert over 65,536 code points change nothing", async () => {
+  await using d = await draft()
+  const before = await d.update(d.ada, { version: "", diff: range(0, 0, "🦊ab") })
+  const { version } = before
+  const full = "🦊".repeat(65_536)
+  const change = (diff: TextDiff[]) => d.update(d.bo, { version, diff, requestID: "edit" })
+  const start = range(0, 2, "A")
+  for (const invalid of [
+    [],
+    [start, range(1, 2, "")],
+    [range(3, 0, "x"), start],
+    [start, range(2, 3, "")],
+    [start, range(3, -1, "x")],
+    [start, range(2.5, 0, "")],
+    [range(0, 0, "x"), range(1, 0, "")],
+    [range(0, 1, "x"), range(2, 1, "")],
+    [start, range(2, 0, "\ud800")],
+    [start, range(2, 0, full)],
+  ]) {
+    expect(await change(invalid)).toMatchObject({ type: "invalid_update" })
+    expect(await d.snapshot()).toEqual(before)
+  }
+  const ok = await change([start, range(2, 0, full.slice(2)), range(2, 2, "")])
+  expect(ok.text).toBe(`A${full.slice(2)}`)
+})
+
+test("request IDs belong to one draft and member and cover the base, condition and ranges", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), requestID: "one" }
+  const first = await d.update(d.ada, input)
+  for (const change of [{ version: first.version }, { expectedVersion: "" }, { diff: range(0, 0, "B") }]) {
+    expect(await d.update(d.ada, { ...input, ...change })).toMatchObject({ type: "request_id_conflict" })
+  }
+  expect(await d.update(d.ada, { ...input, update: first.update })).toMatchObject({ type: "version_mismatch" })
+  expect((await d.update(d.bo, input)).text).toBe("AA")
+  expect((await d.update(d.ada, { ...input, requestID: "two" })).text).toBe("AAA")
+  await d.server.call("send", { ...d.ada, draftID: d.draftID })
+  const next = (await d.server.call("open", d.ada)) as Summary
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "draft_sent" })
+  expect(await d.update(d.ada, { ...input, draftID: next.draftID })).toMatchObject({ text: "A", replayed: false })
+})
+
+test("the last 64 identified replies include no-ops and missed conditions", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), requestID: "first" }
+  const first = await d.update(d.ada, input)
+  const stale = { ...input, expectedVersion: "", requestID: "conditional" }
+  const missed = await d.update(d.ada, stale)
+  expect(missed.committedVersion).toBeNull()
+  for (let i = 0; i < 62; i++) {
+    const ack = await d.update(d.bo, { version: first.version, diff: range(0, 0, ""), requestID: String(i) })
+    expect(ack.committedVersion).toBe(first.version)
+  }
+  expect(await d.update(d.ada, input)).toEqual({ ...first, replayed: true })
+  await d.update(d.bo, { version: first.version, diff: range(1, 0, "B"), requestID: "last" })
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+  expect(await d.update(d.ada, stale)).toEqual({ ...missed, replayed: true })
+  expect((await d.snapshot()).text).toBe("AB")
+})
+
+test("the same save persists the ranges and the reply even if storage loses its acknowledgement", async () => {
+  await using d = await draft()
+  const { storage } = d.server
+  const save = storage.set
+  const input = { version: "", diff: [range(0, 0, "A"), range(0, 0, "B")], requestID: "save" }
+  storage.set = async (key, value) => {
+    await save(key, value)
+    throw new Error("lost storage reply")
+  }
+  await expect(d.update(d.ada, input)).rejects.toThrow("lost storage reply")
+  storage.set = save
+  const saved = await d.snapshot()
+  expect(saved.text).toBe("AB")
+  await d.update(d.bo, { version: saved.version, diff: range(0, 0, "X") })
+  expect(await d.update(d.ada, input)).toEqual({
+    ...saved,
+    requestID: "save",
+    committedVersion: saved.version,
+    replayed: true,
+  })
+  expect((await d.snapshot()).text).toBe("XAB")
+})

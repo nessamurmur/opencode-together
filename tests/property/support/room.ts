@@ -31,7 +31,7 @@ let rooms = 0
 /** A room key no other test case has used: live presence is kept once per process. */
 export const freshRoom = () => `room-${rooms++}`
 
-export async function startRoom(now: number) {
+export async function startRoom(now: number, prompt?: (request: { text: string }) => Promise<void>) {
   const clock = { now }
   const storage = fakeStorage()
   const events: { name: string; data: unknown }[] = []
@@ -55,6 +55,7 @@ export async function startRoom(now: number) {
     get(target, property) {
       if (registering && property === "tool") return { transform: async () => {} }
       if (registering && property === "session") return { hook: async () => {} }
+      if (property === "session" && prompt) return { prompt }
       if (!(property in target)) touched.push(String(property))
       return Reflect.get(target, property)
     },
@@ -68,6 +69,7 @@ export async function startRoom(now: number) {
   }
   const call = (method: string, input: object) => handlers[method](input, context)
   return {
+    call,
     clock,
     storage,
     events,

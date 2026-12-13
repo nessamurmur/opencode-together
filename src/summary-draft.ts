@@ -1,14 +1,20 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
-import type { DraftRequest, Member, RoomKey, Summary, SummaryEvent } from "./rpc.ts"
-import { SharedText, type TextChange, type TextUpdate } from "./shared-text.ts"
+import type { DraftChange, DraftRequest, Member, RoomKey, Summary, SummaryAck, SummaryEvent } from "./rpc.ts"
+import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
-type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent }
+type Reply = Pick<SummaryAck, "requestID" | "editors" | "committedVersion"> & {
+  memberID: string
+  hash: string
+  logLength: number
+}
+const MAX_REPLIES = 64
+type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent; recent?: Reply[] }
 type Draft = { stored: Stored; doc: SharedText }
-type Request = Credentials & DraftRequest & TextChange
+type Request = Credentials & DraftRequest & DraftChange
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
@@ -87,7 +93,7 @@ export function summaryDrafts(
     return draft
   }
 
-  async function save(room: RoomKey, draft: Draft, opener?: string) {
+  async function persist(room: RoomKey, draft: Draft, opener?: string) {
     const seats = presence.get(room)
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
@@ -97,7 +103,43 @@ export function summaryDrafts(
       await deliver(room, draft.stored.sent)
     }
     if (seats) live.set(seats, draft)
+  }
+
+  async function save(room: RoomKey, draft: Draft, opener?: string) {
+    await persist(room, draft, opener)
     return announce(room, draft)
+  }
+
+  async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
+    const { room, draftID, memberID, requestID, expectedVersion } = request
+    const hash = fingerprint(seat, request)
+    if (!hash) return "invalid_update" as const
+    const recent = stored.recent ?? []
+    if (requestID !== undefined) {
+      const reply = recent.find((r) => r.memberID === memberID && r.requestID === requestID)
+      if (reply) {
+        if (reply.hash !== hash) return "request_id_conflict" as const
+        const { logLength, editors, committedVersion } = reply
+        const original = new SharedText(stored.log.slice(0, logLength))
+        return { ...original.view, draftID, editors, requestID, committedVersion, replayed: true } satisfies SummaryAck
+      }
+    }
+    if (stored.sent) return "draft_sent" as const
+    const log = doc.append(stored.log, seat, request, hash)
+    if (!log) return "invalid_update" as const
+    if (requestID === undefined) {
+      if (log === stored.log) return view(room, { stored, doc })
+      return save(room, { stored: { ...stored, log }, doc })
+    }
+    if (log === stored.log && log.some((entry) => entry.request === hash)) return "request_expired" as const
+    const summary = view(room, { stored, doc })
+    const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
+    const committedVersion = stale ? null : summary.version
+    const reply = { memberID, requestID, hash, logLength: log.length, editors: summary.editors, committedVersion }
+    const next = { ...stored, log, recent: [...recent, reply].slice(-MAX_REPLIES) }
+    await persist(room, { stored: next, doc })
+    if (log !== stored.log) await emit({ room, summary })
+    return { ...summary, requestID, committedVersion, replayed: false } satisfies SummaryAck
   }
 
   function act(method: "open" | "update" | "send", input: unknown) {
@@ -119,14 +161,10 @@ export function summaryDrafts(
         editors.set(room, ids)
         return announce(room, draft)
       }
-      if (!draft || draft.stored.draftID !== draftID || draft.stored.sent) return "draft_sent" as const
+      if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
+      if (method === "update") return update(draft, seat, request)
       const { stored, doc } = draft
-      if (method === "update") {
-        const log = doc.append(stored.log, seat, request)
-        if (!log) return "invalid_update" as const
-        if (log === stored.log) return view(room, draft)
-        return save(room, { stored: { draftID, log }, doc })
-      }
+      if (stored.sent) return "draft_sent" as const
       if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
         return view(room, draft)
       const sent = { draftID, ...doc.view, sentBy: seat.member }
