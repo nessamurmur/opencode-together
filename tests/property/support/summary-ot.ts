@@ -1,22 +1,21 @@
-import type { SummaryAck } from "../../../src/rpc.ts"
+import type { Summary, SummaryAck } from "../../../src/rpc.ts"
 import type { Edit } from "../../../src/summary-ot.ts"
 
 type Event = { writer: number; request: Edit; version: string }
-type Snapshot = { text: string; draftID: string; version: string; committedVersion: number }
 type Failure = { type: "request_expired" | "request_id_conflict" | "stale_base" }
 
 /** Conditional v2 writes. Build the result left to right on the unchanged base. */
 export class DraftServer {
   readonly log: Event[] = []
-  private readonly versions = new Map<string, Snapshot>()
+  private readonly versions = new Map<string, Summary & { count: number }>()
   private readonly highest = new Map<number, number>()
   private readonly recent: { key: string; ack: SummaryAck }[] = []
   private horizon = 0
-  snapshot: Snapshot
+  snapshot: Summary
 
   constructor(text: string, draftID = "draft") {
-    this.snapshot = { text, draftID, version: text ? "initial" : "", committedVersion: Number(!!text) }
-    this.versions.set(this.snapshot.version, this.snapshot)
+    this.snapshot = { text, draftID, version: text ? "initial" : "", editors: [], update: "AA==" }
+    this.versions.set(this.snapshot.version, { ...this.snapshot, count: Number(!!text) })
   }
 
   submit(writer: number, request: Edit): SummaryAck | Failure {
@@ -35,7 +34,7 @@ export class DraftServer {
 
     const base = this.versions.get(version)
     if (!base) throw new Error("invalid_update")
-    if (base.committedVersion < this.horizon) return { type: "stale_base" }
+    if (base.count < this.horizon) return { type: "stale_base" }
     let text = ""
     let end = 0
     let inserted = 0
@@ -58,26 +57,24 @@ export class DraftServer {
     }
     const stale = version !== this.snapshot.version
     if (!stale && diff.some((part) => part.remove || part.insert)) {
-      const committedVersion = base.committedVersion + 1
+      const committedVersion = base.count + 1
       const next = `v${committedVersion}`
-      this.snapshot = { text: text + base.text.slice(end), draftID, version: next, committedVersion }
-      this.versions.set(next, this.snapshot)
+      this.snapshot = { ...this.snapshot, text: text + base.text.slice(end), version: next }
+      this.versions.set(next, { ...this.snapshot, count: committedVersion })
       this.log.push({ writer, request, version: next })
     }
     const ack = {
       ...this.snapshot,
-      committedVersion: stale ? null : this.snapshot.committedVersion,
+      committedVersion: stale ? null : (this.versions.get(this.snapshot.version)?.count ?? 0),
       memberID,
       seq,
       replayed: false,
-      editors: [],
-      update: "AA==",
     }
     this.highest.set(writer, seq)
     this.recent.push({ key, ack })
     if (this.recent.length > 64) {
       this.recent.shift()
-      this.horizon = this.versions.get(this.recent[0].ack.version)?.committedVersion ?? 0
+      this.horizon = this.versions.get(this.recent[0].ack.version)?.count ?? 0
     }
     return ack
   }
