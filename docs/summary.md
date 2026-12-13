@@ -39,8 +39,18 @@ Use a new `requestID` of 1 to 128 characters for each write. Retry the same requ
 | `committedVersion` | The version after the write. A no-op keeps the version. A failed `expectedVersion` check gives `null`. |
 | `replayed`         | `false` on the first reply and `true` on a retry.                                                      |
 
-A retry returns the original text and version even if a teammate has edited or sent the draft. Use that version for your next pending edit. Call `snapshot` for the latest draft. Reusing an ID with a different base, condition, or range list returns `request_id_conflict`. A range object and a list containing just that range are equivalent.
+The room tracks the last 320 accepted requests with a `requestID` across all members of the current draft. Two members can use the same ID independently. No-ops and failed `expectedVersion` checks count toward the limit. Retries do not extend it.
 
-The room keeps the last 64 identified replies across all members of the current draft. A retry does not renew a reply. After eviction, an exact retry of a logged change returns `request_expired`. Other uses of the evicted ID count as new requests. Refresh before editing again. Opening a new draft clears the previous draft's replies. A request for that previous draft returns `draft_sent`.
+While the room tracks an ID, changing the base, condition, or ranges returns `request_id_conflict` and leaves the draft unchanged. A range and a list containing just that range are equivalent.
+
+| Newer identified requests | Result of an exact retry                                                         |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| 0 to 63                   | The room replays the original reply, even after another edit or Send.            |
+| 64 to 319                 | The room keeps a fingerprint instead of the reply and returns `request_expired`. |
+| 320 or more               | Only an exact retry of a logged change still returns `request_expired`.          |
+
+After 320 newer requests with IDs, the room can accept a different edit under the old ID. Always choose a fresh ID for a new edit.
+
+Use the replayed version for your next pending edit. After `request_expired`, call `snapshot` and check the current text before editing again. Opening a new draft clears the history. Requests for the previous draft return `draft_sent`.
 
 Without `requestID`, the reply keeps the original `Summary` shape. A duplicate logged edit returns the latest draft. It cannot recover the original reply.

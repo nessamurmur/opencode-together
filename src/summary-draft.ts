@@ -11,8 +11,10 @@ type Reply = Pick<SummaryAck, "requestID" | "editors" | "committedVersion"> & {
   hash: string
   logLength: number
 }
+type Expired = Pick<Reply, "memberID" | "requestID" | "hash">
 const MAX_REPLIES = 64
-type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent; recent?: Reply[] }
+const MAX_EXPIRED = 256
+type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent; recent?: Reply[]; expired?: Expired[] }
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
 
@@ -116,9 +118,12 @@ export function summaryDrafts(
     if (!hash) return "invalid_update" as const
     const recent = stored.recent ?? []
     if (requestID !== undefined) {
-      const reply = recent.find((r) => r.memberID === memberID && r.requestID === requestID)
-      if (reply) {
-        if (reply.hash !== hash) return "request_id_conflict" as const
+      const matches = (r: Expired) => r.memberID === memberID && r.requestID === requestID
+      const reply = recent.find(matches)
+      const known = reply ?? stored.expired?.find(matches)
+      if (known) {
+        if (known.hash !== hash) return "request_id_conflict" as const
+        if (!reply) return "request_expired" as const
         const { logLength, editors, committedVersion } = reply
         const original = new SharedText(stored.log.slice(0, logLength))
         return { ...original.view, draftID, editors, requestID, committedVersion, replayed: true } satisfies SummaryAck
@@ -137,6 +142,10 @@ export function summaryDrafts(
     const committedVersion = stale ? null : summary.version
     const reply = { memberID, requestID, hash, logLength: log.length, editors: summary.editors, committedVersion }
     const next = { ...stored, log, recent: [...recent, reply].slice(-MAX_REPLIES) }
+    if (recent.length === MAX_REPLIES) {
+      const { memberID, requestID, hash } = recent[0]
+      next.expired = [...(stored.expired ?? []), { memberID, requestID, hash }].slice(-MAX_EXPIRED)
+    }
     await persist(room, { stored: next, doc })
     if (log !== stored.log) await emit({ room, summary })
     return { ...summary, requestID, committedVersion, replayed: false } satisfies SummaryAck
