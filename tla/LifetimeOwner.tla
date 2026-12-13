@@ -49,6 +49,9 @@ Announces == TRUE
 Announcer(c) == IF owner \in up THEN owner ELSE IF owner = "none" /\ live = 0 THEN c ELSE "none"
 \* Which copy's stop deletes the room's position and clears its replay history.
 StopsRoom(c) == pos.life # 0 /\ pos.owner = c
+\* Whether a teardown clears the recorded owner. The default keeps it, so a
+\* later sweep still announces through that owner. A mutant clears it on home.
+ForgetOwner(c) == owner
 
 Init ==
     /\ up = Copies /\ live = 2 /\ phys = 2 /\ map = 1 /\ maps = 1
@@ -166,7 +169,8 @@ Sweep(c) ==
                      /\ owner' = IF s.pos.life = 0 THEN "none" ELSE IF owner = "none" THEN by ELSE owner
                 ELSE /\ job' = "none"
                      /\ UNCHANGED <<pos, lives, elife, docOps, docImpl, owner>>
-    /\ owed' = (IF owner \in up /\ live > 0 THEN owner ELSE "none") /\ told' = (told /\ owed = "none")
+    /\ owed' = IF home \in up /\ live > 0 THEN home ELSE "none"
+    /\ told' = (told /\ owed = "none")
     /\ Same /\ Quiet
     /\ UNCHANGED <<up, live, maps, editors, seated, clean, held, saved, admit, version, cache, cmap, impl, Verdicts>>
 
@@ -286,8 +290,9 @@ Stop(c) ==
           /\ stopOk' = (stopOk /\ IF c # home THEN pos' = pos /\ ops = docOps
                                      ELSE live = 0 \/ (pos' = NoPos /\ (cached => ops = <<>>)))
     /\ IF c = home /\ live > 0 THEN Turn ELSE Same
+    /\ owner' = ForgetOwner(c)
     /\ Quiet
-    /\ UNCHANGED <<live, phys, map, maps, owner, editors, seated, lives, elife, job, clean, held, saved, admit, version,
+    /\ UNCHANGED <<live, phys, map, maps, editors, seated, lives, elife, job, clean, held, saved, admit, version,
                    cache, cmap, docImpl, impl, published>>
     /\ Watch
 
