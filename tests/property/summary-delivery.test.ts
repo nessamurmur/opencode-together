@@ -9,7 +9,7 @@ import { freshRoom, startRoom } from "./support/room.ts"
 const step = gs.record({
   seats: gs.sampledFrom(["stay", "leave", "expire", "sweep", "reuse", "one leaves"]),
   save: gs.sampledFrom(["saved", "lost", "lost and unreadable", "failed"]),
-  stream: gs.sampledFrom(["buffer", "close", "error", "gap", "live", "reload", "reload live"]),
+  stream: gs.sampledFrom(["buffer", "close", "same turn", "error", "gap", "live", "reload", "reload live"]),
   snapshot: gs.booleans(),
   insert: gs.sampledFrom(["A", "日", "🦊"]),
 })
@@ -37,12 +37,21 @@ async function subscribe(
     type: "members" in data ? "rpc.together.presence" : "rpc.together.summary",
     data,
   })
-  async function* events(signal: AbortSignal) {
+  async function* source(signal: AbortSignal) {
     attempts++
     yield { type: "server.connected" }
     if (attempts === 1) {
       yield* prefix.map(message)
       if (stream === "close") return
+      if (stream === "same turn") {
+        const closed = Promise.withResolvers<void>()
+        queueMicrotask(() => {
+          closed.resolve()
+          pending.resolve()
+        })
+        await closed.promise
+        return
+      }
       if (stream === "error") throw new Error("stream lost")
       if (stream.endsWith("live")) {
         pending.resolve()
@@ -56,7 +65,9 @@ async function subscribe(
   await followSummary(
     room,
     base,
-    events,
+    async function* events(signal) {
+      for await (const event of source(signal)) yield event
+    },
     async (_, confirmed) => {
       if (attempts > 1) return retry(confirmed.version)
       await pending.promise
@@ -71,7 +82,7 @@ async function subscribe(
     stop.signal,
   )
   expect(attempts).toBe(stream === "live" || stream === "buffer" ? 1 : 2)
-  expect(visible).toHaveLength(stream === "live" ? 3 : stream === "reload live" ? 2 : 1)
+  expect(visible).toHaveLength(stream === "live" ? 1 + tail.length : stream.endsWith("live") ? 2 : 1)
   return visible
 }
 
@@ -91,6 +102,7 @@ async function run(server: Server, tc: hegel.TestCase) {
   }
   const epochs = new Set<symbol>()
   let text = ""
+  let retainedFrom = ""
   for (const { seats, save, stream, snapshot, insert } of steps) {
     const emptied = ["leave", "expire", "sweep"].includes(seats)
     const writer = await enter("Writer")
@@ -182,6 +194,7 @@ async function run(server: Server, tc: hegel.TestCase) {
     })
 
     if (stream.startsWith("reload")) reload()
+    retainedFrom = "summary" in reply ? reply.summary.version : reply.version
     const after = server.events.length
     for (const insert of ["!", "?"]) {
       const version = (await server.snapshot(room)).summary?.version
@@ -199,12 +212,66 @@ async function run(server: Server, tc: hegel.TestCase) {
       epochs.add(epoch)
     }
   }
+
+  const finish = tc.draw(
+    gs.sampledFrom(["reject Send", "lose Send", "lose receipt", "lose rollover", "save rollover"]),
+    "finish",
+  )
+  const rollover = finish.endsWith("rollover")
+  const rejected = finish === "reject Send"
+  const retire = !rejected && tc.draw(gs.booleans(), "retire")
+  const send = () => server.call("send", { ...reader, draftID })
+  if (rollover) await send()
+  const before = await since(retainedFrom)
+  const initial = await since("")
+  if (!rollover) expect(before).toMatchObject({ ops: [{}, {}] })
+  const start = server.events.length
+  const { set } = server.storage
+  const saving = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  server.storage.set = async (key, value) => {
+    if (!rejected) await set(key, value)
+    if (!key.startsWith(finish === "lose receipt" ? "sent/" : "summary/")) return
+    server.storage.set = set
+    saving.resolve()
+    await resume.promise
+    if (finish !== "save rollover") throw new Error(finish)
+  }
+  const writing = rollover ? server.call("open", reader) : send()
+  await saving.promise
+  const leaving = retire && server.leave(reader)
+  const replacing = retire && enter("New reader")
+  resume.resolve()
+  if (finish === "save rollover") await writing
+  else await expect(writing).rejects.toThrow(finish)
+  await leaving
+  if (replacing) reader = await replacing
+  else if (rejected) expect(await since(retainedFrom)).toEqual(before)
+
+  const bo = await enter("Bo")
+  const events = changes(start)
+  const summaries = events.filter((e) => "summary" in e)
+  const { summary, members, lifetime, order } = bo
+  if (!summary) throw new Error("Lost draft")
+  expect(lifetime !== before.lifetime).toBe(retire)
+  expect(summary.draftID !== draftID).toBe(rollover)
+  expect(summary.text).toBe(rollover ? "" : text)
+  if (rollover) expect(summary.editors).toEqual(retire ? [] : before.members)
+  expect(summary.sentBy?.memberID).toBe(rollover || rejected ? undefined : before.members[0].memberID)
+  expect(summaries).toEqual(retire || rejected ? [] : [{ room, lifetime, order: before.order + 1, summary }])
+  if (!retire) {
+    const stream = rollover ? "rollover live" : "live"
+    const shown = await subscribe(room, base, stream, initial, [], events, since)
+    const { draftID, text, version, editors, sentBy } = summary
+    expect(shown.at(-1)).toMatchObject({ draftID, text, version, editors, sentBy, members, lifetime, order })
+  }
+  await server.leave(bo)
   await server.leave(reader)
 }
 
 test("subscribers converge across room lifetimes, storage failures and stream gaps", () =>
   hegel.testAsync(async (tc) => {
-    const server = await startRoom(0)
+    const server = await startRoom(0, async () => {})
     try {
       await run(server, tc)
     } finally {

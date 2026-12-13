@@ -5,7 +5,8 @@ import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
 async function session() {
-  const server = await startRoom(0)
+  const prompts: string[] = []
+  const server = await startRoom(0, async ({ text }) => void prompts.push(text))
   const room = freshRoom()
   const { memberID, secret } = await server.join(room, "Ada")
   const ada = { room, memberID, secret }
@@ -16,6 +17,8 @@ async function session() {
     room,
     ada,
     initial,
+    prompts,
+    send: () => server.call("send", seat),
     update: () => server.call("update", { ...seat, version: "", seq: 1, diff: { start: 0, remove: 0, insert: "A" } }),
     since: (version: string) => server.call("catchUp", { ...seat, version }) as Promise<SummaryCatchUp>,
     summaries: () => server.events.filter((e) => e.name === "summary").map((e) => e.data as SummaryEvent),
@@ -76,6 +79,61 @@ test("a lost save acknowledgement and failed recovery read still broadcast one c
   expect(d.summaries().flatMap((e) => e.op?.seq ?? [])).toEqual([1])
 })
 
+async function loseAcknowledgement(d: Awaited<ReturnType<typeof session>>, target: "rollover" | "send" | "receipt") {
+  const { room } = d
+  const { lifetime, order } = await d.since("")
+  const start = d.events.length
+  const { set } = d.storage
+  d.storage.set = async (key, value) => {
+    await set(key, value)
+    if (key.startsWith(target === "receipt" ? "sent/" : "summary/")) {
+      d.storage.set = set
+      throw new Error("lost acknowledgement")
+    }
+  }
+  await expect(target === "rollover" ? d.call("open", d.ada) : d.send()).rejects.toThrow("lost acknowledgement")
+  const bo = await d.join(room, "Bo")
+  const delivered = d.events.slice(start)
+  await d.leave(bo)
+  expect(delivered).toEqual([
+    { name: "summary", data: { room, lifetime, order: order + 1, summary: bo.summary } },
+    { name: "presence", data: { room, lifetime, order: order + 2, members: bo.members } },
+  ])
+  expect(d.prompts).toHaveLength(1)
+  return bo.summary
+}
+
+test("a lost rollover acknowledgement publishes the next draft once before the next join", async () => {
+  await using d = await session()
+  await d.update()
+  await d.send()
+  const next = await loseAcknowledgement(d, "rollover")
+  expect(next?.draftID).not.toBe(d.initial.draftID)
+  expect(next).toMatchObject({ text: "", editors: [{ name: "Ada" }] })
+})
+
+test("a rejected Send leaves the retained operations, lifetime and order intact", async () => {
+  await using d = await session()
+  await d.update()
+  const before = await d.since("")
+  expect(before).toMatchObject({ ops: [{ seq: 1 }] })
+  d.storage.set = async () => {
+    throw new Error("save rejected")
+  }
+  await expect(d.send()).rejects.toThrow("save rejected")
+  expect(await d.since("")).toEqual(before)
+  expect(d.prompts).toHaveLength(0)
+})
+
+test("a lost Send or receipt acknowledgement publishes the sent draft once before the next join", async () => {
+  for (const target of ["receipt", "send"] as const) {
+    await using d = await session()
+    await d.update()
+    const sent = await loseAcknowledgement(d, target)
+    expect(sent).toMatchObject({ draftID: d.initial.draftID, text: "A", sentBy: { name: "Ada" }, editors: [] })
+  }
+})
+
 test("a partial same-version buffer cannot restore a departed editor over either catch-up reply", async () => {
   await using d = await session()
   await d.update()
@@ -95,7 +153,14 @@ test("a partial same-version buffer cannot restore a departed editor over either
 })
 
 if (Bun.which("opencode")) {
-  test("OpenCode restarts a stream closed during catch-up before reporting success", async () => {
+  test("OpenCode restarts a stream closed during catch-up before reporting success", () => follow(false), 30_000)
+  test(
+    "an async generator that closes in the same turn as catch-up never displays the stale draft",
+    () => follow(true),
+    30_000,
+  )
+
+  async function follow(sameTurn: boolean) {
     await using server = botChatServer()
     const { client, peer, project } = await server.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
@@ -116,9 +181,13 @@ if (Bun.which("opencode")) {
     const written = Promise.withResolvers<void>()
     let subscriptions = 0
     async function* subscribe(signal: AbortSignal) {
-      if (++subscriptions === 1) signal = AbortSignal.any([signal, stream.signal])
+      const first = ++subscriptions === 1
+      if (first) signal = AbortSignal.any([signal, stream.signal])
       else await written.promise
-      yield* peer.event.subscribe({ signal })
+      for await (const event of peer.event.subscribe({ signal })) {
+        if (event.type === "server.connected" || event.type.startsWith("rpc.together.")) yield event
+        if (first && sameTurn) await written.promise
+      }
     }
     const visible: [string, number, number][] = []
     const caughtUp = Promise.withResolvers<void>()
@@ -126,11 +195,12 @@ if (Bun.which("opencode")) {
       room,
       initial,
       subscribe,
-      async () => {
-        const reply = (await reader.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
+      async (signal, { version }) => {
+        const reply = (await reader.catchUp({ ...seat, version }, { ...at, signal })) as SummaryCatchUp
         if (!stream.signal.aborted) {
-          stream.abort()
+          if (!sameTurn) stream.abort()
           await append(await append(abc, "D"), "E")
+          if (sameTurn) stream.abort()
           written.resolve()
         }
         return reply
@@ -143,6 +213,7 @@ if (Bun.which("opencode")) {
       stop.signal,
     )
     await caughtUp.promise
+    expect(visible[0][0]).toBe("ABCDE")
     const bo = (await writer.join({ room, name: "Bo" }, at)) as Joined
     const other = { room, memberID: bo.memberID, secret: bo.secret }
     const current = (await writer.open(other, at)) as Summary
@@ -158,7 +229,7 @@ if (Bun.which("opencode")) {
       ["ABCDEF", 1, 1],
     ])
     expect(subscriptions).toBe(2)
-  }, 30_000)
+  }
 }
 
 test("a stream close immediately before the reply wins even in the same turn", async () => {
