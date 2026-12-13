@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { retryUnavailable } from "../src/client.ts"
-import { type Joined, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
+import { type Joined, type Snapshot, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
 if (Bun.which("opencode")) {
@@ -46,5 +46,43 @@ if (Bun.which("opencode")) {
     expect(await ada.update(change)).toEqual({ ...saved, replayed: true })
     const next = await join((await server.start()).client)
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
+  }, 30_000)
+
+  test("OpenCode rejects an evicted ID on old and current bases after 320 no-ops", async () => {
+    await using server = botChatServer()
+    const { client, peer, project } = await server.start()
+    const { id: room, location } = await client.session.create({ location: { directory: project } })
+    const at = { location }
+    const ada = client.rpc(Together)
+    const bo = peer.rpc(Together)
+    const { memberID, secret } = (await retryUnavailable(() => ada.join({ room, name: "Ada" }, at))) as Joined
+    const seat = { room, memberID, secret }
+    const other = (await bo.join({ room, name: "Bo" }, at)) as Joined
+    const { draftID } = (await ada.open(seat, at)) as Summary
+    const edit = { ...seat, draftID, version: "", requestID: "a", diff: { start: 0, remove: 0, insert: "A" } }
+    const { version } = (await ada.update(edit, at)) as SummaryAck
+    const idle = {
+      room,
+      memberID: other.memberID,
+      secret: other.secret,
+      draftID,
+      version,
+      diff: { ...edit.diff, insert: "" },
+    }
+    for (let i = 0; i < 320; i++) await bo.update({ ...idle, requestID: String(i) }, at)
+    const changed = { ...edit, diff: { ...edit.diff, insert: "B" } }
+    for (const base of ["", version]) {
+      await expect(ada.update({ ...changed, version: base }, at)).rejects.toMatchObject({ type: "request_id_conflict" })
+    }
+    const pending = { ...changed, requestID: "b" }
+    await expect(ada.update(pending, at)).rejects.toMatchObject({ type: "stale_base" })
+    await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "request_expired" })
+    expect(((await bo.snapshot({ room }, at)) as Snapshot).summary).toMatchObject({ text: "A", version })
+    await ada.send({ ...seat, draftID }, at)
+    await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "request_expired" })
+    await expect(ada.update(pending, at)).rejects.toMatchObject({ type: "draft_sent" })
+    const next = (await ada.open(seat, at)) as Summary
+    await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "draft_sent" })
+    expect(await ada.update({ ...edit, draftID: next.draftID }, at)).toMatchObject({ text: "A", replayed: false })
   }, 30_000)
 }

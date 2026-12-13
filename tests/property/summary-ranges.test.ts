@@ -239,7 +239,24 @@ test("evicted request IDs distinguish exact retries from changed edits", () =>
     expect(d.server.events).toHaveLength(events)
   }))
 
-test("after 320 newer requests only exact retries of logged edits still expire", async () => {
+test("after 320 no-ops by Bo, Ada cannot reuse her ID for B or save on the empty base", async () => {
+  await using d = await draft()
+  const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
+  const first = await d.update(d.ada, input)
+  await d.noOps(first.version, 320)
+  const before = await d.snapshot()
+  const events = d.server.events.length
+  const changed = { ...input, diff: range(0, 0, "B") }
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, { ...changed, version: first.version })).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, { ...changed, requestID: "new" })).toMatchObject({ type: "stale_base" })
+  expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
+  expect(before.text).toBe("A")
+  expect(await d.snapshot()).toEqual(before)
+  expect(d.server.events).toHaveLength(events)
+})
+
+test("a missed condition still reserves its ID after 320 newer requests", async () => {
   await using d = await draft()
   const input = { version: "", diff: range(0, 0, "A"), requestID: "save" }
   const first = await d.update(d.ada, input)
@@ -250,8 +267,10 @@ test("after 320 newer requests only exact retries of logged edits still expire",
   const changed = { requestID: "miss", diff: range(1, 0, "B"), version: first.version }
   expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
   expect(await d.update(d.ada, input)).toMatchObject({ type: "request_expired" })
-  await d.update(d.bo, { ...input, requestID: "last", diff: range(0, 0, "") })
-  expect(await d.update(d.ada, changed)).toMatchObject({ text: "AB", replayed: false })
+  await d.update(d.bo, { version: first.version, requestID: "last", diff: range(0, 0, "") })
+  expect(await d.update(d.ada, changed)).toMatchObject({ type: "request_id_conflict" })
+  expect(await d.update(d.ada, missed)).toMatchObject({ type: "request_expired" })
+  expect(await d.update(d.ada, { ...changed, requestID: "new" })).toMatchObject({ text: "AB", replayed: false })
 })
 
 test("the last 64 identified replies include no-ops and missed conditions", async () => {
