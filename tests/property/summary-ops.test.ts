@@ -214,7 +214,7 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
     const buffered = d.events().slice(start)
     if ("ops" in reply) {
       const partial = summaryReplay(d.initial, reply, buffered.slice(0, 1))
-      expect(partial?.ops).toEqual(reply.ops)
+      expect(partial?.ops).toEqual([...reply.ops])
     }
     const replay = summaryReplay(d.initial, reply, buffered)
     if (!replay) throw new Error("Continuous stream needs another catch-up")
