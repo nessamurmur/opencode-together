@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
+import type { StorageEntry } from "@opencode/plugin"
 import type { Summary, SummaryAck, SummaryCatchUp, SummaryEvent, SummaryOp, TextDiff } from "../../src/rpc.ts"
 import type { TextUpdate } from "../../src/shared-text.ts"
 import { freshRoom, type Seat, startRoom } from "./support/room.ts"
@@ -8,9 +9,10 @@ import { freshRoom, type Seat, startRoom } from "./support/room.ts"
 const point = gs.sampledFrom(["a", "🦊", "e\u0301", "\u0301", "日", "🦊🦊"])
 const insert = (text: string, start = 0) => ({ start, remove: 0, insert: text })
 
-async function session(count: number) {
+async function session(count: number, stored?: StorageEntry["value"]) {
   const server = await startRoom(0, async () => {})
   const room = freshRoom()
+  if (stored) server.storage.data.set(`summary/${room}/`, stored)
   const seats: Seat[] = []
   for (let i = 0; i < count; i++) {
     const { memberID, secret } = await server.join(room, String(i))
@@ -185,6 +187,100 @@ test(
       .settings({ testCases: 30 })
       .run(),
   20_000,
+)
+
+type Writer = "current" | "legacy" | "wide"
+
+async function persisted(writers: Writer[], replies: boolean) {
+  await using d = await session(1)
+  const states = [d.initial]
+  const key = `summary/${d.seats[0].room}/`
+  const log = () => (d.storage.data.get(key) as { log: TextUpdate[] }).log
+  for (const [i, writer] of writers.entries()) {
+    const previous = log()
+    const seq = replies && writer !== "legacy" ? i : undefined
+    const saved = await d.write(0, { version: states[i].version, diff: insert(String(i)), seq })
+    if (seq !== undefined) expect(saved.committedVersion).toBe(i + 1)
+    states.push(saved)
+    // Older writers left previous entries untouched. Legacy writes also omitted the new op.
+    const next = log()
+    if (writer !== "current") Object.assign(next, previous)
+    if (writer === "legacy") delete next[i].op
+  }
+  const stored = structuredClone(d.storage.data.get(key))
+  const future = await d.write(0, { version: states[writers.length].version, diff: insert("future") })
+  return { stored, states, future }
+}
+
+test("catch-up after restart respects the window even with 256 consecutive stored ops", async () => {
+  const { stored, states } = await persisted(Array(256).fill("wide"), false)
+  await using d = await session(1, stored)
+  const replies = await Promise.all([256, 65, 64, 10].map((age) => d.since(states[256 - age].version)))
+  expect(replies.map((r) => ("ops" in r ? r.ops.length : "snapshot"))).toEqual(["snapshot", "snapshot", 64, 10])
+  expect(replies[0]).toEqual({ summary: d.initial })
+  expect(replies[1]).toEqual({ summary: d.initial })
+  await d.write(0, { version: d.initial.version, diff: insert(""), seq: 1 })
+  expect(await d.since("")).toEqual({ summary: d.initial })
+})
+
+test(
+  "persisted drafts bound catch-up and retention across upgrades and legacy writes",
+  () =>
+    new hegel.Hegel(async (tc) => {
+      const count = tc.draw(gs.integers({ minValue: 0, maxValue: 256 }), "writes")
+      const replies = tc.draw(gs.booleans(), "replies")
+      const writers: Writer[] = Array(count).fill("wide")
+      if (count) {
+        const indices = gs.arrays(gs.integers({ minValue: 0, maxValue: count - 1 }), { maxSize: count })
+        for (const i of tc.draw(indices, "current")) writers[i] = "current"
+        for (const i of tc.draw(indices, "legacy")) writers[i] = "legacy"
+      }
+      const { stored, states, future } = await persisted(writers, replies)
+      await using d = await session(1, stored)
+      const { text, version } = states[count]
+      expect(d.initial).toMatchObject({ text, version, draftID: states[0].draftID })
+      const snapshot = { summary: d.initial }
+      expect(await d.since(future.version)).toEqual(snapshot)
+      expect(await d.since("unknown")).toEqual(snapshot)
+      const first = Math.max(count - 64, writers.lastIndexOf("legacy") + 1)
+      for (const [i, base] of states.entries()) {
+        const reply = await d.since(base.version)
+        if ("ops" in reply) expect(reply.ops.length).toBeLessThanOrEqual(64)
+        if (i < first) {
+          expect(reply).toEqual(snapshot)
+          continue
+        }
+        if (!("ops" in reply)) throw new Error("Missing continuous suffix")
+        expect(reply.version).toBe(version)
+        expect(reply.ops).toHaveLength(count - i)
+        let state = { text: base.text, version: base.version }
+        for (const [offset, op] of reply.ops.entries()) {
+          state = apply(state, op)
+          expect(states[i + offset + 1]).toMatchObject(state)
+        }
+        expect(state).toEqual({ text, version })
+      }
+
+      const saved = await d.write(0, { version, diff: insert("!"), seq: count })
+      expect(saved).toMatchObject({ text: `!${text}`, committedVersion: count + 1 })
+      const { log, recent } = d.storage.data.get(`summary/${d.seats[0].room}/`) as {
+        log: TextUpdate[]
+        recent: unknown[]
+      }
+      expect(log.filter((entry) => entry.op).length).toBeLessThanOrEqual(64)
+      const priorReplies = replies ? writers.filter((writer) => writer !== "legacy").length : 0
+      expect(recent).toHaveLength(Math.min(64, priorReplies + 1))
+      const versions = [...states.slice(1), saved].map((state) => state.version)
+      expect(log.map((entry) => entry.version)).toEqual(versions)
+      expect(new Set(versions).size).toBe(count + 1)
+      expect(await d.since(version)).toMatchObject({
+        version: saved.version,
+        ops: [{ previousVersion: version, version: saved.version }],
+      })
+    })
+      .settings({ testCases: 50 })
+      .run(),
+  30_000,
 )
 
 test("the first write after rollback trims excess stored ops across a legacy gap", async () => {
