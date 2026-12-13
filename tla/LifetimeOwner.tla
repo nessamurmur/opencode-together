@@ -11,8 +11,8 @@ EXTENDS Naturals, Sequences
 \*
 \* Server facts only. The server is the only writer to storage. Clients, several
 \* OpenCode processes and adversarial storage are outside this model.
-\* Steps counts Join, Leave, Expire, Sweep, AdmitEdit, CatchUp, Stop and Setup.
-\* Announce, Cleanup and ReleaseSave do not.
+\* Steps counts Join, Leave, Expire, Sweep, AdmitEdit, CatchUp, Stop, Setup and
+\* Snapshot. Announce, Cleanup and ReleaseSave do not.
 CONSTANT Steps
 home == "home"
 Copies == {"home", "other"}
@@ -23,33 +23,36 @@ NoOut == [kind |-> "none"]
 \* live seats have a fresh heartbeat, phys seats are still in the shared map
 \* whose identity is map. pos is the room's position entry. owner is the
 \* recorded directory, kept when teardown deletes the position. editors counts
-\* open drafts. clean is the copy that still owes the editor-cleanup summary.
+\* open drafts. seated is how many of those editors still have a seat. clean is
+\* the copy that still owes the editor-cleanup summary.
 \* owed is set by a sweep that has a recorder, until Announce queues it.
 \* job is the copy that will emit the queued presence event. held is a save
 \* awaiting storage, saved the position it captured, cache the document slot for
 \* cmap, docOps and docImpl
 \* that document's retained operations and class, impl the latest loaded class.
-VARIABLES up, live, phys, map, maps, pos, owner, editors, lives, elife, job, clean, owed, held, saved,
+VARIABLES up, live, phys, map, maps, pos, owner, editors, seated, lives, elife, job, clean, owed, held, saved,
           admit, version, cache, cmap, docOps, docImpl, impl
 \* Oracle: the lifetime, order and operations the room should report, whichever
 \* copy sweeps or tears down. seen is the lifetime the implementation reported
 \* since the last turnover and old holds the lifetimes it reported before.
 VARIABLES out, oLife, oOrder, oHist, seen, old, published, stopOk, steps
-vars == <<up, live, phys, map, maps, pos, owner, editors, lives, elife, job, clean, owed, held, saved, admit,
+vars == <<up, live, phys, map, maps, pos, owner, editors, seated, lives, elife, job, clean, owed, held, saved, admit,
           version, cache, cmap, docOps, docImpl, impl,
           out, oLife, oOrder, oHist, seen, old, published, stopOk, steps>>
 
 \* Who announces a sweep. The recorded owner, even after its position was
-\* deleted, never the copy whose timer fired. A mutant turns this off.
+\* deleted, while that copy is still up. An empty room with no owner is
+\* announced by the copy whose timer fired. A down owner announces nothing.
+\* A mutant turns the announcement off.
 Announces == TRUE
-Announcer(c) == IF owner \in up THEN owner ELSE "none"
+Announcer(c) == IF owner \in up THEN owner ELSE IF owner = "none" /\ live = 0 THEN c ELSE "none"
 \* Which copy's stop deletes the room's position and clears its replay history.
 StopsRoom(c) == pos.life # 0 /\ pos.owner = c
 
 Init ==
     /\ up = Copies /\ live = 2 /\ phys = 2 /\ map = 1 /\ maps = 1
     /\ pos = [map |-> 1, owner |-> home, life |-> 1, order |-> 5]
-    /\ owner = home /\ editors = 2 /\ lives = 1 /\ elife = 0 /\ job = "none" /\ clean = "none" /\ owed = FALSE
+    /\ owner = home /\ editors = 2 /\ seated = 2 /\ lives = 1 /\ elife = 0 /\ job = "none" /\ clean = "none" /\ owed = FALSE
     /\ held = FALSE /\ saved = 0 /\ admit = 1
     /\ version = 1 /\ cache = "live" /\ cmap = 1 /\ docOps = <<1>> /\ docImpl = 1 /\ impl = 1
     /\ out = NoOut /\ oLife = 1 /\ oOrder = 5 /\ oHist = <<1>> /\ seen = 0 /\ old = {}
@@ -97,13 +100,18 @@ Join ==
           /\ owner' = IF s.pos.life = 0 THEN "none" ELSE IF owner = "none" THEN home ELSE owner
           /\ IF replaced THEN Turn ELSE Same
     /\ job' = home /\ Quiet
-    /\ UNCHANGED <<up, editors, clean, owed, held, saved, admit, version, cache, cmap, impl, Verdicts>>
+    /\ UNCHANGED <<up, editors, seated, clean, owed, held, saved, admit, version, cache, cmap, impl, Verdicts>>
 
+\* One seat leaves. If both an editor and a non-editor are seated, either may
+\* be the one that goes. An editor who leaves is reconciled by Cleanup.
 Leave ==
     /\ Tick /\ home \in up /\ live > 0 /\ job = "none" /\ clean = "none"
     /\ LET mp == IF phys = 1 THEN 0 ELSE map
-           s == Stamped(home, mp, live - 1, cache, cmap, docOps, docImpl)
-       IN /\ live' = live - 1 /\ phys' = phys - 1 /\ map' = mp
+           lv == live - 1
+           s == Stamped(home, mp, lv, cache, cmap, docOps, docImpl)
+       IN /\ live' = lv /\ phys' = phys - 1 /\ map' = mp
+          /\ \E n \in 0..seated : /\ (n = seated \/ n = seated - 1) /\ n <= lv
+                                 /\ seated' = n
           /\ pos' = s.pos /\ lives' = s.lives /\ elife' = s.elife
           /\ docOps' = s.docOps /\ docImpl' = s.docImpl
           /\ owner' = IF s.pos.life = 0 THEN "none" ELSE owner
@@ -113,7 +121,10 @@ Leave ==
 
 \* Time passes. Seats expire from the roster but stay in the shared map.
 Expire ==
-    /\ Tick /\ live > 0 /\ clean = "none" /\ \E l \in 0..(live - 1) : live' = l
+    /\ Tick /\ live > 0 /\ clean = "none"
+    /\ \E l \in 0..(live - 1) : /\ live' = l
+         /\ \E n \in 0..seated : /\ n <= l /\ n >= seated - (live - l)
+                                /\ seated' = n
     /\ IF live' = 0 THEN Turn ELSE Same
     /\ Quiet
     /\ UNCHANGED <<up, phys, map, maps, pos, owner, editors, lives, elife, job, clean, owed, held, saved, admit,
@@ -136,12 +147,12 @@ Sweep(c) ==
                 ELSE /\ job' = "none"
                      /\ UNCHANGED <<pos, lives, elife, docOps, docImpl, owner>>
     /\ Same /\ Quiet
-    /\ UNCHANGED <<up, live, maps, editors, clean, held, saved, admit, version, cache, cmap, impl, Verdicts>>
+    /\ UNCHANGED <<up, live, maps, editors, seated, clean, held, saved, admit, version, cache, cmap, impl, Verdicts>>
 
 \* The queued presence job runs after the room queue frees. It stamps and emits
 \* through the registration of the copy that queued it, even if that copy has
 \* since stopped. An occupied room advances its order, even if the emit fails.
-\* When open editors outnumber the live seats, Cleanup then emits the summary.
+\* When a recorded editor no longer has a seat, Cleanup then emits the summary.
 Announce ==
     /\ job # "none" /\ ~held /\ clean = "none"
     /\ LET s == Stamped(job, map, live, cache, cmap, docOps, docImpl)
@@ -155,9 +166,9 @@ Announce ==
                      ops |-> <<>>, via |-> job]
           /\ oOrder' = IF occ THEN oOrder + 1 ELSE oOrder
           /\ seen' = IF seen = 0 THEN l ELSE seen
-          /\ clean' = IF editors > live THEN job ELSE "none"
+          /\ clean' = IF editors > seated /\ (live > 0 \/ job = home) THEN job ELSE "none"
     /\ job' = "none" /\ owed' = FALSE
-    /\ UNCHANGED <<up, live, phys, map, maps, editors, held, saved, admit, version, cache, cmap,
+    /\ UNCHANGED <<up, live, phys, map, maps, editors, seated, held, saved, admit, version, cache, cmap,
                    impl, oLife, oHist, old, Verdicts, steps>>
 
 \* The editor-cleanup half of a prune. It does not count as a step. An occupied
@@ -167,13 +178,13 @@ Cleanup ==
     /\ LET inc == live > 0 /\ pos.life # 0
            p == IF inc THEN [pos EXCEPT !.order = pos.order + 1] ELSE pos
            l == IF inc THEN p.life ELSE elife
-       IN /\ pos' = p /\ editors' = IF live > 0 THEN live ELSE 0
+       IN /\ pos' = p /\ editors' = seated
           /\ clean' = "none"
           /\ out' = [kind |-> "summary", life |-> l, order |-> IF inc THEN p.order ELSE 0,
                      occ |-> inc, ops |-> <<>>, via |-> clean]
           /\ oOrder' = IF inc THEN oOrder + 1 ELSE oOrder
           /\ seen' = IF seen = 0 /\ l # 0 THEN l ELSE seen
-    /\ UNCHANGED <<up, live, phys, map, maps, owner, lives, elife, job, owed, held, saved, admit,
+    /\ UNCHANGED <<up, live, phys, map, maps, owner, seated, lives, elife, job, owed, held, saved, admit,
                    version, cache, cmap, docOps, docImpl, impl, oLife, oHist, old, Verdicts, steps>>
 
 \* Home admits an edit. It stamps, loads the document if the cache missed,
@@ -190,7 +201,7 @@ AdmitEdit ==
           /\ owner' = IF s.pos.life = 0 THEN "none" ELSE IF owner = "none" THEN home ELSE owner
     /\ cache' = "held" /\ cmap' = map /\ held' = TRUE /\ admit' = oLife
     /\ Quiet /\ Same
-    /\ UNCHANGED <<up, live, phys, map, maps, editors, job, clean, owed, version, impl, Verdicts>>
+    /\ UNCHANGED <<up, live, phys, map, maps, editors, seated, job, clean, owed, version, impl, Verdicts>>
 
 \* The write commits. Restore the document only if the position object is the
 \* one that admitted it, then announce the captured operation. The event is sent
@@ -212,7 +223,7 @@ ReleaseSave ==
           /\ oOrder' = IF due THEN oOrder + 1 ELSE oOrder
           /\ oHist' = IF due THEN Append(oHist, op) ELSE oHist
           /\ published' = (send = due)
-    /\ UNCHANGED <<up, live, phys, map, maps, editors, job, clean, owed, saved, admit, cmap, impl,
+    /\ UNCHANGED <<up, live, phys, map, maps, editors, seated, job, clean, owed, saved, admit, cmap, impl,
                    oLife, old, stopOk, steps>>
 
 \* Catch-up reads the lifetime, order and retained operations together. A cache
@@ -233,7 +244,7 @@ CatchUp ==
           /\ out' = [kind |-> "catchUp", life |-> l, order |-> IF occ THEN s.pos.order ELSE 0,
                      occ |-> occ, ops |-> IF s.cached THEN s.docOps ELSE <<>>, via |-> home]
           /\ seen' = IF seen = 0 THEN l ELSE seen
-    /\ UNCHANGED <<up, live, phys, map, maps, editors, job, clean, owed, held, saved, admit, version, impl,
+    /\ UNCHANGED <<up, live, phys, map, maps, editors, seated, job, clean, owed, held, saved, admit, version, impl,
                    oLife, oOrder, oHist, old, Verdicts>>
 
 \* A copy's teardown. It deletes the positions it owns and clears the history of
@@ -250,8 +261,17 @@ Stop(c) ==
                                      ELSE live = 0 \/ (pos' = NoPos /\ (cached => ops = <<>>)))
     /\ IF c = home /\ live > 0 THEN Turn ELSE Same
     /\ Quiet
-    /\ UNCHANGED <<live, phys, map, maps, owner, editors, lives, elife, job, clean, owed, held, saved, admit, version,
+    /\ UNCHANGED <<live, phys, map, maps, owner, editors, seated, lives, elife, job, clean, owed, held, saved, admit, version,
                    cache, cmap, docImpl, impl, published>>
+
+\* An empty snapshot stamps without emitting. The position and the recorded
+\* owner go away. The cursor it stores is LifetimeQueue's concern.
+Snapshot ==
+    /\ Tick /\ live = 0 /\ job = "none" /\ clean = "none" /\ home \in up
+    /\ pos' = NoPos /\ owner' = "none"
+    /\ Quiet /\ Same
+    /\ UNCHANGED <<up, live, phys, map, maps, editors, seated, lives, elife, job, clean, owed, held, saved,
+                   admit, version, cache, cmap, docOps, docImpl, impl, Verdicts>>
 
 \* A copy's setup. It registers its handle and installs a document class, either
 \* a new build or the cached module entry.
@@ -259,11 +279,11 @@ Setup(c) ==
     /\ Tick /\ c \notin up /\ up' = up \cup {c}
     /\ impl < 3 /\ \E fresh \in BOOLEAN : impl' = IF fresh THEN impl + 1 ELSE impl
     /\ Same /\ Quiet
-    /\ UNCHANGED <<live, phys, map, maps, pos, owner, editors, lives, elife, job, clean, owed, held, saved, admit,
+    /\ UNCHANGED <<live, phys, map, maps, pos, owner, editors, seated, lives, elife, job, clean, owed, held, saved, admit,
                    version, cache, cmap, docOps, docImpl, Verdicts>>
 
 Next ==
-    \/ Join \/ Leave \/ Expire \/ Announce \/ Cleanup \/ AdmitEdit \/ ReleaseSave \/ CatchUp
+    \/ Join \/ Leave \/ Expire \/ Announce \/ Cleanup \/ AdmitEdit \/ ReleaseSave \/ CatchUp \/ Snapshot
     \/ \E c \in Copies : Sweep(c) \/ Stop(c) \/ Setup(c)
     \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
@@ -280,7 +300,7 @@ I5Published == published
 \* leaves or expires.
 I6PerRoomOwner ==
     /\ pos.owner \in {"none", home} /\ owner \in {"none", home} /\ stopOk
-    /\ out.kind # "none" => out.via = home
+    /\ out.kind # "none" => out.via = home \/ owner = "none"
 \* A sweep that still has a recorded owner queues that owner's announcement.
 I9SweepAnnounced == owed => job # "none"
 =============================================================================
