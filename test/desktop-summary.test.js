@@ -372,6 +372,49 @@ test.each(["save failure", "session switch", "rename", "seat expiry"])(
   },
 )
 
+test("retyping a deleted character while saving keeps the new insertion", async () => {
+  await together(async ({ type, settle, rpc, ada, input }) => {
+    type("dog")
+    await settle()
+    type("dog!")
+    type("dog")
+    type("dog!")
+    await settle()
+    expect((await rpc.snapshot(ada)).summary.text).toBe("dog!")
+    expect(input.value).toBe("dog!")
+  })
+})
+
+test("a replacement stays before its unsaved suffix", async () => {
+  await together(async ({ type, settle, rpc, ada, input }) => {
+    for (let i = 0; i < 16; i++) {
+      type("dog")
+      await settle()
+      type("dog.")
+      type("cat.")
+      await settle()
+      expect((await rpc.snapshot(ada)).summary.text).toBe("cat.")
+      expect(input.value).toBe("cat.")
+    }
+  })
+})
+
+test("late insertions move to the next draft in display order", async () => {
+  await together(async ({ type, settle, rpc, ada, read, input, prompts }) => {
+    type("dog")
+    await settle()
+    const { draftID, version } = read().summary
+    const sent = rpc.send({ ...ada, draftID, expectedVersion: version })
+    type("cat dog")
+    type("big cat dog")
+    await sent
+    await settle()
+    expect(prompts).toEqual(["Room summary from Ada\ndog"])
+    expect((await rpc.snapshot(ada)).summary.text).toBe("big cat ")
+    expect(input.value).toBe("big cat ")
+  })
+})
+
 test("replacing pending typing leaves a teammate's insertion between its characters", async () => {
   await together(async ({ type, settle, rpc, ada, input }) => {
     const update = rpc.update

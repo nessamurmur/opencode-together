@@ -41,6 +41,7 @@ async function insertionID(member, { version, diff: { start, remove, insert } })
 export function rangeQueue(base) {
   let doc
   const queue = []
+  const deletedBefore = new Map()
   let chars = Array.from({ length: base.text.length }, (_, index) => ({ index }))
   let text = base.text
 
@@ -52,28 +53,30 @@ export function rangeQueue(base) {
 
   function change({ start, remove, insert }) {
     const end = start + remove
-    let to = end
+    const left = chars[start - 1]
+    const right = chars[end]
     let replacement
-    do {
-      let from = to
-      if (from > start) {
+    if (insert && (!remove || right?.source)) {
+      const deleted = deletedBefore.get(right)
+      const after = !remove && !!left && (!!left.source || (!right && !deleted))
+      const anchor = after ? left : right?.source ? right : (deleted ?? right)
+      replacement = { anchor, after, remove: 0, insert }
+      queue.push(replacement)
+    }
+    if (!insert && chars[start]?.source) deletedBefore.set(right, chars[start])
+    for (let to = end; to > start; ) {
+      let from = to - 1
+      while (
+        from > start &&
+        chars[from - 1].source === chars[from].source &&
+        chars[from - 1].index + 1 === chars[from].index
+      )
         from--
-        while (
-          from > start &&
-          chars[from - 1].source === chars[from].source &&
-          chars[from - 1].index + 1 === chars[from].index
-        )
-          from--
-      }
-      const left = chars[from - 1]
-      const right = chars[from]
-      const after = !remove && !!left && (!right || !!left.source)
-      const anchor = after ? left : right
-      const edit = { anchor, after, remove: to - from, insert: replacement ? "" : insert }
+      const edit = { anchor: chars[from], after: false, remove: to - from, insert: replacement ? "" : insert }
       queue.push(edit)
       replacement ??= edit
       to = from
-    } while (to > start)
+    }
     const added = Array.from({ length: insert.length }, (_, index) => ({ source: replacement, index }))
     chars = chars.slice(0, start).concat(added, chars.slice(end))
     text = text.slice(0, start) + insert + text.slice(end)
@@ -81,6 +84,7 @@ export function rangeQueue(base) {
 
   function reject(input) {
     const failed = queue.shift()
+    deletedBefore.clear()
     const kept = []
     let corrected = ""
     for (const [i, char] of chars.entries()) {
@@ -165,6 +169,14 @@ export function rangeQueue(base) {
     request,
     render,
     queue,
+    lateText() {
+      if (queue.some((item) => item.remove)) return text
+      const pending = new Set(queue)
+      return chars
+        .filter(({ source }) => pending.has(source))
+        .map(({ source, index }) => source.insert[index])
+        .join("")
+    },
     get text() {
       return text
     },
@@ -312,9 +324,7 @@ export function summaryRoom(session, option) {
         receipt = undefined
         if (edits?.queue.length) {
           if (next.sentBy) next = await call("open")
-          const late = edits.queue.some((item) => item.remove)
-            ? input.value
-            : edits.queue.map((item) => item.insert).join("")
+          const late = edits.lateText()
           show(next)
           const insert = next.text && late ? `\n${late}` : late
           edits.change({ start: next.text.length, remove: 0, insert })
