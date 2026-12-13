@@ -36,6 +36,7 @@ MUTANTS=(
   "LifetimeOwnerMutantSweep.cfg I6PerRoomOwner"
   "LifetimeOwnerMutantStop.cfg I6PerRoomOwner"
   "LifetimeOwnerMutantSilent.cfg I9SweepAnnounced"
+  "LifetimeOwnerMutantDeleted.cfg I9SweepAnnounced"
   "LifetimeQueueMutantForget.cfg I7EmptyAnchored"
   "LifetimeQueueMutantStale.cfg I8NoReuse"
 )
