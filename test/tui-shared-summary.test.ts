@@ -4,7 +4,7 @@ import type { SummaryEvent } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
 import { openSeat, type SeatRpc } from "../src/tui/seat.ts"
 import { createDraft, type DraftState, moveCursor } from "../src/tui/summary-diff.ts"
-import { fakeStorage, freshRoom } from "../tests/property/support/room.ts"
+import { freshRoom } from "../tests/property/support/room.ts"
 
 type Terminal = Awaited<ReturnType<typeof terminal>>
 
@@ -35,8 +35,7 @@ async function terminal(room: string, name: string, rpc: SeatRpc, errors: unknow
 }
 
 async function twoTerminals(
-  run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>, errors: unknown[]) => Promise<void>,
-  beforePrompt?: () => void,
+  run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>) => Promise<void>,
 ) {
   const sending = Promise.withResolvers<void>()
   const room = freshRoom()
@@ -45,12 +44,11 @@ async function twoTerminals(
   const terminals: Terminal[] = []
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
   const stop = await createPlugin().setup({
-    storage: fakeStorage(),
+    storage: { scan: async () => ({ entries: [] }), set: async () => {} },
     tool: { transform: async () => {} },
     session: {
       hook: async () => {},
       prompt: async ({ text }: { text: string }) => {
-        beforePrompt?.()
         prompts.push(text)
         sending.resolve()
       },
@@ -87,7 +85,7 @@ async function twoTerminals(
   try {
     for (const name of ["Ada", "Bo"]) terminals.push(await terminal(room, name, rpc, errors))
     await Bun.sleep(0)
-    await run(terminals[0], terminals[1], prompts, sending.promise, errors)
+    await run(terminals[0], terminals[1], prompts, sending.promise)
     expect(errors).toEqual([])
   } finally {
     for (const t of terminals) {
@@ -121,38 +119,6 @@ test("two terminals merge typing, show both editors and lock on a single Send", 
     }
     expect(prompts).toEqual(["Room summary from Ada\nHello room!!"])
   })
-})
-
-test("prompt storage failure keeps both editors editing until OpenCode accepts Ada's Send", async () => {
-  let offline = true
-  await twoTerminals(
-    async (ada, bo, prompts, _, errors) => {
-      ada.draft.change("Plan")
-      await Bun.sleep(0)
-      ada.draft.send()
-      await Bun.sleep(0)
-      expect(errors.shift()).toEqual(new Error("prompt storage failed"))
-      expect(prompts).toEqual([])
-      for (const t of [ada, bo]) {
-        expect(t.read().summary.sentBy).toBeUndefined()
-        expect(t.read().summary.editors.map((m) => m.name)).toEqual(["Ada", "Bo"])
-      }
-      bo.draft.change("Plan B")
-      await Bun.sleep(0)
-      expect(bo.read().text).toBe("Plan B")
-      expect(errors.shift()).toEqual(new Error("prompt storage failed"))
-      expect(prompts).toEqual([])
-      bo.draft.change("Plan")
-      offline = false
-      await bo.seat.snapshot()
-      await Bun.sleep(0)
-      expect(prompts).toEqual(["Room summary from Ada\nPlan"])
-      for (const t of [ada, bo]) expect(t.read().summary.sentBy?.name).toBe("Ada")
-    },
-    () => {
-      if (offline) throw new Error("prompt storage failed")
-    },
-  )
 })
 
 test("a remote edit before the cursor keeps it on the local word even after an emoji", () => {

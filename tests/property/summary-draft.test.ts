@@ -311,6 +311,7 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
     expect(events).toMatchObject([
       { room, summary: initial },
       { room: otherRoom, summary: foreign },
+      { room: otherRoom, summary: { ...foreign, editors: [] } },
     ])
   })
 })

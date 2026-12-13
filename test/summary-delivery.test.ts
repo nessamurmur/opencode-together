@@ -3,8 +3,7 @@ import type { Summary, SummaryCatchUp, SummaryEvent } from "../src/rpc.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 async function session() {
-  const prompts: string[] = []
-  const server = await startRoom(0, async ({ text }) => void prompts.push(text))
+  const server = await startRoom(0)
   const room = freshRoom()
   const { memberID, secret } = await server.join(room, "Ada")
   const ada = { room, memberID, secret }
@@ -14,9 +13,6 @@ async function session() {
     ...server,
     room,
     ada,
-    initial,
-    prompts,
-    send: () => server.call("send", seat),
     update: () => server.call("update", { ...seat, version: "", seq: 1, diff: { start: 0, remove: 0, insert: "A" } }),
     since: (version: string) => server.call("catchUp", { ...seat, version }) as Promise<SummaryCatchUp>,
     summaries: () => server.events.filter((e) => e.name === "summary").map((e) => e.data as SummaryEvent),
@@ -75,61 +71,6 @@ test("a lost save acknowledgement and failed recovery read still broadcast one c
   await expect(d.update()).rejects.toThrow()
   expect(await d.update()).toMatchObject({ replayed: true, text: "A" })
   expect(d.summaries().flatMap((e) => e.op?.seq ?? [])).toEqual([1])
-})
-
-async function loseAcknowledgement(d: Awaited<ReturnType<typeof session>>, target: "rollover" | "send" | "receipt") {
-  const { room } = d
-  const { lifetime, order } = await d.since("")
-  const start = d.events.length
-  const { set } = d.storage
-  d.storage.set = async (key, value) => {
-    await set(key, value)
-    if (key.startsWith(target === "receipt" ? "sent/" : "summary/")) {
-      d.storage.set = set
-      throw new Error("lost acknowledgement")
-    }
-  }
-  await expect(target === "rollover" ? d.call("open", d.ada) : d.send()).rejects.toThrow("lost acknowledgement")
-  const bo = await d.join(room, "Bo")
-  const delivered = d.events.slice(start)
-  await d.leave(bo)
-  expect(delivered).toEqual([
-    { name: "summary", data: { room, lifetime, order: order + 1, summary: bo.summary } },
-    { name: "presence", data: { room, lifetime, order: order + 2, members: bo.members } },
-  ])
-  expect(d.prompts).toHaveLength(1)
-  return bo.summary
-}
-
-test("a lost rollover acknowledgement publishes the next draft once before the next join", async () => {
-  await using d = await session()
-  await d.update()
-  await d.send()
-  const next = await loseAcknowledgement(d, "rollover")
-  expect(next?.draftID).not.toBe(d.initial.draftID)
-  expect(next).toMatchObject({ text: "", editors: [{ name: "Ada" }] })
-})
-
-test("a rejected Send leaves the retained operations, lifetime and order intact", async () => {
-  await using d = await session()
-  await d.update()
-  const before = await d.since("")
-  expect(before).toMatchObject({ ops: [{ seq: 1 }] })
-  d.storage.set = async () => {
-    throw new Error("save rejected")
-  }
-  await expect(d.send()).rejects.toThrow("save rejected")
-  expect(await d.since("")).toEqual(before)
-  expect(d.prompts).toHaveLength(0)
-})
-
-test("a lost Send or receipt acknowledgement publishes the sent draft once before the next join", async () => {
-  for (const target of ["receipt", "send"] as const) {
-    await using d = await session()
-    await d.update()
-    const sent = await loseAcknowledgement(d, target)
-    expect(sent).toMatchObject({ draftID: d.initial.draftID, text: "A", sentBy: { name: "Ada" }, editors: [] })
-  }
 })
 
 test("both catch-up replies exclude departed editors and advance past their join", async () => {

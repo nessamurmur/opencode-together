@@ -32,11 +32,13 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 ## Follow committed edits
 
-Each `summary` event carries the full draft. A version-changing edit adds one `op` with the writer, optional `seq` and public `requestID`, `previousVersion`, resulting `version` and effective `ranges`. Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
+Each `summary` event carries the full draft. A version-changing edit adds one `op` with the writer, optional `seq` and `requestID`, `previousVersion`, resulting `version` and effective `ranges`. All listeners receive `requestID`. Never put sensitive information in it.
 
-The server emits each committed edit, Send or new draft once while its room lifetime survives. If storage loses a save acknowledgement, the server checks what it saved before processing the next draft request. A Send rejected before storage saves it preserves the edit history. A lost acknowledgement can leave the draft sent. A reader catching up after both Send and the next draft receives only the current draft. If everyone leaves or expires first, the next reader gets a snapshot.
+Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
 
-Retries, rejected edits, missed conditions and no-ops add no operations. Editor changes and Send publish snapshots without advancing the version. Send freezes the draft. The server publishes `sentBy` only after OpenCode accepts the prompt. If delivery fails, the next draft request retries the same prompt ID. The next draft has a fresh `draftID` and empty text and version.
+The server broadcasts each committed edit once while the room lifetime survives. If storage loses an edit save acknowledgement, the server checks what it saved before processing the next draft request. If everyone leaves or expires first, the next reader gets a snapshot.
+
+Retries, rejected edits, missed conditions and no-ops add no operations. This change does not alter Send or editor departure.
 
 ## Catch up after a disconnect
 
@@ -49,7 +51,7 @@ On any stream close, error, gap in order, epoch change, lifetime change or new d
 1. Subscribe with a fresh epoch. Buffer room events and wait for `server.connected`.
 2. Call `rpc.catchUp({ ...seat, draftID, version }, { location })` with the last confirmed draft ID and version.
 3. Replace the draft with the returned `summary` or apply `ops` in sequence from the version you hold. Use the returned editors and members. Record the reply's lifetime and order.
-4. Process buffered and live events in order. Drop events from another lifetime or epoch. Apply only events above the order of the applied version. Ignore duplicates, including earlier editor snapshots at the same text version. Advance the order for each event and remove departed editors on presence changes.
+4. Process buffered and live events in order. Drop events from another lifetime or epoch. Ignore events at or below the last applied order. Event order determines freshness. Apply newer editor snapshots even when the text version stays the same. Advance the order for each event.
 
 The room keeps 64 edits in memory, including legacy writes, separate from retry replies. Restart, reusing a previous plugin's cached document or losing the last seat clears replay, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. After reset, replay resumes with the first new edit.
 

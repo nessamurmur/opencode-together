@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, cursor, type Presence, roster, type Seat } from "./presence.ts"
-import type { DraftChange, Member, RoomKey, Summary, SummaryAck, SummaryCatchUp, SummaryEvent } from "./rpc.ts"
+import type {
+  DraftChange,
+  DraftRequest,
+  Member,
+  RoomKey,
+  Summary,
+  SummaryAck,
+  SummaryCatchUp,
+  SummaryEvent,
+} from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
@@ -20,7 +29,7 @@ type Stored = {
   highest?: Record<string, number>
 }
 type Draft = { stored: Stored; doc: SharedText }
-type Request = Credentials & DraftChange & Pick<Summary, "draftID">
+type Request = Credentials & DraftRequest & DraftChange
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
@@ -28,13 +37,11 @@ type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
   editors?: Map<RoomKey, Set<string>>
-  pendingSends?: WeakSet<Map<string, Seat>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-shared[key].pendingSends ??= new WeakSet()
-const { queue, live, editors, pendingSends } = shared[key]
+const { queue, live, editors } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -85,24 +92,19 @@ export function summaryDrafts(
 
   async function announce(room: RoomKey, draft: Draft, seats = presence.get(room), op?: SummaryEvent["op"]) {
     const summary = view(room, draft)
-    if (seats && seats === presence.get(room) && roster(presence, room, now()).length)
-      await emit({ room, ...cursor(seats, true), summary, ...(op && { op }) })
+    if (op && (seats !== presence.get(room) || !roster(presence, room, now()).length)) return summary
+    await emit({ room, ...cursor(seats, true), summary, ...(op && { op }) })
     return summary
   }
 
   // OpenCode deduplicates prompts by message ID, including after a restart between prompt and receipt.
-  async function deliver(room: RoomKey, draft: Draft, sent: Sent, seats: Map<string, Seat> | undefined) {
+  async function deliver(room: RoomKey, sent: Sent) {
     const text = forAgent({ kind: "summarized", from: sent.sentBy.name, edited: sent.text })
     if (text !== undefined) await ctx.session.prompt({ sessionID: room, id: `msg_${sent.draftID}`, text })
-
-    const record = ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
-    // Only the original lifetime has a Send to announce. Receipt retries must not announce it again.
-    if (!seats || !pendingSends.delete(seats)) return record
-    editors.delete(room)
-    await record.finally(() => announce(room, draft, seats))
+    await ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
   }
 
-  async function load(room: RoomKey, recovering = false) {
+  async function load(room: RoomKey) {
     const seats = presence.get(room)
     const cached = seats && live.get(seats)
     if (cached) {
@@ -116,51 +118,55 @@ export function summaryDrafts(
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return
-    const draft = { stored, doc: new SharedText(stored.log) }
-    if (!recovering && stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
-      await deliver(room, draft, stored.sent, seats)
+    if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
+      await deliver(room, stored.sent)
+      await emit({ room, ...cursor(seats, true), summary: { ...stored.sent, editors: [] } })
     }
-    if (seats && !recovering) live.set(seats, draft)
+    const draft = { stored, doc: new SharedText(stored.log) }
+    if (seats) live.set(seats, draft)
     return draft
   }
 
-  async function save(room: RoomKey, draft: Draft, opener?: string, previous = draft.doc.ops) {
+  async function persist(room: RoomKey, draft: Draft, opener?: string) {
     const seats = presence.get(room)
     if (seats) live.delete(seats)
-    const { sent, draftID } = draft.stored
+    await ctx.storage.set(current(room), draft.stored)
+    if (opener) editors.set(room, new Set([opener]))
+    if (draft.stored.sent) {
+      editors.delete(room)
+      await deliver(room, draft.stored.sent)
+    }
+    if (seats) live.set(seats, draft)
+  }
+
+  async function save(room: RoomKey, draft: Draft, opener?: string) {
+    await persist(room, draft, opener)
+    return announce(room, draft)
+  }
+
+  async function saveEdit(room: RoomKey, draft: Draft, previous: SharedText["ops"]) {
+    const seats = presence.get(room)
     const { ops } = draft.doc
     const op = ops === previous ? undefined : ops.at(-1)
     try {
-      await ctx.storage.set(current(room), draft.stored)
+      await persist(room, draft)
     } catch (error) {
-      // Keep the room queue until storage tells us which draft won.
+      // Keep the room queue until storage tells us whether this edit committed.
       while (presence.get(room) === seats && roster(presence, room, now()).length) {
-        const saved = await load(room, true).catch(() => null)
+        const saved = await load(room).catch(() => null)
         if (saved === null) {
           await new Promise((resolve) => setTimeout(resolve, 25))
           continue
         }
-        if (saved?.stored.draftID !== draftID) break
-        const committed = saved.doc.view.version === draft.doc.view.version && !!saved.stored.sent === !!sent
+        if (saved?.stored.draftID !== draft.stored.draftID) break
+        const committed = saved.doc.view.version === draft.doc.view.version
         saved.doc.ops = committed ? ops : previous
-        if (committed) await publish(saved)
-        else if (seats) live.set(seats, saved)
+        if (committed && op) await announce(room, saved, seats, op)
         break
       }
       throw error
     }
-    return publish(draft)
-
-    async function publish(saved: Draft) {
-      if (opener && roster(presence, room, now()).some((m) => m.memberID === opener))
-        editors.set(room, new Set([opener]))
-      if (sent) {
-        if (seats) pendingSends.add(seats)
-        await deliver(room, saved, sent, seats)
-      }
-      if (seats) live.set(seats, saved)
-      return op || opener ? announce(room, saved, seats, op) : view(room, saved)
-    }
+    return op ? announce(room, draft, seats, op) : view(room, draft)
   }
 
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
@@ -185,7 +191,7 @@ export function summaryDrafts(
     if (!log) return "invalid_update" as const
     if (seq === undefined) {
       if (log === stored.log) return view(room, { stored, doc })
-      return save(room, { stored: { ...stored, log }, doc }, undefined, previous)
+      return saveEdit(room, { stored: { ...stored, log }, doc }, previous)
     }
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
@@ -197,7 +203,7 @@ export function summaryDrafts(
     for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]
     const next = { ...stored, log, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
     if (recent.length === MAX_REPLIES) next.horizon = next.recent[0].logLength
-    await save(room, { stored: next, doc }, undefined, previous)
+    await saveEdit(room, { stored: next, doc }, previous)
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
@@ -209,7 +215,8 @@ export function summaryDrafts(
       if (!seat) return "not_member" as const
       if (method === "update" && "update" in request) return "version_mismatch" as const
       const draft = await load(room)
-      if (!authenticate(presence, request, now())) return "not_member" as const
+      if ((method === "update" || method === "catchUp") && !authenticate(presence, request, now()))
+        return "not_member" as const
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
@@ -221,9 +228,8 @@ export function summaryDrafts(
         editors.set(room, ids)
         return announce(room, draft)
       }
-      if (!draft) return "draft_sent" as const
-      if (method === "catchUp") return catchUp(draft, request)
-      if (draft.stored.draftID !== draftID) return "draft_sent" as const
+      if (method === "catchUp" && draft) return catchUp(draft, request)
+      if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
       if (method === "update") return update(draft, seat, request)
       const { stored, doc } = draft
       if (stored.sent) return "draft_sent" as const
@@ -237,7 +243,7 @@ export function summaryDrafts(
 
   return {
     act,
-    prune: (room: RoomKey) =>
+    prune: (room: RoomKey, seats = presence.get(room)) =>
       serial(room, async () => {
         const ids = editors.get(room)
         if (!ids) return
@@ -245,9 +251,8 @@ export function summaryDrafts(
         if (members.length === ids.size) return
         if (members.length) editors.set(room, new Set(members.map((member) => member.memberID)))
         else editors.delete(room)
-        const seats = presence.get(room)
         const draft = await load(room)
-        if (seats && draft && !draft.stored.sent) await announce(room, draft, seats)
+        if (draft && !draft.stored.sent) await announce(room, draft, seats)
       }),
     snapshot: (room: RoomKey) =>
       serial(room, async () => {

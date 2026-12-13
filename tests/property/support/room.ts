@@ -9,7 +9,7 @@ type Handler = (input: unknown, context: unknown) => Promise<unknown>
 
 export type Seat = { room: string; memberID: string; secret: string }
 
-export function fakeStorage() {
+function fakeStorage() {
   const data = new Map<string, Json>()
   return {
     data,

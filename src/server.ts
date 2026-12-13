@@ -97,7 +97,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
             ...cursor(seats, true),
             members: roster(presence, room, now()),
           } satisfies PresenceEvent),
-          summaries.prune(room),
+          summaries.prune(room, seats),
         ])
       }
 
@@ -113,6 +113,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
           const seat = join(presence, room, name, now())
+          const seats = presence.get(room)
+          if (seats?.size === 1) drafts.delete(seats)
           await announce(room)
           return { ...(await snapshot(room)), memberID: seat.member.memberID, secret: seat.secret } satisfies Joined
         },
