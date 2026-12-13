@@ -278,6 +278,8 @@ export function summaryDrafts(
   return {
     act,
     stop() {
+      // The recorded owner stays, so a sweep while this copy is down announces nothing.
+      sweeps.delete(directory)
       for (const [room, position] of positions) {
         if (owners.get(room) !== directory) continue
         positions.delete(room)
