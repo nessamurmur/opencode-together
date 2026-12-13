@@ -87,56 +87,133 @@ if (Bun.which("opencode")) {
     return { ada, bo, seat, base, at, noOps }
   }
 
-  test("OpenCode restores the reply horizon from an oversized SQLite draft on restart", async () => {
-    await using server = botChatServer()
+  async function sqliteDraft(server: ReturnType<typeof botChatServer>) {
     const { ada, seat, base, at } = await editors(server)
     const { room } = seat
     const { draftID } = base
-    const diff = { start: 0, remove: 0, insert: "x" }
     const [path] = new Bun.Glob("**/opencode.db").scanSync({ cwd: server.home, dot: true, absolute: true })
-    using db = new Database(path, { create: false })
-    const row = db.query<{ value: string }, [string]>(
-      "SELECT value FROM kv WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?",
-    )
+    const db = new Database(path, { create: false })
+    const where = "WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?"
     function read(): State {
-      const result = row.get(draftID)
+      const result = db.query<{ value: string }, [string]>(`SELECT value FROM kv ${where}`).get(draftID)
       if (!result) throw new Error("Missing summary")
       return JSON.parse(result.value)
     }
+    function seed(stored: State) {
+      db.query(`UPDATE kv SET value = ? ${where}`).run(JSON.stringify(stored), draftID)
+    }
+    let rpc = ada
+    let writer = seat
+    async function restart() {
+      rpc = (await server.start()).client.rpc(Together)
+      const { memberID, secret, summary } = (await retryUnavailable(() => rpc.join({ room }, at))) as Joined
+      writer = { room, memberID, secret }
+      return { memberID, summary }
+    }
+    function update(version: string, insert: string, seq?: number, start = 0) {
+      return rpc.update(
+        { ...writer, draftID, version, seq, diff: { start, remove: 0, insert } },
+        at,
+      ) as Promise<Summary>
+    }
+    function operations(stored: State, inserts: string[]) {
+      const offset = stored.log.length - inserts.length
+      stored.log = stored.log.map((entry, i) => {
+        if (i < offset) return entry
+        const previousVersion = stored.log[i - 1]?.version ?? ""
+        const ranges = [{ start: 0, remove: 0, insert: inserts[i - offset] }]
+        return { ...entry, op: { writer: base.editors[0], previousVersion, version: entry.version, ranges } }
+      })
+    }
+    return { db, seat, read, seed, restart, update, operations, [Symbol.dispose]: () => db.close() }
+  }
+
+  test("OpenCode expires a misplaced no-op after a duplicate in the SQLite snapshot prefix", async () => {
+    await using server = botChatServer()
+    using d = await sqliteDraft(server)
+    const x = await d.update("", "x")
+    const xx = await d.update(x.version, "x")
+    expect(await d.update(xx.version, "", 1)).toMatchObject({ text: "xx", committedVersion: 2 })
+    const stored = d.read()
+    stored.snapshotAt = 2
+    stored.log.unshift(stored.log[0])
+    d.seed(stored)
+
+    // A failed save forces a reload without replacing the seat that owns the retry.
+    d.db.run(
+      "CREATE TRIGGER fail BEFORE UPDATE ON kv WHEN OLD.key LIKE '%summary%' BEGIN SELECT RAISE(ABORT, 'fail'); END",
+    )
+    await expect(d.update(xx.version, "", 2)).rejects.toThrow()
+    d.db.run("DROP TRIGGER fail")
+    const retry = await d.update(xx.version, "", 1).catch((error: unknown) => error)
+    expect(retry).toMatchObject({ type: "request_expired" })
+    expect(await d.update(xx.version, "", 2)).toMatchObject({ text: "xx", replayed: false })
+    const saved = d.read()
+    expect(saved).toMatchObject({ snapshotAt: 3, horizon: 3, highest: { [d.seat.memberID]: 2 } })
+    expect(saved.recent.map((reply) => reply.seq)).toEqual([2])
+  }, 30_000)
+
+  test("OpenCode accepts the SQLite recovery snapshot after a later legacy edit", async () => {
+    await using server = botChatServer()
+    using d = await sqliteDraft(server)
+    const x = await d.update("", "x")
+    const stored = d.read()
+    stored.log.push(stored.log[0])
+    d.seed(stored)
+    expect((await d.restart()).summary).toMatchObject({ text: "x", version: x.version })
+    expect(await d.update(x.version, "!")).toMatchObject({ text: "!x" })
+    expect(d.read()).toMatchObject({ snapshotAt: 2, horizon: 2, recent: [] })
+    await expect(d.update("", "?", 1)).rejects.toMatchObject({ type: "stale_base" })
+    expect(await d.update(x.version, "?", 1, 1)).toMatchObject({ text: "!x?", committedVersion: 4 })
+  }, 30_000)
+
+  test("OpenCode drops corrupt SQLite operations before a no-op can save them for catch-up", async () => {
+    await using server = botChatServer()
+    using d = await sqliteDraft(server)
+    const x = await d.update("", "x")
+    const xx = await d.update(x.version, "x", 1)
+    const stored = d.read()
+    d.operations(stored, ["x", "WRONG"])
+    d.seed(stored)
+    const { summary } = await d.restart()
+    expect(summary).toMatchObject({ text: "xx", version: xx.version })
+    expect(await d.update(xx.version, "", 1)).toMatchObject({ text: "xx", replayed: false })
+    const saved = d.read()
+    expect(saved.log.filter((entry) => entry.op)).toEqual([])
+    expect(saved).toMatchObject({ snapshotAt: 2, horizon: 2, highest: { [d.seat.memberID]: 1 } })
+    expect(saved.recent).toHaveLength(1)
+    await expect(d.update(x.version, "!", 2)).rejects.toMatchObject({ type: "stale_base" })
+  }, 30_000)
+
+  test("OpenCode restores the reply horizon from oversized SQLite replies on restart", async () => {
+    await using server = botChatServer()
+    using d = await sqliteDraft(server)
     const versions = [""]
     const edit = async (seq: number) => {
-      const ack = (await ada.update({ ...seat, draftID, version: versions[seq], seq, diff }, at)) as SummaryAck
-      versions.push(ack.version)
+      versions.push((await d.update(versions[seq], "x", seq)).version)
     }
     await edit(0)
-    expect(read().horizon).toBe(1)
+    expect(d.read().horizon).toBe(1)
     await edit(1)
-    const first = read().recent[1]
+    const first = d.read().recent[1]
     for (let seq = 2; seq <= 65; seq++) await edit(seq)
-    const stored = read()
+    const stored = d.read()
     stored.recent.unshift(first)
     stored.horizon = 0
-    stored.log = stored.log.map((entry, i) => ({
-      ...entry,
-      op: { writer: base.editors[0], previousVersion: versions[i], version: entry.version, ranges: [diff] },
-    }))
-    db.query("UPDATE kv SET value = ? WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?").run(
-      JSON.stringify(stored),
-      draftID,
-    )
+    d.operations(stored, Array(64).fill("x"))
+    d.seed(stored)
 
-    const rpc = (await server.start()).client.rpc(Together)
-    const { memberID, secret, summary } = (await retryUnavailable(() => rpc.join({ room }, at))) as Joined
+    const { memberID, summary } = await d.restart()
     expect(summary).toMatchObject({ version: versions[66], text: "x".repeat(66) })
-    const write = (version: string) => rpc.update({ room, memberID, secret, draftID, version, seq: 1, diff }, at)
+    const write = (version: string) => d.update(version, "x", 1) as Promise<SummaryAck>
     await expect(write(versions[2])).rejects.toMatchObject({ type: "stale_base" })
-    const ack = (await write(versions[3])) as SummaryAck
+    const ack = await write(versions[3])
     expect(ack).toMatchObject({ committedVersion: 67, replayed: false })
     expect(await write(versions[3])).toEqual({ ...ack, replayed: true })
-    const saved = read()
+    const saved = d.read()
     expect(saved.recent).toHaveLength(64)
     expect(saved.horizon).toBe(4)
-    expect(saved.highest).toEqual({ [seat.memberID]: 65, [memberID]: 1 })
+    expect(saved.highest).toEqual({ [d.seat.memberID]: 65, [memberID]: 1 })
     expect(saved.log.some((entry) => entry.op)).toBeFalse()
   }, 30_000)
 
