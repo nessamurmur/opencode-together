@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { StorageEntry } from "@opencode/plugin"
-import { summaryReplay } from "../../src/client.ts"
 import { join } from "../../src/presence.ts"
 import type {
   PresenceEvent,
@@ -220,54 +219,21 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
     const reply = await d.since(snapshot ? "unknown" : "")
     await d.leave(editor)
     for (let seq = caughtUp; seq < edits.length; seq++) await write(seq)
-    const epoch = Symbol()
-    const buffered = d
-      .stream()
-      .slice(start)
-      .map((e) => ({ ...e, epoch }))
-    if ("ops" in reply) {
-      const partial = summaryReplay(d.initial, { ...reply, epoch }, buffered.slice(0, 2))
-      expect(partial?.ops).toEqual([...reply.ops])
+    const buffered = d.stream().slice(start)
+    const ops = "ops" in reply ? [...reply.ops] : []
+    const base = "summary" in reply ? reply.summary : d.initial
+    let order = reply.order
+    for (const event of buffered) {
+      expect(event.lifetime).toBe(reply.lifetime)
+      if (event.order <= reply.order) continue
+      expect(event.order).toBe(++order)
+      if ("op" in event && event.op) ops.push(event.op)
     }
-    const replay = summaryReplay(d.initial, { ...reply, epoch }, buffered)
-    if (!replay) throw new Error("Continuous stream needs another catch-up")
-    const { base, ops, editors } = replay
     const state = ops.reduce(apply, { text: base.text, version: base.version })
     expect(ops.map((op) => op.seq)).toEqual(edits.map((_, i) => i).slice(snapshot ? caughtUp : 0))
     expect(state).toEqual({ text: edits.toReversed().join(""), version })
-    expect(editors).toEqual(d.initial.editors)
+    expect(await d.since(version)).toMatchObject({ order, editors: d.initial.editors })
   }))
-
-test("a snapshot at A cannot undo B, even when Send keeps the same version", async () => {
-  await using d = await session(2)
-  const [ada, bo] = d.seats
-  const epoch = Symbol()
-  const empty = await d.since("")
-  const a = await d.write(0, { version: "", diff: insert("A") })
-  await d.call("open", bo)
-  const b = await d.write(0, { version: a.version, diff: insert("B", 1) })
-  const reply = await d.since(a.version)
-  const sent = (await d.call("send", { ...ada, draftID: a.draftID })) as Summary
-  const buffered = d
-    .events()
-    .slice(2)
-    .map((e) => ({ ...e, epoch }))
-  const replay = summaryReplay(a, { ...reply, epoch }, buffered)
-  if (!replay) throw new Error("Missing replay")
-  expect(replay.ops.reduce(apply, { text: replay.base.text, version: replay.base.version })).toEqual({
-    text: "AB",
-    version: b.version,
-  })
-  expect(replay.sentBy).toEqual(sent.sentBy)
-  expect(replay.editors).toEqual([])
-  expect(summaryReplay(d.initial, { ...empty, epoch }, buffered.slice(1))).toBeUndefined()
-  await d.call("open", ada)
-  const rolled = d
-    .events()
-    .slice(2)
-    .map((e) => ({ ...e, epoch }))
-  expect(summaryReplay(a, { ...reply, epoch }, rolled)).toBeUndefined()
-})
 
 test("the live log never exceeds 64 operations and starts empty on reload", () =>
   hegel.test((tc) => {

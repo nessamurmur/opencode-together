@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { retryUnavailable, summaryReplay } from "../src/client.ts"
+import { retryUnavailable } from "../src/client.ts"
 import {
   type Joined,
   type Snapshot,
@@ -165,17 +165,10 @@ if (Bun.which("opencode")) {
     expect(reply.ops.map((op) => op.seq)).toEqual([1, 2])
     expect(live.map(({ op }) => op?.seq)).toEqual([undefined, 2, 3])
     expect(live[0].summary.version).toBe(first.version)
-    const epoch = Symbol()
-    const replay = summaryReplay(
-      initial,
-      { ...reply, epoch },
-      live.map((e) => ({ ...e, epoch })),
-    )
-    if (!replay) throw new Error("Missing replay")
-    expect(replay.ops.map((op) => op.version)).toEqual([first.version, second.version, third.version])
-    const text = replay.ops.reduce((text, op) => op.ranges[0].insert + text, replay.base.text)
-    expect(text).toBe("321")
-    expect(replay.editors).toEqual(third.editors)
+    expect(live.map((event) => event.order)).toEqual([reply.order - 1, reply.order, reply.order + 1])
+    for (const event of live) expect(event.lifetime).toBe(reply.lifetime)
+    expect(live[2].op).toMatchObject({ previousVersion: reply.version, version: third.version })
+    expect(live[2].summary.text).toBe("321")
   }, 30_000)
 
   async function editors(server: ReturnType<typeof botChatServer>) {

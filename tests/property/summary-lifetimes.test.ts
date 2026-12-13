@@ -2,9 +2,8 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { Plugin } from "@opencode/plugin"
-import { summaryReplay } from "../../src/client.ts"
 import { beat, expire, join, leave, type Presence } from "../../src/presence.ts"
-import type { Summary, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
+import type { Summary, SummaryCatchUp } from "../../src/rpc.ts"
 import { summaryDrafts } from "../../src/summary-draft.ts"
 import { freshRoom } from "./support/room.ts"
 
@@ -28,13 +27,12 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
       scan: async () => ({ entries: stored ? [{ value: structuredClone(stored) }] : [] }),
       set: store,
     }
-    const buffered: SummaryEvent[] = []
     const start = () =>
       summaryDrafts(
         { storage } as unknown as Plugin.Context,
         presence,
         () => now,
-        async (event) => void buffered.push(event),
+        async () => {},
       )
     const enter = () => {
       const { member, secret } = join(presence, room, "Editor", now)
@@ -47,7 +45,6 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
     let first = 0
     let text = ""
     for (const { change, save, insert } of steps) {
-      buffered.length = 0
       const writer = enter()
       const confirmed = (await drafts.act("open", writer)) as Summary
       const edit = (insert: string) =>
@@ -111,15 +108,13 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
           expect(reply.ops.map((op) => op.version)).toEqual(versions.slice(i + 1))
         }
         if (version === confirmed.version) {
-          const epoch = Symbol()
-          const replay = summaryReplay(
-            confirmed,
-            { ...reply, epoch },
-            buffered.map((event) => ({ ...event, epoch })),
-          )
-          if (!replay) throw new Error("Missing replay across seat changes")
-          expect(replay.ops.reduce((s, op) => s + op.ranges[0].insert, replay.base.text)).toBe(text)
-          expect(replay.editors).toEqual(summary.editors)
+          const current = "summary" in reply ? reply.summary : reply
+          expect(current.editors).toEqual(summary.editors)
+          expect(
+            "summary" in reply
+              ? reply.summary.text
+              : reply.ops.reduce((s, op) => s + op.ranges[0].insert, confirmed.text),
+          ).toBe(text)
         }
       }
     }

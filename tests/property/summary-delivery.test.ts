@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { followSummary, summaryReplay } from "../../src/client.ts"
 import { expire, type Presence } from "../../src/presence.ts"
 import type { PresenceEvent, Summary, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
@@ -9,81 +8,18 @@ import { freshRoom, startRoom } from "./support/room.ts"
 const step = gs.record({
   seats: gs.sampledFrom(["stay", "leave", "expire", "sweep", "reuse", "one leaves"]),
   save: gs.sampledFrom(["saved", "lost", "lost and unreadable", "failed"]),
-  stream: gs.sampledFrom(["buffer", "close", "same turn", "error", "gap", "live", "reload", "reload live"]),
+  stream: gs.sampledFrom(["buffer", "close", "gap", "live", "reload"]),
   snapshot: gs.booleans(),
   insert: gs.sampledFrom(["A", "日", "🦊"]),
 })
 
 type Event = SummaryEvent | PresenceEvent
-type Visible = NonNullable<ReturnType<typeof summaryReplay>>
 type Server = Awaited<ReturnType<typeof startRoom>>
 
-// Hold the first reply while the stream delivers part of the server's event history.
-async function subscribe(
-  room: string,
-  base: Summary,
-  stream: string,
-  reply: SummaryCatchUp,
-  prefix: Event[],
-  tail: Event[],
-  retry: (version: string) => Promise<SummaryCatchUp>,
-) {
-  const stop = new AbortController()
-  const pending = Promise.withResolvers<void>()
-  const ready = Promise.withResolvers<void>()
-  const visible: Visible[] = []
-  let attempts = 0
-  const message = (data: Event) => ({
-    type: "members" in data ? "rpc.together.presence" : "rpc.together.summary",
-    data,
-  })
-  async function* source(signal: AbortSignal) {
-    attempts++
-    yield { type: "server.connected" }
-    if (attempts === 1) {
-      yield* prefix.map(message)
-      if (stream === "close") return
-      if (stream === "same turn") {
-        const closed = Promise.withResolvers<void>()
-        queueMicrotask(() => {
-          closed.resolve()
-          pending.resolve()
-        })
-        await closed.promise
-        return
-      }
-      if (stream === "error") throw new Error("stream lost")
-      if (stream.endsWith("live")) {
-        pending.resolve()
-        await ready.promise
-      }
-      yield* (stream === "gap" ? tail.slice(1) : tail).map(message)
-      pending.resolve()
-    } else pending.resolve()
-    if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))
-  }
-  await followSummary(
-    room,
-    base,
-    async function* events(signal) {
-      for await (const event of source(signal)) yield event
-    },
-    async (_, confirmed) => {
-      if (attempts > 1) return retry(confirmed.version)
-      await pending.promise
-      return reply
-    },
-    (state) => {
-      visible.push(state)
-      ready.resolve()
-      if (!stream.endsWith("live") || (state.order === tail.at(-1)?.order && state.lifetime === tail.at(-1)?.lifetime))
-        stop.abort()
-    },
-    stop.signal,
-  )
-  expect(attempts).toBe(stream === "live" || stream === "buffer" ? 1 : 2)
-  expect(visible).toHaveLength(stream === "live" ? 1 + tail.length : stream.endsWith("live") ? 2 : 1)
-  return visible
+function read(base: Pick<Summary, "text">, reply: SummaryCatchUp) {
+  const draft = "summary" in reply ? reply.summary : reply
+  const text = "summary" in reply ? reply.summary.text : reply.ops.reduce((s, op) => s + op.ranges[0].insert, base.text)
+  return { text, version: draft.version, editors: draft.editors, members: reply.members }
 }
 
 async function run(server: Server, tc: hegel.TestCase) {
@@ -100,7 +36,6 @@ async function run(server: Server, tc: hegel.TestCase) {
     const cache = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1"))
     Object.setPrototypeOf(cache.live.get(presence.get(room)).doc, null)
   }
-  const epochs = new Set<symbol>()
   let text = ""
   let retainedFrom = ""
   for (const { seats, save, stream, snapshot, insert } of steps) {
@@ -173,27 +108,15 @@ async function run(server: Server, tc: hegel.TestCase) {
     const joined = changes(from)
     await server.leave(bo)
     const reply = await since(snapshot ? "unknown" : "")
-    const epoch = Symbol()
-    const retired = Symbol()
-    // Even a valid successor on the wrong subscription must not advance the client.
-    const stale = summaryReplay(
-      base,
-      { ...checkpoint, epoch },
-      joined.map((e) => ({ ...e, epoch: retired })),
-    )
-    expect(stale).toMatchObject({ text, order: checkpoint.order, members: checkpoint.members })
-    const partial = summaryReplay(
-      base,
-      { ...reply, epoch },
-      joined.map((e) => ({ ...e, epoch })),
-    )
-    expect(partial).toMatchObject({
+    expect(read(base, reply)).toEqual({
       text,
-      members: reply.members,
-      editors: "summary" in reply ? reply.summary.editors : reply.editors,
+      version: "summary" in checkpoint ? checkpoint.summary.version : checkpoint.version,
+      members: checkpoint.members,
+      editors: "summary" in checkpoint ? checkpoint.summary.editors : checkpoint.editors,
     })
+    expect(joined.every((event) => event.lifetime === reply.lifetime && event.order < reply.order)).toBe(true)
 
-    if (stream.startsWith("reload")) reload()
+    if (stream === "reload") reload()
     retainedFrom = "summary" in reply ? reply.summary.version : reply.version
     const after = server.events.length
     for (const insert of ["!", "?"]) {
@@ -201,16 +124,36 @@ async function run(server: Server, tc: hegel.TestCase) {
       await server.call("update", { ...reader, draftID, version, diff: { start: text.length, remove: 0, insert } })
       text += insert
     }
-    const shown = await subscribe(room, base, stream, reply, joined, changes(after), since)
-    const { summary, members } = await server.snapshot(room)
-    expect(summary?.text).toBe(text)
-    expect(shown.at(-1)).toMatchObject({ text, version: summary?.version, members, editors: summary?.editors })
-    const subscriptions = new Set(shown.map((s) => s.epoch))
-    expect(subscriptions.size).toBe(stream === "reload live" ? 2 : 1)
-    for (const epoch of subscriptions) {
-      expect(epochs.has(epoch)).toBe(false)
-      epochs.add(epoch)
+    const tail = changes(after)
+    expect(tail).toHaveLength(2)
+    let epoch = Symbol()
+    const buffered = (stream === "buffer" ? [...joined, ...tail] : stream === "gap" ? tail.slice(1) : tail).map(
+      (event) => ({ ...event, epoch }),
+    )
+    let visible = read(base, reply)
+    let { lifetime, order } = reply
+    if (stream === "close" || stream === "gap" || stream === "reload") {
+      epoch = Symbol()
+      const retry = await since(visible.version)
+      expect(retry.lifetime !== reply.lifetime).toBe(stream === "reload")
+      if (stream === "gap") expect(buffered[0].order).toBeGreaterThan(order + 1)
+      visible = read(visible, retry)
+      lifetime = retry.lifetime
+      order = retry.order
     }
+    for (const event of buffered) {
+      if (event.epoch !== epoch || event.lifetime !== lifetime || event.order <= order) continue
+      expect(event.order).toBe(++order)
+      if ("summary" in event) {
+        expect(event.op?.previousVersion).toBe(visible.version)
+        visible = { ...event.summary, members: visible.members }
+      }
+    }
+    const settled = await server.snapshot(room)
+    expect(settled).toMatchObject({ lifetime, order })
+    const { summary, members } = settled
+    expect(summary?.text).toBe(text)
+    expect(visible).toMatchObject({ text, version: summary?.version, members, editors: summary?.editors })
   }
 
   const finish = tc.draw(
@@ -223,7 +166,6 @@ async function run(server: Server, tc: hegel.TestCase) {
   const send = () => server.call("send", { ...reader, draftID })
   if (rollover) await send()
   const before = await since(retainedFrom)
-  const initial = await since("")
   if (!rollover) expect(before).toMatchObject({ ops: [{}, {}] })
   const start = server.events.length
   const { set } = server.storage
@@ -259,18 +201,15 @@ async function run(server: Server, tc: hegel.TestCase) {
   if (rollover) expect(summary.editors).toEqual(retire ? [] : before.members)
   expect(summary.sentBy?.memberID).toBe(rollover || rejected ? undefined : before.members[0].memberID)
   expect(summaries).toEqual(retire || rejected ? [] : [{ room, lifetime, order: before.order + 1, summary }])
-  if (!retire) {
-    const stream = rollover ? "rollover live" : "live"
-    const shown = await subscribe(room, base, stream, initial, [], events, since)
-    const { draftID, text, version, editors, sentBy } = summary
-    expect(shown.at(-1)).toMatchObject({ draftID, text, version, editors, sentBy, members, lifetime, order })
-  }
+  const late = await since(retainedFrom)
+  expect(late).toMatchObject({ members, lifetime, order })
+  if (!rejected) expect(late).toMatchObject({ summary })
   await server.leave(bo)
   await server.leave(reader)
 }
 
 test("subscribers converge across room lifetimes, storage failures and stream gaps", () => {
-  const closed = [{ seats: "stay", save: "saved", stream: "same turn", snapshot: false, insert: "A" }]
+  const closed = [{ seats: "stay", save: "saved", stream: "close", snapshot: false, insert: "A" }]
   return new hegel.Hegel(async (tc) => {
     const server = await startRoom(0, async () => {})
     try {
