@@ -47,6 +47,32 @@ async function draft() {
   }
 }
 
+test("10,000 identified no-ops keep one counter and 64 replies for one seat", () =>
+  new hegel.Hegel(async (tc) => {
+    const step = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }))
+    await using d = await draft()
+    await d.server.leave(d.bo)
+    const { room, memberID } = d.ada
+    for (let i = 1; i <= 10_000; i++) {
+      const edit = { version: "", diff: range(0, 0, ""), seq: i * step, requestID: String(i) }
+      expect((await d.update(d.ada, edit)).replayed).toBe(false)
+    }
+    const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
+    const drafts = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1"))
+    const { stored } = drafts.live.get(seats)
+    expect(drafts.evicted?.get(seats.get(memberID))?.ids.size ?? 0).toBe(0)
+    expect(drafts.editors.get(room).size).toBe(1)
+    expect(d.server.storage.data.size).toBe(1)
+    expect(await d.server.storage.get(`summary/${room}/`)).toEqual(stored)
+    expect(stored.log).toHaveLength(0)
+    expect(stored.highest).toEqual({ [memberID]: 10_000 * step })
+    expect(stored.recent.map((reply: { seq: number }) => reply.seq)).toEqual(
+      Array.from({ length: 64 }, (_, i) => (9_937 + i) * step),
+    )
+  })
+    .settings({ testCases: 3 })
+    .run())
+
 const point = gs.sampledFrom(["a", "b", "🦊", "e\u0301", "\u0301", "日", "�", "\n"])
 const text = gs.arrays(point, { maxSize: 5 }).map((s) => s.join(""))
 const edit = gs.composite((tc) => {
