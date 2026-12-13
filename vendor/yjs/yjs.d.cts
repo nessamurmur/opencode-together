@@ -5,9 +5,6 @@ export class Doc {
     readonly length: number
     delete(index: number, length: number): void
     insert(index: number, text: string): void
-    observe(
-      listener: (event: { delta: ({ retain: number } | { insert: string } | { delete: number })[] }) => void,
-    ): void
     toString(): string
   }
   destroy(): void

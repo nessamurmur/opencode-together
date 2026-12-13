@@ -2,8 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
-import { saveSummaryEdit, Together } from "opencode-together/summary"
-import type { Summary, SummaryAck, TextDiff } from "../../src/rpc.ts"
+import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
@@ -130,21 +129,18 @@ test("atomic ranges commit together or leave the competing edit intact", () =>
     }
   }))
 
-function roomClient(d: Awaited<ReturnType<typeof draft>>, drop?: (ack: SummaryAck) => void) {
+function roomClient(d: Awaited<ReturnType<typeof draft>>, drop: (ack: SummaryAck) => void) {
   let attempts = 0
   return OpenCode.make({
     baseUrl: "file:///",
-    fetch: (async (url, init) => {
+    fetch: (async (_, init) => {
       const { input } = JSON.parse(String(init?.body))
-      const method = String(url).endsWith("/snapshot") ? "snapshot" : "update"
-      const output = await d.server.call(method, input)
-      if (drop && method === "update") {
-        if (++attempts === 1) {
-          drop(output as SummaryAck)
-          throw new Error("lost reply")
-        }
-        if (attempts === 2) return new Response(null, { status: 503 })
+      const output = await d.server.call("update", input)
+      if (++attempts === 1) {
+        drop(output as SummaryAck)
+        throw new Error("lost reply")
       }
+      if (attempts === 2) return new Response(null, { status: 503 })
       if (output && typeof output === "object" && "type" in output)
         return Response.json({ _tag: "RpcError", ...output }, { status: 400 })
       return Response.json({ output })
@@ -194,8 +190,8 @@ test(
       const rpc = roomClient(d, (ack) => {
         original = ack
       })
-      const request = { diff, seq: 1 }
-      const save = () => saveSummaryEdit(rpc, d.ada, before, request)
+      const request = { ...d.ada, draftID: d.draftID, version: before.version, diff, seq: 1 }
+      const save = () => rpc.update(request)
       await expect(save()).rejects.toMatchObject({ reason: "Transport" })
       const saved = await d.snapshot()
       expect(original).toMatchObject({ text: result, version: saved.version, committedVersion, replayed: false })
@@ -209,7 +205,7 @@ test(
       expect(latest.text).toBe(prefix.repeat(count) + result)
       const events = d.server.events.length
       await expect(save()).rejects.toMatchObject({ cause: { status: 503 } })
-      expect(await save()).toEqual({ status: "request_expired", summary: latest })
+      await expect(save()).rejects.toMatchObject({ type: "request_expired" })
       expect(await d.snapshot()).toEqual(latest)
       expect(d.server.events).toHaveLength(events)
     })
@@ -251,33 +247,6 @@ test(
     }),
   20_000,
 )
-
-test("an offline edit rebases onto the snapshot without deleting a teammate's insert", () =>
-  hegel.testAsync(async (tc) => {
-    const { base, diff, result } = tc.draw(edit, "offline edit")
-    const position = tc.draw(gs.integers({ minValue: 0, maxValue: [...base].length }))
-    const offset = [...base].slice(0, position).join("").length
-    await using d = await draft()
-    const before = await d.update(d.ada, { version: "", diff: range(0, 0, base) })
-    const after = await d.update(d.bo, { version: before.version, diff: range(offset, 0, "!"), seq: 0 })
-    await d.noOps(after.version, 64)
-    const rpc = roomClient(d)
-    const request = { diff, seq: 1, requestID: "offline" }
-    const latest = await d.snapshot()
-    const response = await saveSummaryEdit(rpc, d.ada, before, request)
-    expect(response.status).toBe("stale_base")
-    expect(response.summary).toEqual(latest)
-    expect(await d.snapshot()).toEqual(latest)
-    if (response.status !== "stale_base") throw new Error("Missing rebased edit")
-    expect(response.pending).not.toHaveProperty("seq")
-    const retry = () => saveSummaryEdit(rpc, d.ada, response.summary, { ...response.pending, seq: 2 })
-    const saved = await retry()
-    expect(saved).toMatchObject({ status: "acknowledged", summary: { seq: 2, requestID: "offline", replayed: false } })
-    expect(saved.summary.text).toContain("!")
-    expect(saved.summary.text.replace("!", "")).toBe(result)
-    expect(await retry()).toMatchObject({ summary: { text: saved.summary.text, replayed: true } })
-    expect((await d.snapshot()).text).toBe(saved.summary.text)
-  }))
 
 test("lost A, a teammate's X prefix and then B save XAB", async () => {
   await using d = await draft()
@@ -560,29 +529,4 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
   expect(await d.update(d.ada, { ...first, seq: 2 })).toMatchObject({ type: "stale_base" })
   expect(await d.update(d.ada, { ...first, version: a.version })).toMatchObject({ type: "request_expired" })
   expect((await d.snapshot()).text).toBe("AB")
-})
-
-test("rebasing does not relax a condition or move an offline edit to another draft", async () => {
-  await using d = await draft()
-  const base = await d.snapshot()
-  const saved = await d.update(d.bo, { version: "", diff: range(0, 0, "human"), seq: 0 })
-  await d.noOps(saved.version, 64)
-  const rpc = roomClient(d)
-  const edit = { seq: 1, expectedVersion: "", diff: range(0, 0, "generated") }
-  const response = await saveSummaryEdit(rpc, d.ada, base, edit)
-  if (response.status !== "stale_base") throw new Error("Missing rebased edit")
-  const result = await saveSummaryEdit(rpc, d.ada, response.summary, { ...response.pending, seq: 2 })
-  expect(result).toMatchObject({ status: "condition_failed", summary: { committedVersion: null, text: "human" } })
-  const rollover = {
-    update: rpc.update,
-    async snapshot() {
-      await d.server.call("send", { ...d.bo, draftID: d.draftID })
-      await d.server.call("open", d.bo)
-      return rpc.snapshot(d.ada)
-    },
-  }
-  await expect(saveSummaryEdit(rollover, d.ada, base, { ...edit, seq: 3 })).rejects.toMatchObject({
-    type: "draft_sent",
-  })
-  expect((await d.snapshot()).text).toBe("")
 })

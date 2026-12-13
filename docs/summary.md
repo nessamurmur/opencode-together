@@ -63,23 +63,8 @@ Without `seq` or `requestID`, legacy writes accept any known base and return a `
 
 ## Resume an offline edit
 
-Keep the original draft and ranges until you receive a reply. The `saveSummaryEdit` helper checks the draft, seat, sequence number and committed version before returning `acknowledged`. Use `result.summary.version` as the base for your next edit.
+On `stale_base`, read the latest draft with `snapshot`. Rebase the rejected ranges on that draft and submit them with a fresh `seq`.
 
-- If the reply lacks a valid acknowledgement, the helper throws `unrecognized_server`. An older server may already have applied the edit. Check the snapshot before retrying.
-- On `condition_failed`, the room skipped the edit because `expectedVersion` did not match. Review the draft in `result.summary`.
-- On `stale_base` or `request_expired`, the helper reads `snapshot` and returns the latest summary.
-- On `stale_base`, the helper rebases the ranges and preserves concurrent inserts and your `expectedVersion` condition. Submit `result.pending` with a fresh `seq`.
-- On `request_expired`, check the snapshot first. The edit might have landed, missed its condition, or never arrived. Rebase only the remaining changes on that snapshot and use a fresh `seq`. Automatically resubmitting the original edit could duplicate it.
+On `request_expired`, check the snapshot first. The edit might have landed, missed its condition, or never arrived. Submit only the remaining changes with a fresh `seq`. Resubmitting the original edit could duplicate it.
 
-```ts
-import { saveSummaryEdit } from "opencode-together/summary"
-
-const change = { seq: edit.seq, diff: edit.diff }
-let result = await saveSummaryEdit(rpc, seat, draft, change, { location })
-if (result.status === "stale_base") {
-  const rebased = { ...result.pending, seq: ++seq }
-  result = await saveSummaryEdit(rpc, seat, result.summary, rebased, { location })
-}
-```
-
-Keep the rebased request for transport retries. If the horizon moves again, repeat the same step. If your seat expires or the server restarts, rejoin and check the snapshot before you resubmit anything. A new seat starts its own counter.
+If your seat expires or the server restarts, rejoin and check the snapshot before you resubmit anything. A new seat starts its own counter.
