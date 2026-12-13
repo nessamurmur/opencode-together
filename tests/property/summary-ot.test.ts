@@ -232,7 +232,7 @@ test("only complete matching write acknowledgements advance the draft", () =>
         return reply[key] === value
       })
     const result = client.onAck(request, reply)
-    expect(result.status).toBe(valid ? "accepted" : "invalid_ack")
+    expect(result.status).toBe(valid ? "accepted" : reply.committedVersion === null ? "stale" : "invalid_ack")
     expect(client.resend()).toBe(valid ? null : request)
   })
     .settings({ testCases: 1000 })

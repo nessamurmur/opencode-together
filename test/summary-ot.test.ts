@@ -185,25 +185,51 @@ test("a deletion behind a lost ack spares a teammate's intervening replacement",
   const client = new SummaryOT(server.snapshot, "0")
   const request = write(client, range(0, 0, "ABC"), range(0, 3))
   server.submit(0, request)
-  const remote = write(new SummaryOT(server.snapshot, "0"), range(1, 1, "X"))
+  const remote = write(new SummaryOT(server.snapshot, "1"), range(1, 1, "X"))
   server.submit(1, remote)
   client.onRemote(remote, server.snapshot.version)
   client.onAck(request, server.submit(0, request))
   expect(save(server, client)).toBe("X")
 })
 
-test("an unsaved edit before a teammate sends P and opens a new draft carries both A and B", () => {
-  const server = new DraftServer("P")
-  const client = new SummaryOT(server.snapshot, "0")
-  const failed = write(client, range(1, 0, "A"), range(2, 0, "B"))
-  expect(server.snapshot.text).toBe("P")
-  const next = new DraftServer("", "second")
-  const result = client.rollover(next.snapshot, "unsaved", caret(3))
-  expect(result.selection).toEqual(caret(2))
-  expect(result.send?.diff[0].insert).toBe("AB")
-  client.onReject(failed)
-  expect(save(next, client)).toBe("AB")
-})
+for (const sent of [false, true]) {
+  test(`503 before commit ${sent ? "moves unsaved AB to the next draft" : "retries the same edit and drains B"}`, async () => {
+    await using d = await editors()
+    const { server, ada, bo, other, update } = d
+    const base = await other("", range(0, 0, "P"))
+    const client = new SummaryOT(base, ada.memberID)
+    const failed = write(client, range(1, 0, "A"), range(2, 0, "B"))
+    const save = server.storage.set
+    server.storage.set = async () => {
+      throw new Error("save unavailable")
+    }
+    const transport = OpenCode.make({
+      baseUrl: "file:///",
+      fetch: (async (_, init) => {
+        const { input } = JSON.parse(String(init?.body))
+        await expect(update(input)).rejects.toThrow("save unavailable")
+        return new Response(null, { status: 503 })
+      }) as typeof fetch,
+    }).rpc(Together)
+    await expect(transport.update(updateInput(ada, failed))).rejects.toMatchObject({ cause: { status: 503 } })
+    server.storage.set = save
+    expect((await server.snapshot(ada.room)).summary?.text).toBe("P")
+    expect(client.resend()).toEqual(failed)
+    if (sent) {
+      await server.call("send", { ...bo, draftID: base.draftID })
+      expect(d.prompts).toEqual(["Room summary from Bo\nP"])
+      const next = (await server.call("open", ada)) as Summary
+      expect(client.rollover(next, "unsaved", caret(3)).selection).toEqual(caret(2))
+      client.onReject(failed)
+    }
+    while (client.resend()) {
+      const edit = write(client)
+      const ack = await update(updateInput(ada, edit))
+      expect(client.onAck(edit, ack)).toMatchObject({ status: "accepted", replayed: false })
+    }
+    expect((await server.snapshot(ada.room)).summary?.text).toBe(sent ? "AB" : "PAB")
+  })
+}
 
 for (const delivered of [true, false]) {
   test(`a sent A leaves B at the caret with the ack ${delivered ? "delivered" : "lost"}`, () => {
@@ -469,3 +495,26 @@ for (const outcome of ["stale_base", "saved", "unsaved"] as const) {
     expect((await server.snapshot(ada.room)).summary?.text).toBe("XAB")
   })
 }
+
+test("deleting all buffered typing leaves no empty write", () => {
+  const server = new DraftServer("")
+  const client = new SummaryOT(server.snapshot, "0")
+  write(client, range(0, 0, "A"), range(1, 0, "B"), range(1, 1))
+  expect(save(server, client)).toBe("A")
+  expect(server.log).toHaveLength(1)
+})
+
+test("a rejected multi-range edit cancels Send and keeps later typing", () => {
+  const server = new DraftServer("dog")
+  const client = new SummaryOT(server.snapshot, "0")
+  write(client, range(0, 3, "cat"))
+  const bang = write(new SummaryOT(server.snapshot, "1"), range(1, 0, "!"))
+  server.submit(1, bang)
+  client.onRemote(bang, server.snapshot.version)
+  const replacement = write(client)
+  client.markSubmitBoundary()
+  client.applyLocal(range(4, 0, "."))
+  client.onReject(replacement)
+  expect(save(server, client)).toBe("d!og.")
+  expect(client.submission).toBeNull()
+})
