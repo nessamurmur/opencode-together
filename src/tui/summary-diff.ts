@@ -1,46 +1,98 @@
-import { diff, type Summary } from "../rpc.ts"
+import { createHash } from "node:crypto"
+import { createRequire, Module } from "node:module"
+import { diff, type Summary, type TextDiff } from "../rpc.ts"
 import type { Seat } from "./seat.ts"
 
-export type DraftState = { summary: Summary; text: string; note?: string }
+// OpenTUI's Solid transform strips the CommonJS exports of files outside node_modules.
+function loadYjs(): typeof import("../../vendor/yjs/yjs.cjs") {
+  const require = createRequire(import.meta.url)
+  const file = require.resolve("../../vendor/yjs/yjs.cjs")
+  const cached = require.cache[file]
+  if (cached) return cached.exports
+  const bundle = new Module(file)
+  require.extensions[".js"](bundle, file)
+  return bundle.exports
+}
+let Y: ReturnType<typeof loadYjs>
 
-export function moveCursor(before: string, after: string, offset: number) {
-  const { start, remove, insert } = diff(before, after)
-  if (offset <= start) return offset
-  if (offset < start + remove) {
-    // A snapshot can change both sides of the caret. Locate the unchanged text between those edits.
-    for (let size = Math.min(32, remove); size > 0; size--) {
-      for (const from of [offset - size, offset]) {
-        if (from < start || from + size > start + remove) continue
-        const anchor = before.slice(from, from + size)
-        const at = insert.indexOf(anchor)
-        if (at >= 0 && at === insert.lastIndexOf(anchor)) return start + at + offset - from
-      }
+type Position = { item: { client: number; clock: number } | null; assoc: number }
+
+declare module "../../vendor/yjs/yjs.cjs" {
+  function getTypeChildren(
+    text: ReturnType<Doc["getText"]>,
+  ): { id: { client: number }; length: number; deleted: boolean }[]
+  function createRelativePositionFromTypeIndex(text: ReturnType<Doc["getText"]>, index: number, assoc: number): Position
+  function createAbsolutePositionFromRelativePosition(position: Position, doc: Doc): { index: number } | null
+}
+
+export type DraftState = { summary: Summary; text: string; note?: string; move?: (offset: number) => number }
+
+function document(summary: Summary) {
+  Y ??= loadYjs()
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Buffer.from(summary.update, "base64"))
+  return doc
+}
+
+export function moveCursor(before: Summary, after: Summary, offset: number) {
+  if (!offset) return 0
+  if (!before.update || !after.update) {
+    const { start, remove, insert } = diff(before.text, after.text)
+    return offset <= start ? offset : start + insert.length + Math.max(0, offset - start - remove)
+  }
+  const doc = document(before)
+  const cursor = Y.createRelativePositionFromTypeIndex(doc.getText("text"), offset, -1)
+  Y.applyUpdate(doc, Buffer.from(after.update, "base64"))
+  const result = Y.createAbsolutePositionFromRelativePosition(cursor, doc)
+  doc.destroy()
+  return result?.index ?? 0
+}
+
+// SharedText assigns one Yjs client ID per request, even if the reply never reaches this seat.
+function insertion(member: string, version: string, { start, remove, insert }: TextDiff, result: Summary) {
+  if (!insert || !result.update) return
+  const request = [member, version, start, remove, insert, null]
+  const hash = createHash("sha256").update(JSON.stringify(request)).digest("hex")
+  const client = 2 ** 52 + Number.parseInt(hash.slice(0, 13), 16)
+  const doc = document(result)
+  const runs: Run[] = []
+  let offset = 0
+  for (const { id, length, deleted } of Y.getTypeChildren(doc.getText("text"))) {
+    if (id.client === client) runs.push({ source: result, start: offset, length, deleted })
+    if (!deleted) offset += length
+  }
+  doc.destroy()
+  return runs.length ? runs : undefined
+}
+
+// Keep each run on the snapshot where the writer saw it. A reply can contain unrelated edits.
+type Run = {
+  source: Summary
+  start: number
+  length: number
+  deleted?: boolean
+  gap?: { version: string; start: number }
+}
+const position = (run: Run, offset = run.length) => run.start + (run.deleted ? 0 : offset)
+
+// The empty first run owns the gap before the first character.
+function split(runs: Run[], offset: number) {
+  for (let i = 1; i < runs.length; i++) {
+    if (!offset) return i
+    const run = runs[i]
+    if (offset < run.length) {
+      runs.splice(i + 1, 0, { ...run, start: position(run, offset), length: run.length - offset })
+      run.length = offset
+      run.gap = undefined
+      return i + 1
     }
+    offset -= run.length
   }
-  return start + insert.length + Math.max(0, offset - start - remove)
+  return runs.length
 }
 
-function merge(before: string, remote: string, local: string) {
-  if (local === before) return remote
-  if (remote === before) return local
-  const edit = diff(before, local)
-  if (!edit.remove) {
-    const at = moveCursor(before, remote, edit.start)
-    return remote.slice(0, at) + edit.insert + remote.slice(at)
-  }
-  const [a, b] = [edit, diff(before, remote)].sort((a, b) => a.start - b.start)
-  const end = a.start + a.remove
-  return (
-    before.slice(0, a.start) +
-    a.insert +
-    before.slice(end, b.start) +
-    b.insert +
-    before.slice(Math.max(end, b.start + b.remove))
-  )
-}
-
-function draftSent(error: unknown) {
-  return typeof error === "object" && error !== null && "type" in error && error.type === "draft_sent"
+function errorType(error: unknown) {
+  return typeof error === "object" && error !== null && "type" in error ? error.type : undefined
 }
 
 export function createDraft(
@@ -48,46 +100,82 @@ export function createDraft(
   initial: Summary,
   render: (state: DraftState) => void,
   error: (error: unknown) => void,
+  member = () => initial.editors.at(-1)?.memberID ?? "",
 ) {
   let summary = initial
   let text = initial.text
+  let local = text
+  let runs: Run[] = []
+  const edits: TextDiff[] = []
   let note: string | undefined
-  let submitted: string | undefined
+  let submitted: { text: string; last?: TextDiff } | undefined
   let sent: Summary | undefined
   let refresh = false
   let busy = false
   let saving: Promise<void> | undefined
-  let stopped = false
-  const show = () => {
-    if (!stopped) render({ summary, text, note })
-  }
+  let closing: Promise<void> | undefined
+  let rejected = false
+  let retry: string | undefined
+  const show = (move?: DraftState["move"]) => render({ summary, text, note, move })
   show()
+
+  function reset(next: Summary) {
+    summary = next
+    runs = [{ source: next, start: 0, length: 0 }]
+    if (next.text) runs.push({ source: next, start: 0, length: next.text.length })
+    local = next.text
+    retry = undefined
+    rejected = false
+  }
+  reset(initial)
+
+  function display(next: Summary) {
+    const previous = runs
+    reset(next)
+    text = next.text
+    show((offset) => {
+      for (const run of previous) {
+        if (offset <= run.length) return moveCursor(run.source, next, position(run, offset))
+        offset -= run.length
+      }
+      return 0
+    })
+  }
+
+  function correct() {
+    edits.length = 0
+    rejected = false
+    const target = submitted?.text ?? text
+    if (local !== target) edits.push(diff(local, target))
+    if (submitted) submitted.last = edits.at(-1)
+    if (target !== text) edits.push(diff(target, text))
+  }
 
   async function afterSend() {
     const receipt = sent ?? (await seat.snapshot()).summary
-    if (stopped) return
     if (!receipt) throw new Error("Could not find the shared draft.")
-    if (text === summary.text) {
-      submitted = undefined
-      summary = receipt
-      text = summary.text
+    submitted = undefined
+    if (text === local) {
       note = undefined
+      edits.length = 0
+      display(receipt)
       return
     }
     const next = await seat.open()
-    submitted = undefined
-    const edit = diff(summary.text, text)
+    const edit = diff(local, text)
     const late = edit.remove ? text : edit.insert
     text = next.text && late ? `${next.text}\n${late}` : next.text || late
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : ""
     note = `${who}Your edit moved to a new draft.`
-    summary = next
+    reset(next)
+    correct()
     sent = undefined
     refresh = true
+    show()
   }
 
   function flush() {
-    if (!busy && !stopped && !summary.sentBy) saving = save()
+    if (!busy && !closing && !summary.sentBy && !rejected) saving = save()
   }
 
   function review() {
@@ -95,32 +183,76 @@ export function createDraft(
     note = "The draft changed. Review it before sending."
   }
 
+  async function write(edit: TextDiff) {
+    const at = split(runs, edit.start)
+    if (edit.remove) split(runs, edit.start + edit.remove)
+    const left = runs[at - 1]
+    const right = runs[at]
+    const { version, start } = edit.remove
+      ? { version: right.source.version, start: right.start }
+      : (left.gap ?? { version: left.source.version, start: position(left) })
+    const consumed = edit.remove ? right.length : 0
+    const remove = consumed && !right.deleted ? consumed : 0
+    const insert = consumed === edit.remove ? edit.insert : ""
+    const range = { start, remove, insert }
+    let result: Summary | undefined
+    let inserted: Run[] | undefined
+    if (retry !== undefined && insert) {
+      const snapshot = (await seat.snapshot()).summary
+      if (snapshot?.draftID === summary.draftID) {
+        inserted = insertion(retry, version, range, snapshot) ?? insertion(member(), version, range, snapshot)
+        if (inserted) result = snapshot
+      }
+    }
+    if (!result) {
+      const writer = member()
+      retry = writer
+      result = remove || insert ? await seat.update(summary.draftID, { version, diff: range }) : summary
+      if (insert && (result.text !== text || edits.length > 1))
+        inserted = insertion(writer, version, range, result) ?? insertion(member(), version, range, result)
+    }
+    retry = undefined
+    summary = result
+    if (insert) inserted ??= [{ source: result, start, length: insert.length }]
+    left.gap = {
+      version: result.version,
+      start: inserted?.[0].start ?? moveCursor(left.source, result, position(left)),
+    }
+    runs.splice(at, consumed ? 1 : 0, ...(inserted ?? []))
+    local = local.slice(0, edit.start) + insert + local.slice(edit.start + consumed)
+    edit.remove -= consumed
+    if (!edit.remove) {
+      edits.shift()
+      if (submitted?.last === edit) {
+        submitted.last = undefined
+        if (submitted.text !== result.text) review()
+      }
+    }
+    if (!edits.length) display(result)
+  }
+
   async function save() {
     busy = true
     try {
-      while (!stopped && !summary.sentBy) {
-        const target = submitted ?? text
+      while (!summary.sentBy) {
         const { draftID, version } = summary
+        const edit = !submitted || submitted.last ? edits[0] : undefined
+        const retrying = retry !== undefined
         try {
           if (sent) {
             await afterSend()
-          } else if (target !== summary.text) {
-            const result = await seat.update(draftID, { version, diff: diff(summary.text, target) })
-            if (submitted !== undefined && target !== result.text) review()
-            text = merge(target, result.text, text)
-            summary = result
+          } else if (edit) {
+            await write(edit)
           } else if (refresh) {
-            // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
-            if (!latest || sent || (submitted ?? text) !== summary.text) continue
+            if (!latest || sent || submitted?.last || (!submitted && edits.length)) continue
             if (latest.sentBy) {
               sent = latest
               continue
             }
-            if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
-            text = merge(summary.text, latest.text, text)
-            summary = latest
+            if (submitted !== undefined && (latest.text !== submitted.text || latest.draftID !== draftID)) review()
+            if (!edits.length) display(latest)
           } else if (submitted !== undefined) {
             const result = await seat.send(draftID, version)
             if (result.sentBy) {
@@ -128,18 +260,27 @@ export function createDraft(
               continue
             }
             review()
-            text = merge(summary.text, result.text, text)
-            summary = result
+            if (!edits.length) display(result)
           } else break
         } catch (cause) {
-          if (!draftSent(cause)) throw cause
-          await afterSend()
+          const type = errorType(cause)
+          if (type === "draft_sent") {
+            await afterSend()
+          } else if (edit && (type === "rpc.invalid_input" || type === "invalid_update")) {
+            retry = undefined
+            if (edits.length > 1) {
+              if (submitted?.last === edit) submitted = undefined
+              correct()
+              continue
+            }
+            rejected = true
+            throw cause
+          } else if (retrying || retry === undefined || type === "version_mismatch") throw cause
         }
-        show()
       }
     } catch (cause) {
       submitted = undefined
-      if (!stopped) error(cause)
+      error(cause)
     } finally {
       busy = false
     }
@@ -149,16 +290,30 @@ export function createDraft(
     refresh = true
     flush()
   }
+  async function close() {
+    await saving
+    if (edits.length && !rejected) await save()
+  }
   return {
-    change(next: string) {
-      if (stopped || summary.sentBy || text === next) return
+    change(next: string, cursor?: number) {
+      if (closing || summary.sentBy || text === next) return
+      const edit = diff(text, next)
+      if (cursor !== undefined && cursor < edit.start + edit.insert.length && cursor >= edit.insert.length) {
+        const start = cursor - edit.insert.length
+        if (text.slice(start + edit.remove) === next.slice(cursor)) {
+          edit.start = start
+          edit.insert = next.slice(start, cursor)
+        }
+      }
       text = next
+      if (rejected) correct()
+      else edits.push(edit)
       show()
       flush()
     },
     send() {
-      if (submitted !== undefined || stopped || summary.sentBy || sent) return
-      submitted = text
+      if (submitted !== undefined || closing || summary.sentBy || sent || rejected) return
+      submitted = { text, last: edits.at(-1) }
       resync()
     },
     receive(next: Summary) {
@@ -167,9 +322,15 @@ export function createDraft(
       resync()
     },
     resync,
-    async stop() {
-      await saving
-      stopped = true
+    pending: () => edits.length > 0,
+    resume(owner: typeof seat) {
+      seat = owner
+      closing = undefined
+      resync()
+    },
+    stop() {
+      closing ??= close()
+      return closing
     },
   }
 }

@@ -40,6 +40,7 @@ async function terminal(room: string, name: string, rpc: SeatRpc, errors: unknow
 
 async function twoTerminals<T>(
   run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>) => Promise<T>,
+  now = Date.now,
 ) {
   const sending = Promise.withResolvers<void>()
   const room = freshRoom()
@@ -47,7 +48,7 @@ async function twoTerminals<T>(
   const errors: unknown[] = []
   const terminals: Terminal[] = []
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
-  const stop = await createPlugin().setup({
+  const stop = await createPlugin({ now }).setup({
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
     tool: { transform: async () => {} },
     session: {
@@ -126,13 +127,25 @@ test("two terminals merge typing, show both editors and lock on a single Send", 
   })
 })
 
-test("a remote edit before the cursor keeps it on the local word even after an emoji", () => {
-  const local = "🍏 orange plum"
-  const cursor = "🍏 ora".length
-  const prefix = "日\n"
-  expect(moveCursor(local, prefix + local, cursor)).toBe(prefix.length + cursor)
-  expect(moveCursor(prefix + local, local, prefix.length + cursor)).toBe(cursor)
-  expect(moveCursor(local, `${local}🍒`, cursor)).toBe(cursor)
+test("a remote edit before the cursor keeps it on the same occurrence after an emoji", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const local = "🍏 orange orange"
+    const cursor = "🍏 ora".length
+    const prefix = "日\n"
+    ada.draft.change(local)
+    await Bun.sleep(0)
+    const before = ada.read().summary
+    bo.draft.change(prefix + local)
+    await Bun.sleep(0)
+    const after = bo.read().summary
+    expect(moveCursor(before, after, cursor)).toBe(prefix.length + cursor)
+    bo.draft.change(local)
+    await Bun.sleep(0)
+    expect(moveCursor(after, bo.read().summary, prefix.length + cursor)).toBe(cursor)
+    bo.draft.change(`${local}🍒`)
+    await Bun.sleep(0)
+    expect(moveCursor(before, bo.read().summary, cursor)).toBe(cursor)
+  })
 })
 
 test("a late update gets a new draft and a visible note without another prompt", async () => {
@@ -226,6 +239,48 @@ test("a queued insertion stays between two remote changes in one reply", async (
   expect(saved).toBe("New Plan AB!")
 })
 
+test("an insertion between queued characters and a retyped deletion keep their local order", async () => {
+  await twoTerminals(async (ada, bo) => {
+    for (const text of ["a", "ab", "aab", "aa", "aab"]) ada.draft.change(text)
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("aab")
+  })
+})
+
+test("deleting one of two identical emoji sends the range at the caret", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("🦊🦊")
+    await Bun.sleep(0)
+    const saves = spyOn(ada.seat, "update")
+    const { draftID, version } = ada.read().summary
+    ada.draft.change("🦊", 0)
+    await ada.seat.stop()
+    expect(saves.mock.calls[0]).toEqual([draftID, { version, diff: { start: 0, remove: 2, insert: "" } }])
+  })
+})
+
+test("a lost reply through seat expiry keeps the queued suffix exactly once", async () => {
+  let now = 0
+  await twoTerminals(
+    async (ada, bo) => {
+      const { update } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = await update(...args)
+        now = 10_000
+        await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "X" } })
+        await bo.seat.resync()
+        now = 16_000
+        throw new Error("Lost reply")
+      })
+      ada.draft.change("A")
+      ada.draft.change("AB")
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("XAB")
+    },
+    () => now,
+  )
+})
+
 test("Enter sends the correction once even if the rejected paste is still in flight", async () => {
   await twoTerminals(async (ada, _bo, prompts) => {
     spyOn(ada.seat, "update").mockRejectedValueOnce({ type: "rpc.invalid_input" })
@@ -249,6 +304,21 @@ test("a lost reply followed by a rename and a session switch never duplicates th
     ada.draft.change("A")
     await ada.seat.stop()
     expect((await bo.seat.snapshot()).summary?.text).toBe("XA")
+  })
+})
+
+test("a deletion queued behind a lost reply spares text inserted inside the lost range", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      await bo.seat.update(draftID, { version, diff: { start: 1, remove: 1, insert: "X" } })
+      throw new Error("Lost reply")
+    })
+    ada.draft.change("ABC")
+    ada.draft.change("")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("X")
   })
 })
 
@@ -285,6 +355,7 @@ test("Enter checks for a newer draft before sending even when the event has not 
     (next) => {
       state = next
     },
+    unexpected,
     unexpected,
   )
   editor.send()

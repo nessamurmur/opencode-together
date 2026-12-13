@@ -35,12 +35,13 @@ test("the terminal diff applied to the server's Y.Text reproduces the textarea a
         initial,
         () => {},
         unexpected,
+        () => writer.member.memberID,
       )
       draft.change(next)
       draft.stop()
       if (a !== next) expect(sent?.diff).toBeDefined()
       expect(sent ? doc.apply(writer, sent)?.text : doc.view.text).toBe(next)
-      const moved = moveCursor(a, next, offset)
+      const moved = moveCursor(initial, { ...initial, ...doc.view }, offset)
       expect(moved).toBeGreaterThanOrEqual(0)
       expect(moved).toBeLessThanOrEqual(next.length)
       expect(next.slice(0, moved).isWellFormed()).toBeTrue()
@@ -73,6 +74,7 @@ test("a remote prefix survives any amount of local typing while the first edit i
       initial,
       () => {},
       unexpected,
+      () => writer.member.memberID,
     )
     let local = "X"
     draft.change(local)
@@ -80,9 +82,8 @@ test("a remote prefix survives any amount of local typing while the first edit i
       local += piece
       draft.change(local)
     }
-    await Promise.resolve()
+    await draft.stop()
     expect(doc.view.text).toBe(prefix + local)
-    draft.stop()
   }))
 
 test("separate remote edits keep the cursor inside the unchanged word", () =>
@@ -91,7 +92,15 @@ test("separate remote edits keep the cursor inside the unchanged word", () =>
     const suffix = tc.draw(unicode, "suffix")
     const word = "calendar"
     const offset = tc.draw(gs.integers({ minValue: 1, maxValue: word.length - 1 }), "offset")
-    const before = `(${word})`
-    const after = `${prefix}[${word}]${suffix}`
+    const writer = join(new Map(), "room", "Ada", 0)
+    const doc = new SharedText()
+    doc.apply(writer, { version: "", diff: { start: 0, remove: 0, insert: `(${word})` } })
+    const before = { ...doc.view, draftID: "draft", editors: [] }
+    doc.apply(writer, { version: before.version, diff: { start: 0, remove: 1, insert: `${prefix}[` } })
+    doc.apply(writer, {
+      version: doc.view.version,
+      diff: { start: doc.view.text.length - 1, remove: 1, insert: `]${suffix}` },
+    })
+    const after = { ...before, ...doc.view }
     expect(moveCursor(before, after, offset + 1)).toBe(prefix.length + offset + 1)
   }))
