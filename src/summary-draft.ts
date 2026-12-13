@@ -70,7 +70,11 @@ export function summaryDrafts(
   async function load(room: RoomKey) {
     const seats = presence.get(room)
     const cached = seats && live.get(seats)
-    if (cached) return cached
+    if (cached) {
+      // A plugin reload leaves the previous implementation's methods on the cached document.
+      if (!(cached.doc instanceof SharedText)) cached.doc = new SharedText(cached.stored.log)
+      return cached
+    }
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return

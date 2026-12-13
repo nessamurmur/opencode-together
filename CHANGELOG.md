@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged.
+- The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 
 - Deleting a bot cancels the routines OpenCode can find, even after you remove its chat. If automations are off, deletion requires a record that the bot never scheduled a routine. A failed deletion keeps that record so you can retry.
 - Deleting text in an older summary preserves teammates’ new edits. The room rejects conflicting insertion IDs and edits that split emoji. Repeated replacements use less storage.
