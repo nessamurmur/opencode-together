@@ -94,6 +94,21 @@ export class SharedText {
     if (log.length) this.current = snapshot(this.doc)
   }
 
+  static validHistory(log: TextUpdate[], start: number, replies: Set<number>): boolean {
+    const doc = new Y.Doc()
+    try {
+      for (const [i, { update, version }] of log.entries()) {
+        Y.applyUpdate(doc, Buffer.from(update, "base64"))
+        if (i + 1 < start && !replies.has(i + 1)) continue
+        if (i + 1 > start && version === log[i - 1]?.version) return false
+        if (version !== snapshot(doc).version) return false
+      }
+      return true
+    } finally {
+      doc.destroy()
+    }
+  }
+
   get view() {
     const { text, version, state } = this.current
     return { text, version, update: Buffer.from(state).toString("base64") }

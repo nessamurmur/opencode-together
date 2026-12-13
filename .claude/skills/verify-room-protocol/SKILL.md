@@ -55,6 +55,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
+| `summary-load.test.ts`             | Loading a saved draft twice gives the same history, replies, counters and horizon. A corrupt history forces a snapshot. Fresh writes and retries still work.                                      |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
@@ -110,6 +111,20 @@ bun install --frozen-lockfile
 sed -i 's/r.seq === seq/r.requestID === requestID/' src/summary-draft.ts
 bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 ```
+
+## Check draft recovery
+
+With OpenCode 2.5.1 installed, run `bun test test/summary-ranges.test.ts -t SQLite`. The test adds a 65th reply to a scratch database, restarts OpenCode and checks both sides of the horizon.
+
+In a scratch copy, make one change at a time in `src/summary-draft.ts`. Run `bun test tests/property/summary-load.test.ts -t 'loading arbitrary'` after each change. Hegel should shrink each failure.
+
+| Change                                                        | Counterexample                         |
+| ------------------------------------------------------------- | -------------------------------------- |
+| Set `start` to `boundary`                                     | 65 edits, no replies                   |
+| Return all of `ordered` from `newest`                         | 65 replies, no edits                   |
+| In `normalize`, set `horizon` to `start`                      | One edit, one reply                    |
+| Replace the maximum in `counters.set` with `seq`              | Saved counter 2, reply 1               |
+| Include `(persisted.horizon ?? 0) + 1` in the horizon maximum | Empty draft changes on the second load |
 
 ## Keeping this skill true
 

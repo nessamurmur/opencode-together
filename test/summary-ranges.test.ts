@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
 import { type Joined, type Snapshot, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
+import type { State } from "../src/summary-draft.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
 if (Bun.which("opencode")) {
@@ -84,6 +86,51 @@ if (Bun.which("opencode")) {
     }
     return { ada, bo, seat, base, at, noOps }
   }
+
+  test("OpenCode restores the reply horizon from an oversized SQLite draft on restart", async () => {
+    await using server = botChatServer()
+    const { ada, seat, base, at } = await editors(server)
+    const { room } = seat
+    const { draftID } = base
+    const diff = { start: 0, remove: 0, insert: "x" }
+    const [path] = new Bun.Glob("**/opencode.db").scanSync({ cwd: server.home, dot: true, absolute: true })
+    using db = new Database(path, { create: false })
+    const row = db.query<{ value: string }, [string]>(
+      "SELECT value FROM kv WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?",
+    )
+    function read(): State {
+      const result = row.get(draftID)
+      if (!result) throw new Error("Missing summary")
+      return JSON.parse(result.value)
+    }
+    const versions = [""]
+    const edit = async (seq: number) => {
+      const ack = (await ada.update({ ...seat, draftID, version: versions[seq], seq, diff }, at)) as SummaryAck
+      versions.push(ack.version)
+    }
+    await edit(0)
+    await edit(1)
+    const first = read().recent[1]
+    for (let seq = 2; seq <= 65; seq++) await edit(seq)
+    const stored = read()
+    stored.recent.unshift(first)
+    stored.horizon = 0
+    db.query("UPDATE kv SET value = ? WHERE key LIKE '%summary%' AND json_extract(value, '$.draftID') = ?").run(
+      JSON.stringify(stored),
+      draftID,
+    )
+
+    const rpc = (await server.start()).client.rpc(Together)
+    const { memberID, secret, summary } = (await retryUnavailable(() => rpc.join({ room }, at))) as Joined
+    expect(summary).toMatchObject({ version: versions[66], text: "x".repeat(66) })
+    const write = (version: string) => rpc.update({ room, memberID, secret, draftID, version, seq: 1, diff }, at)
+    await expect(write(versions[2])).rejects.toMatchObject({ type: "stale_base" })
+    const ack = (await write(versions[3])) as SummaryAck
+    expect(ack).toMatchObject({ committedVersion: 67, replayed: false })
+    expect(await write(versions[3])).toEqual({ ...ack, replayed: true })
+    expect(read().recent).toHaveLength(64)
+    expect(read().horizon).toBe(4)
+  }, 30_000)
 
   test("OpenCode rejects invalid sequence numbers and accepts a gap only once", async () => {
     await using server = botChatServer()

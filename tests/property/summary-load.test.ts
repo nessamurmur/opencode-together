@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
+import * as hegel from "@hegeldev/hegel"
+import * as gs from "@hegeldev/hegel/generators"
 import type { Seat } from "../../src/presence.ts"
 import type { DraftChange, SummaryAck } from "../../src/rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "../../src/shared-text.ts"
+import type { State } from "../../src/summary-draft.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const edit = (version: string, seq: number, insert = "x") => ({ version, seq, diff: { start: 0, remove: 0, insert } })
@@ -16,6 +19,7 @@ async function draft(length: number) {
   const room = freshRoom()
   const server = await startRoom(0, async () => {})
   const { memberID, secret } = await server.join(room, "Ada")
+  const other = await server.join(room, "Bo")
   const seats = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")).get(room)
   const seat: Seat = seats.get(memberID)
   const live = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")).live
@@ -34,6 +38,7 @@ async function draft(length: number) {
   return {
     seat,
     memberID,
+    other: other.memberID,
     versions,
     log,
     async seed(fields: object) {
@@ -41,11 +46,13 @@ async function draft(length: number) {
       await server.storage.set(key, { draftID, log, ...fields })
     },
     snapshot: async () => (await server.snapshot(room)).summary,
-    saved: () => server.storage.get(key),
+    saved: () => server.storage.get(key) as Promise<State>,
+    loaded: (): State => live.get(seats).stored,
     update: (change: DraftChange) => server.call("update", { ...credentials, ...change }) as Promise<SummaryAck>,
     send: () => server.call("send", credentials),
     async [Symbol.asyncDispose]() {
       await server.leave(credentials)
+      await server.leave({ room, memberID: other.memberID, secret: other.secret })
       await server.stop()
     },
   }
@@ -76,7 +83,7 @@ for (const damage of ["missing entry", "wrong predecessor"]) {
     const fresh = edit(snapshot.version, 3)
     const ack = await d.update(fresh)
     expect(ack.text).toBe(`x${snapshot.text}`)
-    await d.seed((await d.saved()) as object)
+    await d.seed(await d.saved())
     expect(await d.update(fresh)).toEqual({ ...ack, replayed: true })
   })
 }
@@ -92,3 +99,115 @@ for (const first of ["no-op", "missed condition", "Send"]) {
     expect(await d.snapshot()).toMatchObject({ version: d.versions[65], text: "x".repeat(65) })
   })
 }
+
+const size = gs.oneOf(gs.integers({ minValue: 0, maxValue: 96 }), gs.integers({ minValue: 65, maxValue: 96 }))
+const metadata = gs.integers({ minValue: -2, maxValue: 100 })
+
+test(
+  "loading arbitrary persisted drafts bounds history and replies, preserves counters and is idempotent",
+  () =>
+    hegel.testAsync(async (tc) => {
+      const length = tc.draw(size, "edits")
+      const count = tc.draw(size, "replies")
+      const high = tc.draw(size, "counter")
+      const horizon = tc.draw(metadata, "horizon")
+      const damage = length > 1 ? tc.draw(gs.sampledFrom(["none", "gap", "version", "repeat"]), "damage") : "none"
+      await using d = await draft(length)
+      const { log, seat, memberID, versions } = d
+      // A broken history or a newer reply can mask a missing history limit.
+      if (length > 64) {
+        await d.seed({ log: structuredClone(log) })
+        expect(await d.snapshot()).toMatchObject({ version: versions[length], text: "x".repeat(length) })
+        expect(d.loaded().horizon).toBe(length - 64)
+      }
+
+      if (damage !== "none") {
+        const i = tc.draw(gs.integers({ minValue: Math.max(0, length - 64), maxValue: length - 2 }), "position")
+        if (damage === "gap") log.splice(i, 1)
+        if (damage === "version") log[i].version = versions[i + 2]
+        if (damage === "repeat") log.splice(i, 0, log[i])
+      }
+      const extra = tc.draw(
+        gs.arrays(gs.record({ seq: metadata, position: metadata, missed: gs.booleans(), mismatch: gs.booleans() }), {
+          maxSize: 12,
+        }),
+        "extra",
+      )
+      const recent: State["recent"] = []
+      for (let seq = 1; seq <= count; seq++) {
+        const position = Math.ceil((seq * length) / count)
+        recent.push(reply(seat, edit(versions[position], seq, ""), position))
+      }
+      if (tc.draw(gs.booleans(), "duplicates")) recent.push(...recent)
+      if (tc.draw(gs.booleans(), "reversed")) recent.reverse()
+      for (const { seq, position, missed, mismatch } of extra) {
+        const change = edit(versions[position] ?? "", seq, "")
+        const row = reply(seat, change, position)
+        recent.push({ ...row, committedVersion: missed ? null : position + Number(mismatch) })
+      }
+      const highest = { [memberID]: high, [d.other]: high + 1 }
+      const input = { recent, highest, horizon, log }
+      const before = structuredClone(input)
+      await d.seed(input)
+      const current = new SharedText(log).view
+      expect(await d.snapshot()).toMatchObject(current)
+      expect(input).toEqual(before)
+      const state = d.loaded()
+      await d.seed(structuredClone(state))
+      expect(await d.snapshot()).toMatchObject(current)
+      expect(d.loaded()).toEqual(state)
+
+      const expectedHigh = Math.max(high, count, ...extra.map((row) => row.seq))
+      expect(state.highest).toEqual({ [memberID]: expectedHigh, [d.other]: high + 1 })
+      const expected: State["recent"] = []
+      if (damage === "none") {
+        for (const row of recent) {
+          if (row.seq < 0 || row.logLength < 0 || row.logLength > length) continue
+          if (row.committedVersion !== null && row.committedVersion !== row.logLength) continue
+          const index = expected.findIndex((r) => r.seq === row.seq)
+          if (index < 0) expected.push(row)
+          else if (row.logLength >= expected[index].logLength) expected[index] = row
+        }
+        expected.sort((a, b) => a.logLength - b.logLength || a.seq - b.seq)
+      }
+      const window = expected.slice(-64)
+      expect(state.recent).toEqual(window)
+      const floor = damage === "none" ? Math.max(0, length - 64, window[0]?.logLength ?? 0) : log.length
+      expect(state.horizon).toBe(floor)
+      expect(state.log).toHaveLength(log.length)
+      expect(state.log.slice(floor).map((entry) => entry.version)).toEqual(
+        damage === "none" ? versions.slice(floor + 1) : [],
+      )
+      const oldest = window[0]
+      if (oldest) {
+        const retry = edit(versions[oldest.logLength], oldest.seq, "")
+        expect(await d.update(retry)).toMatchObject({ replayed: true, text: "x".repeat(oldest.logLength) })
+      }
+      const seq = expectedHigh + 1
+      if (floor) {
+        const old = damage === "none" ? versions[floor - 1] : ""
+        expect(await d.update(edit(old, seq))).toMatchObject({ type: "stale_base" })
+      }
+      const fresh = edit(current.version, seq, "!")
+      const ack = await d.update(fresh)
+      expect(ack).toMatchObject({ text: `!${current.text}`, committedVersion: log.length + 1, replayed: false })
+      const saved = await d.saved()
+      expect(saved.recent.length).toBeLessThanOrEqual(64)
+      expect(saved.highest).toEqual({ [memberID]: seq, [d.other]: high + 1 })
+      expect(saved.horizon).toBeGreaterThanOrEqual(Math.max(floor, log.length + 1 - 64))
+      await d.seed(saved)
+      expect(await d.update(fresh)).toEqual({ ...ack, replayed: true })
+      expect(await d.snapshot()).toMatchObject({ version: ack.version, text: ack.text })
+    }),
+  30_000,
+)
+
+test("a seat with a high sequence number cannot displace another seat's newer reply on the same version", async () => {
+  await using d = await draft(0)
+  const first = reply(d.seat, edit("", 1_000, ""), 0)
+  const others = Array.from({ length: 64 }, (_, i) => ({ ...first, memberID: d.other, seq: i + 1 }))
+  await d.seed({ recent: [first, ...others] })
+  expect(await d.update(edit("", 1_000, ""))).toMatchObject({ type: "request_expired" })
+  expect(d.loaded().recent).toEqual(others)
+  expect(d.loaded().highest).toEqual({ [d.memberID]: 1_000, [d.other]: 64 })
+})

@@ -11,16 +11,73 @@ type Reply = Pick<SummaryAck, "memberID" | "seq" | "requestID" | "editors" | "co
   logLength: number
 }
 const MAX_REPLIES = 64
+const MAX_HISTORY = 64
 type Stored = {
   draftID: string
   log: TextUpdate[]
   sent?: Sent
   recent?: Reply[]
   horizon?: number
+  snapshotAt?: number
   highest?: Record<string, number>
 }
-type Draft = { stored: Stored; doc: SharedText }
+export type State = Stored & Required<Pick<Stored, "recent" | "highest" | "horizon">>
+type Draft = { stored: State; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
+
+const nonnegative = (n: number) => Number.isSafeInteger(n) && n >= 0
+
+function newest(replies: Reply[]) {
+  const unique = new Map<string, Reply>()
+  for (const reply of replies.toSorted((a, b) => a.logLength - b.logLength)) {
+    const key = `${reply.memberID}:${reply.seq}`
+    unique.delete(key)
+    unique.set(key, reply)
+  }
+  // Sequence numbers order one seat's replies. Preserve delivery order across seats at the same version.
+  const ordered = [...unique.values()]
+  for (const slots of Map.groupBy(ordered.keys(), (i) => ordered[i].memberID).values()) {
+    const group = slots.map((i) => ordered[i]).sort((a, b) => a.logLength - b.logLength || a.seq - b.seq)
+    for (const [i, slot] of slots.entries()) ordered[slot] = group[i]
+  }
+  return ordered.slice(-MAX_REPLIES)
+}
+
+function retryWindow(stored: Stored, boundary: number) {
+  const counters = new Map(Object.entries(stored.highest ?? {}).filter(([, seq]) => nonnegative(seq)))
+  const replies: Reply[] = []
+  for (const reply of Array.isArray(stored.recent) ? stored.recent : []) {
+    if (typeof reply?.memberID !== "string" || !nonnegative(reply.seq)) continue
+    const { memberID, seq, logLength, committedVersion } = reply
+    counters.set(memberID, Math.max(counters.get(memberID) ?? -1, seq))
+    if (!nonnegative(logLength) || logLength < boundary || logLength > stored.log.length) continue
+    if (committedVersion !== null && committedVersion !== logLength) continue
+    if (typeof reply.hash !== "string" || !Array.isArray(reply.editors)) continue
+    replies.push(reply)
+  }
+  return { highest: Object.fromEntries(counters), recent: newest(replies) }
+}
+
+function normalize(persisted: Stored): State {
+  const { snapshotAt = 0, ...stored } = persisted
+  const { log } = stored
+  const end = log.length
+  const boundary = nonnegative(snapshotAt) && snapshotAt <= end ? snapshotAt : 0
+  const { recent, highest } = retryWindow(stored, boundary)
+
+  // Yjs needs the entire log. Bound the suffix available to sequenced edits by its first usable base.
+  const start = Math.max(boundary, end - MAX_HISTORY)
+  const positions = new Set(recent.map((reply) => reply.logLength))
+  if (!SharedText.validHistory(log, start, positions)) {
+    const last = log[end - 1]
+    const { version } = new SharedText(log).view
+    const fixed =
+      version === last.version ? log : log.with(-1, { ...last, request: last.request ?? last.version, version })
+    return { ...stored, log: fixed, snapshotAt: end, recent: [], highest, horizon: end }
+  }
+  const horizon = Math.max(start, recent[0]?.logLength ?? 0)
+  return { ...stored, ...(boundary && { snapshotAt: boundary }), recent, highest, horizon }
+}
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
@@ -82,14 +139,11 @@ export function summaryDrafts(
   async function load(room: RoomKey) {
     const seats = presence.get(room)
     const cached = seats && live.get(seats)
-    if (cached) {
-      // A plugin reload leaves the previous implementation's methods on the cached document.
-      if (!(cached.doc instanceof SharedText)) cached.doc = new SharedText(cached.stored.log)
-      return cached
-    }
+    if (cached?.doc instanceof SharedText) return cached
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
-    const stored = entries[0]?.value as Stored | undefined
-    if (!stored) return
+    const persisted = entries[0]?.value as Stored | undefined
+    if (!persisted) return
+    const stored = normalize(persisted)
     if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
       await deliver(room, stored.sent)
       await emit({ room, summary: { ...stored.sent, editors: [] } })
@@ -118,11 +172,10 @@ export function summaryDrafts(
 
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
     const { room, draftID, memberID, seq, requestID, expectedVersion } = request
-    if (seq === undefined ? requestID !== undefined : !Number.isSafeInteger(seq) || seq < 0)
-      return "invalid_update" as const
+    if (seq === undefined ? requestID !== undefined : !nonnegative(seq)) return "invalid_update" as const
     const hash = fingerprint(seat, request)
-    const recent = stored.recent ?? []
-    if (seq !== undefined && seq <= (stored.highest?.[memberID] ?? -1)) {
+    const { recent } = stored
+    if (seq !== undefined && seq <= (stored.highest[memberID] ?? -1)) {
       const reply = recent.find((r) => r.memberID === memberID && r.seq === seq)
       if (!reply) return "request_expired" as const
       const { logLength, hash: savedHash, ...ack } = reply
@@ -135,9 +188,10 @@ export function summaryDrafts(
     const log = doc.append(stored.log, seat, request, hash, stored.horizon)
     if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
+    const horizon = Math.max(stored.horizon, log.length - MAX_HISTORY)
     if (seq === undefined) {
       if (log === stored.log) return view(room, { stored, doc })
-      return save(room, { stored: { ...stored, log }, doc })
+      return save(room, { stored: { ...stored, log, horizon }, doc })
     }
     const summary = view(room, { stored, doc })
     const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
@@ -147,8 +201,8 @@ export function summaryDrafts(
     const highest = { ...stored.highest, [memberID]: seq }
     const seats = presence.get(room)
     for (const id of Object.keys(highest)) if (!seats?.has(id)) delete highest[id]
-    const next = { ...stored, log, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
-    if (recent.length === MAX_REPLIES) next.horizon = next.recent[0].logLength
+    const next = { ...stored, log, horizon, highest, recent: [...recent, reply].slice(-MAX_REPLIES) }
+    if (recent.length === MAX_REPLIES) next.horizon = Math.max(horizon, next.recent[0].logLength)
     await persist(room, { stored: next, doc })
     if (log !== stored.log) await emit({ room, summary })
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
@@ -165,7 +219,8 @@ export function summaryDrafts(
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
-          return save(room, { stored: { draftID: randomUUID(), log: [] }, doc: new SharedText() }, id)
+          const stored = { draftID: randomUUID(), log: [], highest: {}, recent: [], horizon: 0 }
+          return save(room, { stored, doc: new SharedText() }, id)
         }
         const ids = editors.get(room) ?? new Set<string>()
         if (ids.has(id)) return view(room, draft)
