@@ -99,7 +99,9 @@ export async function followSummary(
         const { type, data } = item.value
         if (type === "server.connected") {
           void catchUp(active, confirmed)
-            .then((reply) => {
+            .then(async (reply) => {
+              // Let the pending read report same-turn closure through async generators.
+              await new Promise((resolve) => setTimeout(resolve, 0))
               if (active.aborted) return
               if (buffer.some((event) => event.lifetime !== reply.lifetime)) return stop.abort()
               publish(summaryReplay(confirmed, { ...reply, epoch }, buffer.splice(0)))

@@ -32,26 +32,21 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 ## Follow committed edits
 
-Each `summary` event still carries the full draft. A version-changing write adds one `op` with the writer, optional `seq` and public `requestID`, `previousVersion`, resulting `version` and effective `ranges`. Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts writes.
+Each `summary` event carries the full draft. A version-changing edit adds one `op` with the writer, optional `seq` and public `requestID`, `previousVersion`, resulting `version` and effective `ranges`. Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
 
-The server emits each committed operation once while its room lifetime survives. After a lost storage acknowledgement it retries failed reads before processing the next draft request. It emits only if the saved version matches. If everyone leaves or expires first, the next reader gets a snapshot. Retries, rejected edits, missed conditions and no-ops add no operations.
+The server emits each committed edit, Send or new draft once while its room lifetime survives. If storage loses a save acknowledgement, the server checks what it saved before processing the next draft request. A rejected Send preserves the edit history. If everyone leaves or expires first, the next reader gets a snapshot.
 
-Editor changes and Send publish snapshots without advancing the version. Send sets `sentBy` and freezes the draft. The next draft has a fresh `draftID` and empty text and version.
+Retries, rejected edits, missed conditions and no-ops add no operations. Editor changes and Send publish snapshots without advancing the version. Send sets `sentBy` and freezes the draft. The next draft has a fresh `draftID` and empty text and version.
 
 ## Catch up after a disconnect
 
-Use [`followSummary`](../src/client.ts) with the last confirmed draft. Keep unsaved edits separate. The helper waits for `server.connected` on each subscription before calling `catchUp`. Keep consuming the same stream so closure cancels even a pending reply.
+Use [`followSummary`](../src/client.ts) with the last confirmed draft. Keep unsaved edits separate. Call `stop.abort()` to stop following. Pass OpenCode's subscription directly. The helper waits for `server.connected` before calling `catchUp`. It discards a pending reply if the iterator reports closure by the end of the same event-loop turn. A wrapper that delays notification longer can hide the closure.
 
 ```ts
 const stop = new AbortController()
-async function* subscribe(signal: AbortSignal) {
-  for await (const event of client.event.subscribe({ signal })) {
-    if (event.type === "server.connected" || event.type.startsWith("rpc.together.")) yield event
-  }
-}
 const catchUp = (signal: AbortSignal, { draftID, version }: Pick<Summary, "draftID" | "version">) =>
   rpc.catchUp({ ...seat, draftID, version }, { location, signal }) as Promise<SummaryCatchUp>
-await followSummary(room, confirmed, subscribe, catchUp, render, stop.signal) // Call stop.abort() to stop following.
+await followSummary(room, confirmed, (signal) => client.event.subscribe({ signal }), catchUp, render, stop.signal)
 ```
 
 OpenCode broadcasts one payload to all listeners. The server stamps summary and presence events and catch-up replies with `lifetime` and `order`. The helper adds a fresh local `epoch` to each subscription's events and reply. It drops other epochs and lifetimes. A close, stream error, lifetime change, new draft or gap restarts subscription and catch-up.

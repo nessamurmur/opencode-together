@@ -54,7 +54,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-delivery.test.ts`         | Subscribers converge on text, version and roster across seat expiry, cache reuse, storage failures, stale events and stream closures.                                                             |
+| `summary-delivery.test.ts`         | Subscribers agree on text, version, roster and sent status across seat expiry, cache reuse, storage failures, rollover and same-turn stream closure.                                              |
 | `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. After a delayed subscription, the reader deduplicates buffered snapshots and operations and applies each edit once.                                   |
 | `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. The reader reconstructs the text across seat changes.                                      |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
@@ -116,27 +116,32 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first nine, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the last five, run `bun test tests/property/summary-delivery.test.ts`. Hegel should shrink each delivery failure to one step.
+Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first nine, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the remaining eleven, run `bun test tests/property/summary-delivery.test.ts`. Hegel should shrink each delivery failure to one step.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
 sed -i '/^export class SharedText/i let stale: readonly SummaryOp[] = []
   /if (log.length) this.current/a\    if (log.length) this.ops = stale
   s/this.ops = \[\.\.\.this.ops, op\]/this.ops = stale = [...this.ops, op]/' src/shared-text.ts # restart returns
-sed -i '/^    if (op) await announce/p' src/summary-draft.ts # retry after a lost reply
+sed -i '/return op || opener/i\      if (op) await announce(room, saved, seats, op)' src/summary-draft.ts # retry after a lost reply
 sed -i 's/previousVersion: previous.version/previousVersion: change.version/' src/shared-text.ts # replay from every version
 sed -i 's/if (!seats?.size)/if (!seats)/' src/presence.ts # delayed saves
-sed -i 's/while (presence.get(room) === seats/while (true/;s/load(room, seats).catch/load(room).catch/' src/summary-draft.ts # delayed saves
+sed -i 's/while (presence.get(room) === seats/while (true/;s/if (seats) live.set(seats, saved)/if (presence.has(room)) live.set(presence.get(room)!, saved)/' src/summary-draft.ts # delayed saves
 sed -i '/if (!authenticate(presence, request, now()))/d' src/summary-draft.ts # waiting for the draft
 sed -i 's/event.order <= order/!("summary" in reply) \&\& event.order <= order/' src/client.ts # subscribe then
 sed -i 's/event.order <= order/"op" in event \&\& event.order <= order/' src/client.ts # subscribe then
 
-# 10–14 drop the lifetime check, accept a stale epoch, stop on close, restore old editors or suppress a recovered edit.
 sed -i 's/seats === presence.get(room) && //' src/summary-draft.ts
 sed -i 's/event.epoch !== epoch || //' src/client.ts
 sed -i 's/if (item.done || active.aborted) break/if (item.done || active.aborted) return/' src/client.ts
 sed -i '/for (const event of buffered) {/a\    if ("summary" in event && !event.op) editors = event.summary.editors' src/client.ts
-sed -i '/if (committed && op) await announce/d' src/summary-draft.ts
+sed -i 's/if (committed) await/if (committed \&\& !op) await/' src/summary-draft.ts # lost edit
+sed -i '/await new Promise((resolve) => setTimeout(resolve, 0))/d' src/client.ts # same-turn closure
+sed -i 's/if (committed) await/if (committed \&\& !opener) await/' src/summary-draft.ts # lost rollover
+sed -i 's/if (committed) await/if (committed \&\& !sent) await/' src/summary-draft.ts # lost Send
+sed -i 's/\.finally(() => announce/.then(() => announce/' src/summary-draft.ts # lost receipt
+sed -i 's/ops : previous/ops : sent ? [] : previous/' src/summary-draft.ts # rejected Send
+sed -i 's/opener && roster.*/opener)/' src/summary-draft.ts # old opener in a new room
 ```
 
 ## Keeping this skill true
