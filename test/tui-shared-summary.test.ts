@@ -25,17 +25,26 @@ async function terminal(room: string, name: string, rpc: SeatRpc, errors: unknow
   await joined.promise
   const initial = await seat.open()
   let state: DraftState = { summary: initial, text: initial.text }
+  let text = initial.text
+  let cursor = 0
   const draft = createDraft(
     seat,
     initial,
     (next) => {
+      if (text !== next.text) cursor = next.move?.(cursor) ?? 0
+      text = next.text
       state = next
     },
     (error) => errors.push(error),
     () => memberID,
   )
   seat.closeSummary = draft.stop
-  return { seat, draft, read: () => state }
+  function type(insert: string) {
+    text = text.slice(0, cursor) + insert + text.slice(cursor)
+    cursor += insert.length
+    draft.change(text, cursor)
+  }
+  return { seat, draft, read: () => state, type, errors }
 }
 
 async function twoTerminals<T>(
@@ -292,6 +301,48 @@ test("Enter sends the correction once even if the rejected paste is still in fli
   })
 })
 
+for (const timing of ["before", "after"]) {
+  test(`correcting a paste ${timing} rejection spares the second identical word`, async () => {
+    await twoTerminals(async (ada, bo) => {
+      bo.draft.change("cat cat!")
+      await Bun.sleep(0)
+      const { draftID, version } = bo.read().summary
+      const rejection = { type: "rpc.invalid_input" }
+      spyOn(ada.seat, "update").mockImplementationOnce(async () => {
+        await bo.seat.update(draftID, { version, diff: { start: 0, remove: 4, insert: "dog " } })
+        throw rejection
+      })
+      ada.draft.change(`${"x".repeat(65_537)}cat!`, 65_537)
+      if (timing === "after") {
+        await Bun.sleep(0)
+        expect(ada.errors.shift()).toEqual(rejection)
+      }
+      ada.draft.change("cat!", 0)
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("dog cat!")
+    })
+  })
+}
+
+test("a teammate sending at the first opportunity sees the complete queued replacement", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("abcd")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(async (...args) => {
+        const result = await update(...args)
+        await bo.seat.send(result.draftID, result.version)
+        return result
+      })
+    ada.draft.change("abxcd", 3)
+    ada.draft.change("yxcd", 1)
+    await ada.seat.stop()
+    expect(prompts).toEqual(["Room summary from Bo\nyxcd"])
+  })
+})
+
 test("a lost reply followed by a rename and a session switch never duplicates the edit", async () => {
   await twoTerminals(async (ada, bo) => {
     const { update } = ada.seat
@@ -420,3 +471,40 @@ for (const event of ["delivered", "withheld"]) {
     })
   })
 }
+
+for (const events of ["send", "all"]) {
+  test(`a new draft opened before retry excludes sent typing with ${events} events withheld`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      const { receive } = ada.draft
+      spyOn(ada.draft, "receive").mockImplementation((next) => {
+        if (events === "send" && !next.sentBy) receive(next)
+      })
+      const { update } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = await update(...args)
+        await bo.seat.send(draftID, version)
+        await bo.seat.open()
+        throw new Error("Lost reply")
+      })
+      ada.draft.change("A")
+      ada.draft.change("AB")
+      await ada.seat.stop()
+      expect(prompts).toEqual(["Room summary from Bo\nA"])
+      expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+    })
+  })
+}
+
+test("typing continues at the caret after queued text moves to a new draft", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    ada.type("A")
+    ada.draft.send()
+    ada.type("B")
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\nA"])
+    expect(ada.read().text).toBe("B")
+    ada.type("C")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("BC")
+  })
+})
