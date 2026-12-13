@@ -54,7 +54,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ranges.test.ts`           | Unicode ranges commit together, retries recover a lost reply after HTTP 503, and changed requests conflict for the last 320 IDs per draft                                                         |
+| `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive a lost reply and HTTP 503. Changed requests conflict after eviction. Offline edits rebase on the latest snapshot.                                 |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 

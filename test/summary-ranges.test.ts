@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import { saveSummaryEdit, Together } from "opencode-together/summary"
 import { retryUnavailable } from "../src/client.ts"
-import { type Joined, type Snapshot, type Summary, type SummaryAck, Together } from "../src/rpc.ts"
+import type { Joined, Snapshot, Summary, SummaryAck } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
 
 if (Bun.which("opencode")) {
@@ -48,8 +49,7 @@ if (Bun.which("opencode")) {
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
   }, 30_000)
 
-  test("OpenCode rejects an evicted ID on old and current bases after 320 no-ops", async () => {
-    await using server = botChatServer()
+  async function editors(server: ReturnType<typeof botChatServer>) {
     const { client, peer, project } = await server.start()
     const { id: room, location } = await client.session.create({ location: { directory: project } })
     const at = { location }
@@ -58,31 +58,54 @@ if (Bun.which("opencode")) {
     const { memberID, secret } = (await retryUnavailable(() => ada.join({ room, name: "Ada" }, at))) as Joined
     const seat = { room, memberID, secret }
     const other = (await bo.join({ room, name: "Bo" }, at)) as Joined
-    const { draftID } = (await ada.open(seat, at)) as Summary
+    const base = (await ada.open(seat, at)) as Summary
+    const writer = { room, memberID: other.memberID, secret: other.secret, draftID: base.draftID }
+    async function noOps(version: string, count: number) {
+      const idle = { ...writer, version, diff: { start: 0, remove: 0, insert: "" } }
+      for (let i = 0; i < count; i++) await bo.update({ ...idle, requestID: String(i) }, at)
+    }
+    return { ada, bo, seat, writer, base, at, noOps }
+  }
+
+  test("OpenCode rejects an evicted ID on old and current bases after 320 no-ops", async () => {
+    await using server = botChatServer()
+    const { ada, bo, seat, base, at, noOps } = await editors(server)
+    const { draftID } = base
     const edit = { ...seat, draftID, version: "", requestID: "a", diff: { start: 0, remove: 0, insert: "A" } }
     const { version } = (await ada.update(edit, at)) as SummaryAck
-    const idle = {
-      room,
-      memberID: other.memberID,
-      secret: other.secret,
-      draftID,
-      version,
-      diff: { ...edit.diff, insert: "" },
-    }
-    for (let i = 0; i < 320; i++) await bo.update({ ...idle, requestID: String(i) }, at)
+    await noOps(version, 320)
     const changed = { ...edit, diff: { ...edit.diff, insert: "B" } }
-    for (const base of ["", version]) {
-      await expect(ada.update({ ...changed, version: base }, at)).rejects.toMatchObject({ type: "request_id_conflict" })
+    for (const from of ["", version]) {
+      await expect(ada.update({ ...changed, version: from }, at)).rejects.toMatchObject({ type: "request_id_conflict" })
     }
     const pending = { ...changed, requestID: "b" }
     await expect(ada.update(pending, at)).rejects.toMatchObject({ type: "stale_base" })
     await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "request_expired" })
-    expect(((await bo.snapshot({ room }, at)) as Snapshot).summary).toMatchObject({ text: "A", version })
+    const recovered = await saveSummaryEdit(ada, seat, base, edit, at)
+    expect(recovered).toMatchObject({ status: "request_expired", summary: { text: "A", version } })
+    expect(((await bo.snapshot({ room: seat.room }, at)) as Snapshot).summary).toMatchObject({ text: "A", version })
     await ada.send({ ...seat, draftID }, at)
     await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "request_expired" })
     await expect(ada.update(pending, at)).rejects.toMatchObject({ type: "draft_sent" })
     const next = (await ada.open(seat, at)) as Summary
     await expect(ada.update(edit, at)).rejects.toMatchObject({ type: "draft_sent" })
     expect(await ada.update({ ...edit, draftID: next.draftID }, at)).toMatchObject({ text: "A", replayed: false })
+  }, 30_000)
+
+  test("OpenCode rebases an offline replacement across another member's insert", async () => {
+    await using server = botChatServer()
+    const { ada, bo, seat, writer, base, at, noOps } = await editors(server)
+    const dog = { start: 0, remove: 0, insert: "dog" }
+    const before = (await ada.update({ ...seat, draftID: base.draftID, version: "", diff: dog }, at)) as Summary
+    const insert = { ...writer, version: before.version, requestID: "!", diff: { ...dog, start: 1, insert: "!" } }
+    const { version } = (await bo.update(insert, at)) as SummaryAck
+    await noOps(version, 64)
+    const edit = { requestID: "replace", diff: { start: 0, remove: 3, insert: "cat" } }
+    const response = await saveSummaryEdit(ada, seat, before, edit, at)
+    expect(response).toMatchObject({ status: "stale_base", summary: { version, text: "d!og" } })
+    if (response.status !== "stale_base") throw new Error("Missing rebased edit")
+    const saved = await saveSummaryEdit(ada, seat, response.summary, response.pending, at)
+    expect(saved).toMatchObject({ status: "acknowledged", summary: { text: "!cat", replayed: false } })
+    expect(((await bo.snapshot({ room: seat.room }, at)) as Snapshot).summary?.text).toBe("!cat")
   }, 30_000)
 }

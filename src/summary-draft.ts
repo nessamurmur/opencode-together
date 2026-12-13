@@ -11,10 +11,16 @@ type Reply = Pick<SummaryAck, "requestID" | "editors" | "committedVersion"> & {
   hash: string
   logLength: number
 }
-type Expired = Pick<Reply, "memberID" | "requestID" | "hash">
+type Binding = Pick<Reply, "memberID" | "requestID" | "hash">
 const MAX_REPLIES = 64
-const MAX_EXPIRED = 256
-type Stored = { draftID: string; log: TextUpdate[]; sent?: Sent; recent?: Reply[]; expired?: Expired[] }
+type Stored = {
+  draftID: string
+  log: TextUpdate[]
+  sent?: Sent
+  recent?: Reply[]
+  horizon?: number
+  expired?: Binding[]
+}
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
 
@@ -24,11 +30,13 @@ type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
   editors?: Map<RoomKey, Set<string>>
+  evicted?: WeakMap<Seat, { draftID: string; ids: Map<string, string> }>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-const { queue, live, editors } = shared[key]
+shared[key].evicted ??= new WeakMap()
+const { queue, live, editors, evicted } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -99,7 +107,10 @@ export function summaryDrafts(
     const seats = presence.get(room)
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
-    if (opener) editors.set(room, new Set([opener]))
+    if (opener) {
+      editors.set(room, new Set([opener]))
+      if (seats) for (const seat of seats.values()) evicted.delete(seat)
+    }
     if (draft.stored.sent) {
       editors.delete(room)
       await deliver(room, draft.stored.sent)
@@ -112,17 +123,34 @@ export function summaryDrafts(
     return announce(room, draft)
   }
 
+  // The base can change on reuse. Only the original seat can present the same member ID.
+  function remember(room: RoomKey, draftID: string, { memberID, requestID, hash }: Binding) {
+    const writer = presence.get(room)?.get(memberID)
+    if (!writer) return
+    let history = evicted.get(writer)
+    if (history?.draftID !== draftID) {
+      history = { draftID, ids: new Map() }
+      evicted.set(writer, history)
+    }
+    history.ids.set(requestID, hash)
+  }
+
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
     const { room, draftID, memberID, requestID, expectedVersion } = request
     const hash = fingerprint(seat, request)
     if (!hash) return "invalid_update" as const
     const recent = stored.recent ?? []
     if (requestID !== undefined) {
-      const matches = (r: Expired) => r.memberID === memberID && r.requestID === requestID
-      const reply = recent.find(matches)
-      const known = reply ?? stored.expired?.find(matches)
+      if (stored.expired) {
+        const { expired, ...rest } = stored
+        for (const binding of expired) remember(room, draftID, binding)
+        stored = { ...rest, horizon: recent[0].logLength }
+      }
+      const reply = recent.find((r) => r.memberID === memberID && r.requestID === requestID)
+      const history = evicted.get(seat)
+      const known = reply?.hash ?? (history?.draftID === draftID ? history.ids.get(requestID) : undefined)
       if (known) {
-        if (known.hash !== hash) return "request_id_conflict" as const
+        if (known !== hash) return "request_id_conflict" as const
         if (!reply) return "request_expired" as const
         const { logLength, editors, committedVersion } = reply
         const original = new SharedText(stored.log.slice(0, logLength))
@@ -131,7 +159,8 @@ export function summaryDrafts(
       if (stored.log.some((entry) => entry.request === hash)) return "request_expired" as const
     }
     if (stored.sent) return "draft_sent" as const
-    const log = doc.append(stored.log, seat, request, hash)
+    const log = doc.append(stored.log, seat, request, hash, stored.horizon)
+    if (log === "stale_base") return log
     if (!log) return "invalid_update" as const
     if (requestID === undefined) {
       if (log === stored.log) return view(room, { stored, doc })
@@ -143,8 +172,8 @@ export function summaryDrafts(
     const reply = { memberID, requestID, hash, logLength: log.length, editors: summary.editors, committedVersion }
     const next = { ...stored, log, recent: [...recent, reply].slice(-MAX_REPLIES) }
     if (recent.length === MAX_REPLIES) {
-      const { memberID, requestID, hash } = recent[0]
-      next.expired = [...(stored.expired ?? []), { memberID, requestID, hash }].slice(-MAX_EXPIRED)
+      remember(room, draftID, recent[0])
+      next.horizon = next.recent[0].logLength
     }
     await persist(room, { stored: next, doc })
     if (log !== stored.log) await emit({ room, summary })

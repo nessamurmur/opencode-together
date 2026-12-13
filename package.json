@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/server.ts",
+    "./summary": "./src/summary-client.ts",
     "./tui": "./src/tui.ts",
     "./gui-experimental": "./src/desktop.cjs"
   },

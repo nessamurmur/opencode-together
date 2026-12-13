@@ -150,7 +150,13 @@ export const Together = Rpc.define({
         anyOf: [legacy, { properties: draftChange, required: Object.keys(change) }],
       },
       output: object,
-      errors: { ...draftErrors, ...editErrors, request_id_conflict: noData, request_expired: noData },
+      errors: {
+        ...draftErrors,
+        ...editErrors,
+        request_id_conflict: noData,
+        request_expired: noData,
+        stale_base: noData,
+      },
     },
     send: {
       input: { type: "object", properties: conditionalDraft, required: Object.keys(draft) },

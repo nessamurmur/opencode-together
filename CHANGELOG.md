@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Clients can [save several summary ranges in one write](docs/summary.md) and use `requestID` to recover the original version after a lost reply. The room rejects changes to an edit while its ID is among the last 320 in the draft.
+- Clients can [save several summary ranges in one write](docs/summary.md) and use `requestID` to recover the original version after a lost reply. Reusing the ID for a different edit fails even after the reply expires. If a new edit with an ID predates the draft's version horizon, `stale_base` tells the client to rebase it.
 - The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 
 - Deleting a bot cancels the routines OpenCode can find, even after you remove its chat. If automations are off, deletion requires a record that the bot never scheduled a routine. A failed deletion keeps that record so you can retry.
