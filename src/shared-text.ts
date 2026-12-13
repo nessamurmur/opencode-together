@@ -5,7 +5,7 @@ import type { DraftChange, SummaryOp, TextDiff } from "./rpc.ts"
 
 export type TextChange = { version: string; diff: TextDiff }
 export type TextUpdate = { version: string; update: string; request?: string; op?: SummaryOp }
-const MAX_OPS = 64
+export const MAX_OPS = 64
 type Version = { version: string; state: Uint8Array; text: string }
 type TextEvent = { delta: ({ retain: number } | { delete: number } | { insert: string })[] }
 type ObservableText = ReturnType<Y.Doc["getText"]> & {

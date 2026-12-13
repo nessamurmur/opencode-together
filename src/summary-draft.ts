@@ -12,7 +12,7 @@ import type {
   SummaryEvent,
   SummaryOp,
 } from "./rpc.ts"
-import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
+import { fingerprint, MAX_OPS, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
@@ -82,6 +82,7 @@ export function summaryDrafts(
     const ops: SummaryOp[] = []
     let cursor = summary.version
     while (cursor !== version) {
+      if (ops.length === MAX_OPS) return { summary }
       const op = draft.stored.log.at(-1 - ops.length)?.op
       if (!op || op.version !== cursor) return { summary }
       ops.push(op)
