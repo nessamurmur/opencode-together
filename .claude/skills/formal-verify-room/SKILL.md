@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: eight passing runs, then 26 mutants that must fail
+tla/check.sh          # everything: nine passing runs, then 31 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and five mutants are the durable edit-log spec. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -39,6 +39,8 @@ Each run prints `Model checking completed. No error has been found.`, each mutan
 | `RoomView.cfg`         | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
 | `RoomLiveness.cfg`     | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
 | `RoomMutant*.cfg` (×4) | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
+| `EditLog.cfg`          | durable edit log: saved order, restart and checkpoint replay (capacity 3, up to 4 edits and 6 ops) | 43,831  | 11    | ~1 s  |
+| `EditLogMutant*.cfg` (×5) | each stops at its first violation                                                        | under 1,700     | 3–7   | ~1 s  |
 
 The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -58,6 +60,11 @@ The whole script takes about 80 s. If a count changes and you did not mean to ch
 | `ChatShownOnce`                  | View       | A client shows each message once, though it can arrive in a snapshot and again as an event.                             | Repeated messages.                                     |
 | `ChatShownInSendOrder`           | View       | A client shows messages in send order, though two says can send their events in the other order.                        | Clients disagree on the conversation.                  |
 | `SilentMemberRemoved` (liveness) | Liveness   | A member whose client stops beating is eventually removed, unless it reconnects first.                                  | Ghosts stay forever.                                   |
+| `Complete`                     | EditLog    | Every edit delta accepted by a save appears exactly once in the durable state, either in the suffix or the checkpoint. | A saved edit is lost or duplicated.                    |
+| `Gapless`                      | EditLog    | Each record's order equals the edit prefix count, counting from the checkpoint order.                                 | Replay shows the wrong order or gaps.                    |
+| `CheckpointFloor`              | EditLog    | The checkpoint version and order at the floor equal the number of edit deltas folded into it.                         | Replay from the floor starts from the wrong state.       |
+| `CheckpointHead`               | EditLog    | The in-memory head never regresses below the durable head read back from storage.                                     | A restart truncates committed history.                   |
+| `RestartPreservesA`              | EditLog    | Every saved edit survives a restart, even when the save acknowledgement was lost.                                     | A lost-ack edit vanishes after restart.                  |
 
 `TypeOK` runs in every safety config and only checks that variables have the shapes the model expects.
 
@@ -106,7 +113,7 @@ A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped i
 3. Add `"RoomMutant<Name>.cfg <Rule>"` to `MUTANTS` in `tla/check.sh`.
 4. Run `tla/check.sh mutant`. It must print `OK: TLC caught the mutant (<Rule> violated).`
 
-The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`).
+The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (save drops the op on a lost ack → `Complete`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`) and `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`).
 
 ## Coverage record
 
@@ -129,6 +136,7 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Prompt(c)`                                                | a person prompting the model, including the text they edited in `/summary` (`src/summary.ts` `forAgent`); the only step that writes `session`                    |
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
+| `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: saved order, restart and checkpoint replay (`tla/EditLog.tla`; implementation in `src/summary-draft.ts` from S2 onward)                        |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
 Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
