@@ -54,7 +54,8 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. Restart returns a snapshot. A delayed subscription delivers every edit once after catch-up.                                                           |
+| `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. After a delayed subscription, the reader deduplicates buffered snapshots and operations and applies each edit once.                                   |
+| `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. The reader reconstructs the text across seat changes.                                      |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
@@ -114,7 +115,7 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-Use a fresh scratch copy for each change below. Run `bun install --frozen-lockfile` in the copy first. Each property must fail and print a smaller example.
+Use a fresh scratch copy for each change below. Run `bun install --frozen-lockfile` in the copy first. Each test must fail. Hegel shrinks the generated cases.
 
 Remove the bound. The first extra entry is write 65.
 
@@ -144,6 +145,41 @@ Use the writer's base as the predecessor. Two concurrent insertions on one base 
 ```sh
 sed -i 's/previousVersion: previous.version/previousVersion: change.version/' src/shared-text.ts
 bun test tests/property/summary-ops.test.ts -t 'replay from every version'
+```
+
+Reuse the empty seat map when everyone expires before the sweep. A newcomer gets an old operation.
+
+```sh
+sed -i 's/if (!seats?.size)/if (!seats)/' src/presence.ts
+bun test tests/property/summary-lifetimes.test.ts -t 'delayed saves'
+```
+
+Recover a failed save into the newcomer's room. Leaving during a save restores the previous log.
+
+```sh
+sed -i 's/const saved = await load(room, seats)/const saved = await load(room)/' src/summary-draft.ts
+bun test tests/property/summary-lifetimes.test.ts -t 'delayed saves'
+```
+
+Let a write cross a room change during the initial read. The former member's write succeeds.
+
+```sh
+sed -i '/if (presence.get(room) !== seats)/d' src/summary-draft.ts
+bun test tests/property/summary-lifetimes.test.ts -t 'waiting for the draft'
+```
+
+Replay the entire buffer over a snapshot reply. An older editor snapshot breaks the chain.
+
+```sh
+sed -i 's/buffered.slice(overlap + 1)/buffered/' src/client.ts
+bun test tests/property/summary-ops.test.ts -t 'subscribe then'
+```
+
+Deduplicate only operations. A delayed editor snapshot can invalidate the reply before the matching edit arrives.
+
+```sh
+sed -i 's/sentBy || covered.has/sentBy || op \&\& covered.has/' src/client.ts
+bun test tests/property/summary-ops.test.ts -t 'subscribe then'
 ```
 
 ## Keeping this skill true

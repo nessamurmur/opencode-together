@@ -64,11 +64,23 @@ const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
 - `{ draftID, version, editors, ops }` gives every operation after your version through the returned version, oldest first. An empty list means you have the current text.
 - `{ summary }` gives the current snapshot if the draft was sent or replaced, the version is unknown, or any required operation is missing. Replace your confirmed state with that snapshot. Keep unsaved edits separate.
 
-The room keeps the last **64 version-changing writes** per live draft in memory only. Legacy edits count. This log is independent of the 64 sequenced replies. A server restart or the last seat leaving clears the log. Until another edit commits, `catchUp` returns the current snapshot even for the current version. Later edits can replay from that snapshot's version. Earlier versions still get a snapshot.
+The room keeps the last **64 version-changing writes** per live draft in memory only. Legacy edits count. This log is independent of the 64 sequenced replies. A restart clears the log. So does the last member leaving or expiring, even before the next sweep. A save that finishes later cannot restore the old log. Until another edit commits, `catchUp` returns the current snapshot even for the current version. Later edits can replay from that snapshot's version. Earlier versions still get a snapshot.
 
-Apply the reply first. Then read the buffered events in arrival order. Skip edits already covered by the reply. Apply an edit only when the draft ID matches and `previousVersion` equals your confirmed version. Never sort version strings. If you cannot match an event, call `catchUp` again from your confirmed version. Handle snapshots separately because Send and editor changes can keep the same version.
+Use [`summaryReplay`](../src/client.ts) to combine the confirmed text, the reply, and the events buffered for this room.
 
-For example, if catch-up returns edits A and B while the listener buffers B and C, apply A and B from the reply, skip the buffered B, then apply C.
+```ts
+const replay = summaryReplay(confirmed, reply, buffered)
+```
+
+Start with `replay.base` and apply `replay.ops` in order. Use `replay.editors` and `replay.sentBy` for the final editor list and Send status. If the helper returns `undefined`, keep your confirmed state, start a fresh buffer, and call `catchUp` again.
+
+To implement the same rule in another client, apply the reply first. Let V be the resulting version.
+
+1. If the buffer contains the operation that produced V in this draft, skip everything through that operation. Skip any earlier versions covered by the reply, including editor snapshots.
+2. Starting at V, apply only operations whose preceding version is V or later in the commit chain. Each `previousVersion` must equal your current version. Advance to the operation's `version` after each edit. Never sort or compare version strings by magnitude.
+3. A snapshot at your current version can refresh the editors or freeze the draft on Send. Keep the confirmed text. Ignore duplicates and never undo Send. If an event belongs to another draft or you cannot place it in the chain, repeat catch-up.
+
+For example, you have `A` and catch-up returns the insertion of `B`. The buffer holds an editor snapshot at `A`, the same insertion of `B`, then an insertion of `C`. Keep `AB` from the reply, skip the snapshot and the duplicate edit, then apply `C` to get `ABC`.
 
 On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one. If a write returns `request_expired` or `stale_base`, [resync from a snapshot](#resume-an-offline-edit) before retrying.
 
@@ -95,7 +107,7 @@ The room saves the highest accepted `seq` per seat and the last 64 sequenced rep
 | Evicted or skipped `seq` at or below the highest accepted number | `request_expired`, even if you change the edit or use the current version. |
 | Higher `seq`, known base below the horizon                       | `stale_base`. The room rejected the edit.                                  |
 
-None of these requests changes the draft. Send rejects new writes with `draft_sent`. Opening the next draft resets the counters, reply window, and horizon. Requests for the previous draft then return `draft_sent`.
+None of these requests changes the draft. Send rejects new writes with `draft_sent`. Opening the next draft resets the counters, reply window, and horizon. Writes and Send for the previous draft then return `draft_sent`. A `catchUp` request for that draft returns the current snapshot.
 
 ## Which versions the room accepts
 

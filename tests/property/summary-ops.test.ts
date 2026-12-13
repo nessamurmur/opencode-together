@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { StorageEntry } from "@opencode/plugin"
+import { summaryReplay } from "../../src/client.ts"
 import { join } from "../../src/presence.ts"
 import type { Summary, SummaryAck, SummaryCatchUp, SummaryEvent, SummaryOp, TextDiff } from "../../src/rpc.ts"
 import { SharedText, type TextUpdate } from "../../src/shared-text.ts"
@@ -189,33 +190,62 @@ test(
   20_000,
 )
 
-test("subscribe then catch up covers delayed delivery and overlap exactly once", () =>
+test("subscribe then catch up applies buffered snapshots and overlapping edits once", () =>
   hegel.testAsync(async (tc) => {
     const edits = tc.draw(gs.arrays(point, { minSize: 1, maxSize: 16 }), "edits")
     const connected = tc.draw(gs.integers({ minValue: 0, maxValue: edits.length }), "before connection")
     const caughtUp = tc.draw(gs.integers({ minValue: connected, maxValue: edits.length }), "before reply")
+    const snapshot = tc.draw(gs.booleans(), "force snapshot")
     await using d = await session(1)
+    const { room } = d.seats[0]
     let version = ""
     async function write(seq: number) {
       version = (await d.write(0, { version, seq, diff: insert(edits[seq]) })).version
     }
-    for (let seq = 0; seq < caughtUp; seq++) await write(seq)
-    const reply = await d.since("")
+    for (let seq = 0; seq < connected; seq++) await write(seq)
+    const start = d.events().length
+    const { memberID, secret } = await d.join(room)
+    const editor = { room, memberID, secret }
+    await d.call("open", editor)
+    for (let seq = connected; seq < caughtUp; seq++) await write(seq)
+    const reply = await d.since(snapshot ? "unknown" : "")
+    await d.leave(editor)
     for (let seq = caughtUp; seq < edits.length; seq++) await write(seq)
-    const buffered = d
-      .events()
-      .flatMap(({ op }) => op ?? [])
-      .slice(connected)
-    const applied = "ops" in reply ? [...reply.ops] : []
-    let state = "ops" in reply ? applied.reduce(apply, { text: "", version: "" }) : reply.summary
-    for (const op of buffered) {
-      if (applied.some((seen) => seen.version === op.version)) continue
-      state = apply(state, op)
-      applied.push(op)
+    const buffered = d.events().slice(start)
+    if ("ops" in reply) {
+      const partial = summaryReplay(d.initial, reply, buffered.slice(0, 1))
+      expect(partial?.ops).toEqual(reply.ops)
     }
-    expect(applied.map((op) => op.seq)).toEqual(edits.map((_, i) => i))
+    const replay = summaryReplay(d.initial, reply, buffered)
+    if (!replay) throw new Error("Continuous stream needs another catch-up")
+    const { base, ops, editors } = replay
+    const state = ops.reduce(apply, { text: base.text, version: base.version })
+    expect(ops.map((op) => op.seq)).toEqual(edits.map((_, i) => i).slice(snapshot ? caughtUp : 0))
     expect(state).toEqual({ text: edits.toReversed().join(""), version })
+    expect(editors).toEqual(d.initial.editors)
   }))
+
+test("a snapshot at A cannot undo B, even when Send keeps the same version", async () => {
+  await using d = await session(2)
+  const [ada, bo] = d.seats
+  const a = await d.write(0, { version: "", diff: insert("A") })
+  await d.call("open", bo)
+  const b = await d.write(0, { version: a.version, diff: insert("B", 1) })
+  const reply = await d.since(a.version)
+  const sent = (await d.call("send", { ...ada, draftID: a.draftID })) as Summary
+  const buffered = d.events().slice(2)
+  const replay = summaryReplay(a, reply, buffered)
+  if (!replay) throw new Error("Missing replay")
+  expect(replay.ops.reduce(apply, { text: replay.base.text, version: replay.base.version })).toEqual({
+    text: "AB",
+    version: b.version,
+  })
+  expect(replay.sentBy).toEqual(sent.sentBy)
+  expect(replay.editors).toEqual([])
+  expect(summaryReplay(d.initial, { summary: d.initial }, buffered.slice(1))).toBeUndefined()
+  const next = (await d.call("open", ada)) as Summary
+  expect(summaryReplay(a, { summary: next }, buffered)).toBeUndefined()
+})
 
 test("the live log never exceeds 64 operations and starts empty on reload", () =>
   hegel.test((tc) => {

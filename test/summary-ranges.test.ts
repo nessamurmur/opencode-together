@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { retryUnavailable } from "../src/client.ts"
+import { retryUnavailable, summaryReplay } from "../src/client.ts"
 import {
   type Joined,
   type Snapshot,
@@ -8,7 +8,6 @@ import {
   type SummaryAck,
   type SummaryCatchUp,
   type SummaryEvent,
-  type SummaryOp,
   Together,
 } from "../src/rpc.ts"
 import { botChatServer } from "./bot-chat-server.ts"
@@ -125,7 +124,8 @@ if (Bun.which("opencode")) {
     const at = { location }
     const writer = client.rpc(Together)
     const { memberID, secret } = (await retryUnavailable(() => writer.join({ room }, at))) as Joined
-    const { draftID } = (await writer.open({ room, memberID, secret }, at)) as Summary
+    const initial = (await writer.open({ room, memberID, secret }, at)) as Summary
+    const { draftID } = initial
     const seat = { room, memberID, secret, draftID }
     const gate = Promise.withResolvers<void>()
     const reader = OpenCode.make({
@@ -137,13 +137,13 @@ if (Bun.which("opencode")) {
       }) as typeof fetch,
     })
     const rpc = reader.rpc(Together)
-    const live: SummaryOp[] = []
+    const live: SummaryEvent[] = []
     const last = Promise.withResolvers<void>()
     const off = rpc.events.on("summary", ({ data }) => {
       const event = data as unknown as SummaryEvent
-      if (event.room !== room || !event.op) return
-      live.push(event.op)
-      if (event.op.seq === 3) last.resolve()
+      if (event.room !== room) return
+      live.push(event)
+      if (event.op?.seq === 3) last.resolve()
     })
     const ready = connected(reader)
     const write = (seq: number, version: string) =>
@@ -154,6 +154,8 @@ if (Bun.which("opencode")) {
     const first = await write(1, "")
     gate.resolve()
     await ready
+    const editor = (await rpc.join({ room }, at)) as Joined
+    await rpc.open({ room, memberID: editor.memberID, secret: editor.secret }, at)
     const second = await write(2, first.version)
     const reply = (await rpc.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
     if (!("ops" in reply)) throw new Error("Missing edits")
@@ -161,10 +163,14 @@ if (Bun.which("opencode")) {
     await last.promise
     off()
     expect(reply.ops.map((op) => op.seq)).toEqual([1, 2])
-    expect(live.map((op) => op.seq)).toEqual([2, 3])
-    const applied = [...reply.ops]
-    for (const op of live) if (op.previousVersion === applied.at(-1)?.version) applied.push(op)
-    expect(applied.map((op) => op.version)).toEqual([first.version, second.version, third.version])
+    expect(live.map(({ op }) => op?.seq)).toEqual([undefined, 2, 3])
+    expect(live[0].summary.version).toBe(first.version)
+    const replay = summaryReplay(initial, reply, live)
+    if (!replay) throw new Error("Missing replay")
+    expect(replay.ops.map((op) => op.version)).toEqual([first.version, second.version, third.version])
+    const text = replay.ops.reduce((text, op) => op.ranges[0].insert + text, replay.base.text)
+    expect(text).toBe("321")
+    expect(replay.editors).toEqual(third.editors)
   }, 30_000)
 
   async function editors(server: ReturnType<typeof botChatServer>) {

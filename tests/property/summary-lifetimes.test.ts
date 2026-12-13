@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { Plugin } from "@opencode/plugin"
+import { summaryReplay } from "../../src/client.ts"
 import { beat, expire, join, leave, type Presence } from "../../src/presence.ts"
-import type { Summary, SummaryCatchUp } from "../../src/rpc.ts"
+import type { Summary, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
 import { summaryDrafts } from "../../src/summary-draft.ts"
 import { freshRoom } from "./support/room.ts"
 
@@ -27,12 +28,13 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
       scan: async () => ({ entries: stored ? [{ value: structuredClone(stored) }] : [] }),
       set: store,
     }
+    const buffered: SummaryEvent[] = []
     const start = () =>
       summaryDrafts(
         { storage } as unknown as Plugin.Context,
         presence,
         () => now,
-        async () => {},
+        async (event) => void buffered.push(event),
       )
     const enter = () => {
       const { member, secret } = join(presence, room, "Editor", now)
@@ -45,7 +47,9 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
     let first = 0
     let text = ""
     for (const { change, save, insert } of steps) {
+      buffered.length = 0
       const writer = enter()
+      const confirmed = (await drafts.act("open", writer)) as Summary
       const edit = (insert: string) =>
         drafts.act("update", {
           ...writer,
@@ -106,8 +110,51 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
           if (!("ops" in reply)) throw new Error("Missing live replay")
           expect(reply.ops.map((op) => op.version)).toEqual(versions.slice(i + 1))
         }
+        if (version === confirmed.version) {
+          const replay = summaryReplay(confirmed, reply, buffered)
+          if (!replay) throw new Error("Missing replay across seat changes")
+          expect(replay.ops.reduce((s, op) => s + op.ranges[0].insert, replay.base.text)).toBe(text)
+          expect(replay.editors).toEqual(summary.editors)
+        }
       }
     }
     leave(presence, reader)
     await drafts.prune(room)
   }))
+
+test("a write waiting for the draft to load cannot enter a new room lifetime", async () => {
+  const room = freshRoom()
+  const presence: Presence = new Map()
+  const draftID = "original"
+  const loading = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let value: unknown = { draftID, log: [] }
+  const storage = {
+    scan: async () => {
+      loading.resolve()
+      await resume.promise
+      return { entries: [{ value }] }
+    },
+    set: async (_key: string, next: unknown) => {
+      value = next
+    },
+  }
+  const drafts = summaryDrafts(
+    { storage } as unknown as Plugin.Context,
+    presence,
+    () => 0,
+    async () => {},
+  )
+  const enter = () => {
+    const { member, secret } = join(presence, room, "Editor", 0)
+    return { room, memberID: member.memberID, secret, draftID, version: "" }
+  }
+  const writer = enter()
+  const pending = drafts.act("update", { ...writer, diff: { start: 0, remove: 0, insert: "a" } })
+  await loading.promise
+  leave(presence, writer)
+  const reader = enter()
+  resume.resolve()
+  expect(await pending).toBe("not_member")
+  expect(await drafts.act("catchUp", reader)).toMatchObject({ summary: { draftID, text: "" } })
+})

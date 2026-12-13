@@ -98,8 +98,7 @@ export function summaryDrafts(
     await ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
   }
 
-  async function load(room: RoomKey) {
-    const seats = presence.get(room)
+  async function load(room: RoomKey, seats = presence.get(room)) {
     const cached = seats && live.get(seats)
     if (cached) {
       // A plugin reload leaves the previous implementation's methods on the cached document.
@@ -137,13 +136,14 @@ export function summaryDrafts(
   }
 
   async function commit(room: RoomKey, draft: Draft, summary: Summary, previous: readonly SummaryOp[]) {
+    const seats = presence.get(room)
     const { ops } = draft.doc
     const op = ops === previous ? undefined : ops.at(-1)
     try {
       await persist(room, draft)
     } catch (error) {
       // A lost storage reply and a failed save both invalidate the cached document.
-      const saved = await load(room)
+      const saved = await load(room, seats)
       if (saved?.stored.draftID === summary.draftID) {
         const committed = saved.doc.view.version === summary.version
         saved.doc.ops = committed ? ops : previous
@@ -199,7 +199,9 @@ export function summaryDrafts(
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
       if (method === "update" && "update" in request) return "version_mismatch" as const
-      const draft = await load(room)
+      const seats = presence.get(room)
+      const draft = await load(room, seats)
+      if (presence.get(room) !== seats) return "not_member" as const
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
