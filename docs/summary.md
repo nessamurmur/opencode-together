@@ -24,7 +24,7 @@ const reply = await rpc.update(edit, { location })
 - Every range refers to the text at `version`. Replace the half-open interval `[start, start + remove)` with `insert`. Both numbers count UTF-16 code units and must be nonnegative integers. Neither boundary can split a surrogate pair.
 - Each `start` must be at least the previous range's end. Adjacent ranges are valid. Insertions at the same offset appear in list order.
 - All inserts together can contain up to 65,536 Unicode code points. Each string must be well formed.
-- An unknown version, invalid boundary, overlap, out-of-order range, or excess total returns `invalid_update`. OpenCode can reject malformed input or an individually oversized insert as `rpc.invalid_input` before the handler runs. A request with an `update` field returns `version_mismatch`.
+- A malformed version, invalid boundary, overlap, out-of-order range, or excess total returns `invalid_update`. OpenCode can reject malformed input or an individually oversized insert as `rpc.invalid_input` before the handler runs. A request with an `update` field returns `version_mismatch`.
 
 The room applies all ranges together or none. When the room merges an edit on an older version, it preserves concurrent insertions. To require an unchanged draft, also set `expectedVersion` to the version you read. If that check fails, the room returns the current draft without editing it.
 
@@ -41,10 +41,10 @@ If a reply gets lost, retry the same edit with the **same** `seq`, base version,
 | `memberID`         | The seat that made the original write.                                                                 |
 | `seq`              | The sequence number of the original write.                                                             |
 | `requestID`        | Optional label of 1 to 128 characters. A retry returns the original label even if you change it.       |
-| `committedVersion` | The edit log length after each write. A no-op keeps it. A failed `expectedVersion` check gives `null`. |
+| `committedVersion` | The number of edits after this write. A no-op keeps it. A failed `expectedVersion` check gives `null`. |
 | `replayed`         | `false` on the first reply and `true` on a retry.                                                      |
 
-The room saves the highest accepted `seq` for each seat until the next draft opens, even if the seat leaves. It keeps up to 64 of the newest sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks for retries before it checks the base version or whether someone sent the draft.
+The room keeps the highest accepted `seq` per seat and the newest 64 sequenced replies across the draft. No-ops and failed conditions count. Retries do not move the window. The room checks retries before the base version or Send. Replay and conflict checks require the original request hash in memory. Without it, the room returns `request_expired`.
 
 | Request                                                          | Result                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -57,23 +57,17 @@ None of these requests changes the draft. Send rejects new writes with `draft_se
 
 ## Which versions the room accepts
 
-The horizon is the oldest base allowed for a new sequenced write. The room uses the same limits after each write and on reload. The base must satisfy all three rules.
+The horizon is the oldest base allowed for a new sequenced write. The room uses the later of two limits on save and on successful reload. A base can be at most 64 edits behind the current version and no older than the oldest retained reply. Treat version strings as opaque.
 
-- It is at most 64 edits behind the current version.
-- It is at least as recent as the snapshot in the oldest retained reply, if any.
-- It is at or after the last recovery snapshot, if any.
+Every edit needs a base the room still has in memory. After a restart, that history starts at the current snapshot. An earlier base returns `stale_base`.
 
-For example, if the first sequenced edit changes an empty draft, its reply sets the horizon to version 1 immediately. Another sequenced edit based on the empty draft returns `stale_base`. The room compares positions in the edit log. Treat version strings as opaque.
-
-Without `seq` or `requestID`, legacy writes accept any known base and return a `Summary`. They use no reply slots. A matching saved request hash returns the latest draft. A version string alone cannot identify a retry. If you supply `requestID` without `seq`, the room returns `invalid_update`.
+Without `seq` or `requestID`, legacy writes accept any available base and return a `Summary`. They use no reply slots. A duplicate in the live log returns the latest draft. If you supply `requestID` without `seq`, the room returns `invalid_update`.
 
 ## What happens on reload
 
-The room rebuilds the draft from the saved Yjs updates. It checks the snapshot boundary, version hashes, and reply positions. If the draft includes catch-up operations, they must form one unbroken chain of at most 64 operations ending at the current version. Each operation must name its predecessor. Its ranges must produce the text at its version when applied to the predecessor's text.
+For each draft, the room saves the plain text snapshot, edit count, seat counters and up to 64 replies. Each reply has a checksum over its full contents. The operation log and request hashes live only in memory. After a restart, catch up with a fresh snapshot. Replace the previous Yjs document with the one in the snapshot.
 
-If any check fails, the room uses the current snapshot as the oldest editable base for sequenced writes. It drops **all** saved replies and catch-up operations, including replies at that position. Each seat keeps its highest sequence number. The next save writes this state to storage. A new no-op can then have its own reply at the snapshot position.
-
-The raw Yjs updates remain in storage to reconstruct the draft. The room records a checksum of the data through the snapshot so a later change to those entries also triggers a reset. This check requires readable Yjs updates. It cannot restore missing text.
+If decoding fails, the room keeps the readable text and version, clears replies and counters, and sets the horizon to the current version. Unknown fields, including old log and request fields, trigger this fallback. There is no migration. An old draft that stores its text only in a log opens empty.
 
 ## Resume an offline edit
 

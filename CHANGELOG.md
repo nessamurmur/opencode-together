@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Shared summaries now check saved history on reload. If it is inconsistent, the room keeps the current snapshot and seat counters and discards all replay operations and saved replies. [Refresh the draft](docs/summary.md#resume-an-offline-edit) on `request_expired` or `stale_base`.
+- Shared summaries now resume from a text snapshot after restart. If decoding fails, the room drops replies and counters. Old log-only drafts open empty. [Refresh the draft](docs/summary.md#resume-an-offline-edit) on `request_expired` or `stale_base`.
 - Clients can [save several summary ranges together](docs/summary.md) and retry with the same per-seat `seq`. The draft keeps 64 replies. Older or skipped numbers return `request_expired`. New writes with a `seq` and a base before the version horizon return `stale_base`.
 - The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 

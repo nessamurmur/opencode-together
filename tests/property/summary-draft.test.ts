@@ -186,7 +186,7 @@ test("a send includes every accepted edit and refuses every late edit", () =>
     })
   }))
 
-test("after every seat leaves, the log restores stale edits and a sent draft stays frozen", async () => {
+test("after every seat leaves, edits resume from the snapshot and a sent draft stays frozen", async () => {
   const { join, prompts } = host()
   const a = await join("Ada")
   const initial = await a.open()
@@ -195,14 +195,21 @@ test("after every seat leaves, the log restores stale edits and a sent draft sta
   const merged = await a.update(draftID, desktop(base, 2, "!"))
   await a.close()
   const b = await join("Bo")
-  expect(b.summary).toEqual({ ...merged, editors: [] })
-  const edited = await b.update(draftID, terminal(base, "ad"))
+  expect(b.summary).toMatchObject({ draftID, text: merged.text, version: merged.version, editors: [] })
+  await expect(b.update(draftID, terminal(base, "ad"))).rejects.toMatchObject({ type: "stale_base" })
+  const edited = await b.update(draftID, terminal(merged, "a!d"))
   expect(edited.text).toBe("a!d")
   const sent = await b.send(draftID)
   await b.close()
   const c = await join("Cy")
   try {
-    expect(c.summary).toEqual(sent)
+    expect(c.summary).toMatchObject({
+      draftID,
+      text: sent.text,
+      version: sent.version,
+      sentBy: sent.sentBy,
+      editors: [],
+    })
     await expect(c.send(draftID)).rejects.toMatchObject({ type: "draft_sent" })
     const late = terminal(edited, "kept")
     await expect(c.update(draftID, late)).rejects.toMatchObject({ type: "draft_sent" })

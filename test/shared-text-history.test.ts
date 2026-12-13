@@ -69,21 +69,14 @@ test("a delete based on abY cannot remove X from XabY", () => {
   }
 })
 
-test("reopening older logs cannot give two states the same last request as a version", () => {
-  const source = draft()
-  const { version } = source.edit(ada, edit("", 0, 0, "ab"))
-  const branch = draft(source.log)
-  branch.edit(ada, edit(version, 0, 0, "X"))
-  for (const server of [source, branch]) server.edit(bo, edit(version, 2, 0, "Y"))
-  const reopen = (log: TextUpdate[]) =>
-    draft(log.map(({ update }, i) => ({ update, version: i === log.length - 1 ? "last" : String(i) })))
-  const b = reopen(source.log)
-  const ab = reopen(branch.log)
-  ab.reject(cy, edit(b.view.version, 0, 1, ""))
-  ab.reject(cy, edit("last", 0, 1, ""))
-  const refreshed = b.view.version
-  b.edit(ada, edit(refreshed, 0, 0, "X"))
-  expect(draft(b.log).edit(cy, edit(refreshed, 0, 1, "")).text).toBe("XbY")
+test("a request hash cannot identify a base version in the live log", () => {
+  const server = draft()
+  const { version } = server.edit(ada, edit("", 0, 0, "ab"))
+  const request = server.log[0].request
+  if (!request) throw new Error("Missing request")
+  server.edit(bo, edit(version, 2, 0, "Y"))
+  server.reject(cy, edit(request, 0, 1, ""))
+  expect(server.edit(cy, edit(version, 0, 1, "")).text).toBe("bY")
 })
 
 function draftWithOccupiedID(source: TextUpdate[], change: TextChange, deleted: boolean) {

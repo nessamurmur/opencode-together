@@ -55,7 +55,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. Live histories cross 64 edits before mixed writes and restarts.                                                        |
-| `summary-load.test.ts`             | Reload keeps valid catch-up operations and the newest 64 replies. Broken history drops all operations and replies. Fresh retries survive a restart.                                               |
+| `summary-load.test.ts`             | Mutate saved JSON, reload and retry every write. Check reply checksums, order, counters and recovery from the text snapshot.                                                                      |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
 
@@ -114,23 +114,22 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check draft recovery
 
-With OpenCode 2.5.1 on `PATH`, run `bun test test/summary-ranges.test.ts -t SQLite`. The tests reload a shifted reply, edit from a recovery snapshot, inspect the saved operations after a no-op, and check the newest 64 of 65 replies.
+Run `bun test test/summary-ranges.test.ts -t SQLite` with OpenCode 2.5.1. This checks missed conditions, obsolete operations, a forged request hash and eviction after 65 edits.
 
-In a scratch copy, make one change at a time in `src/summary-draft.ts` unless the row names `SharedText`. Run `bun test tests/property/summary-load.test.ts -t 'loading arbitrary'` after each change. Hegel prints the reduced case and a replay token.
+In a scratch copy, change one line at a time in `src/summary-draft.ts`. Run `bun test tests/property/summary-load.test.ts -t 'loading arbitrary replies'` after each change. Hegel should shrink each failure. The property recalculates checksums for structural changes.
 
-| Change                                                        | Counterexample                                                       |
-| ------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Remove the `replays` check in `SharedText.validHistory`       | Two edits. The second inserts `WRONG` and catch-up returns `WRONGx`. |
-| In the fallback, keep the operations after the last gap       | Three edits. The middle operation is missing.                        |
-| In the fallback, keep replies with `logLength <= end`         | Two edits and a no-op at position 2.                                 |
-| In `counters.set`, use `seq` in place of the maximum          | Saved counter 2 and reply 1.                                         |
-| Omit the snapshot checksum comparison                         | A second shift changes the position of a fresh reply.                |
-| In `SharedText.base`, keep only the first matching position   | A repeated final update followed by a legacy edit.                   |
-| In `SharedText.validHistory`, omit the predecessor check      | The second operation names the empty draft.                          |
-| In `SharedText.validHistory`, allow operations before `start` | 65 operations survive reload.                                        |
-| In `retain`, keep all replies                                 | 64 replies and a fresh write.                                        |
+| Case           | Change                                                                 |
+| -------------- | ---------------------------------------------------------------------- |
+| orderSeq       | Replace `seq > (last.get` with `seq !== (last.get`.                    |
+| oldReply       | Remove `position >= previous &&`.                                      |
+| orderPos       | Replace `previous = position` with `previous = 0`.                     |
+| nonInteger     | Replace `nonnegative(position)` with `position >= 0`.                  |
+| replyHash      | Replace `r.checksum === digest` with `typeof r.checksum === "string"`. |
+| zeroPred       | Remove `(position !== 0 \|\| r.snapshot === "") &&`.                   |
+| futureBoundary | Allow `snapshotAt` in the draft keys.                                  |
+| futureReply    | Remove `&& position <= version`.                                       |
 
-For the legacy horizon, replace `retain({ ...stored, log: history })` with `{ ...stored, log: history }` in the unsequenced update path. Run `bun test tests/property/summary-ranges.test.ts -t 'live draft operations'`. After 65 legacy edits the horizon stays at 0 instead of advancing to 1.
+For the live horizon, keep `draft.horizon` on the legacy save. Run `bun test tests/property/summary-ranges.test.ts -t 'live draft operations'`. The first failure takes 65 legacy edits.
 
 ## Keeping this skill true
 

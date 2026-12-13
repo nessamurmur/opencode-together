@@ -1,95 +1,144 @@
 import { createHash, randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
-import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
+import { authenticate, type Credentials, MAX_NAME, type Presence, roster, type Seat } from "./presence.ts"
 import type { DraftChange, DraftRequest, Member, RoomKey, Summary, SummaryAck, SummaryEvent } from "./rpc.ts"
-import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
+import { draftVersion, fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
 type Reply = Pick<SummaryAck, "memberID" | "seq" | "requestID" | "editors" | "committedVersion"> & {
-  hash: string
-  logLength: number
+  position: number
+  snapshot: string
+  checksum: string
 }
 const MAX_REPLIES = 64
-const MAX_HISTORY = 64
-type Stored = {
+export type State = {
   draftID: string
-  log: TextUpdate[]
-  sent?: Sent
-  recent?: Reply[]
-  horizon?: number
-  snapshotAt?: number
-  snapshotHash?: string
-  highest?: Record<string, number>
+  snapshot: string
+  version: number
+  sentBy?: Member
+  recent: Reply[]
+  highest: Record<string, number>
 }
-export type State = Stored & Required<Pick<Stored, "recent" | "highest" | "horizon">>
-type Draft = { stored: State; doc: SharedText }
+type Draft = { stored: State; doc: SharedText; log: TextUpdate[]; horizon: number }
 type Request = Credentials & DraftRequest & DraftChange
+type Attempt = { seq: number; hash: string; checksum: string; update: string }
 
-const nonnegative = (n: number) => Number.isSafeInteger(n) && n >= 0
-
-function historyStart(length: number, snapshotAt: number) {
-  return Math.max(snapshotAt, length - MAX_HISTORY)
+function horizon({ version, recent }: State) {
+  return Math.max(0, version - 64, recent[0]?.position ?? 0)
 }
 
-function withoutOps(log: TextUpdate[]) {
-  return log.map(({ op: _, ...entry }) => entry)
-}
-
-// Keep the raw Yjs data and its positions for older readers. Bind the entire
-// discarded log to the snapshot so a later shift invalidates new replies too.
-function snapshotHash(log: TextUpdate[]) {
-  const data = log.map(({ update, version, request }) => [update, version, request])
+function checksum(draftID: string, reply: Omit<Reply, "checksum">) {
+  const { memberID, seq, position, committedVersion, snapshot, editors, requestID } = reply
+  const data = [draftID, memberID, seq, position, committedVersion, snapshot, editors, requestID]
   return createHash("sha256").update(JSON.stringify(data)).digest("hex")
 }
 
-function retain(stored: Stored): State {
-  const recent = stored.recent?.slice(-MAX_REPLIES) ?? []
-  const start = historyStart(stored.log.length, stored.snapshotAt ?? 0)
-  const horizon = Math.max(start, recent[0]?.logLength ?? 0)
-  return { ...stored, recent, highest: stored.highest ?? {}, horizon }
+function requireField(ok: unknown): asserts ok {
+  if (!ok) throw new Error("Invalid draft")
 }
 
-export function normalize(persisted: Stored): State {
-  const { log, snapshotAt = 0, recent = [] } = persisted
-  const end = log.length
-  const counters = new Map(Object.entries(persisted.highest ?? {}).filter(([, seq]) => nonnegative(seq)))
-  const last = new Map<string, number>()
-  let position = snapshotAt
-  let valid = nonnegative(snapshotAt) && snapshotAt <= end && Array.isArray(recent)
-  for (const reply of Array.isArray(recent) ? recent : []) {
-    if (typeof reply?.memberID !== "string" || !nonnegative(reply.seq)) {
-      valid = false
-      continue
-    }
-    const { memberID, seq, logLength, committedVersion } = reply
-    counters.set(memberID, Math.max(counters.get(memberID) ?? -1, seq))
-    if (
-      !nonnegative(logLength) ||
-      logLength < position ||
-      logLength > end ||
-      seq <= (last.get(memberID) ?? -1) ||
-      (committedVersion !== null && committedVersion !== logLength) ||
-      typeof reply.hash !== "string" ||
-      !Array.isArray(reply.editors)
-    )
-      valid = false
-    last.set(memberID, seq)
-    position = logLength
-  }
+function record(value: unknown, keys?: string): Record<string, unknown> {
+  requireField(value && typeof value === "object" && !Array.isArray(value))
+  const allowed = keys?.split(" ")
+  if (allowed) requireField(Object.keys(value).every((key) => allowed.includes(key)))
+  return value as Record<string, unknown>
+}
 
-  const highest = Object.fromEntries(counters)
-  const snapshot = persisted.snapshotHash === undefined ? [] : log.slice(0, snapshotAt)
-  if (
-    valid &&
-    (persisted.snapshotHash === undefined || persisted.snapshotHash === snapshotHash(snapshot)) &&
-    snapshot.every((entry) => entry.op === undefined) &&
-    SharedText.validHistory(log, historyStart(end, snapshotAt), snapshot.length)
+function nonnegative(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0
+}
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value.isWellFormed()
+}
+
+function id(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
   )
-    return retain({ ...persisted, highest })
+}
 
-  const data = withoutOps(log)
-  return retain({ ...persisted, log: data, snapshotAt: end, snapshotHash: snapshotHash(data), recent: [], highest })
+function label(value: unknown): value is string | undefined {
+  return value === undefined || (text(value) && value.length > 0 && [...value].length <= 128)
+}
+
+function member(value: unknown): Member {
+  const { memberID, name, initial, icon, colour } = record(value, "memberID name initial icon colour")
+  const { dark, light } = record(colour, "dark light")
+  requireField(id(memberID) && text(name) && name && [...name].length <= MAX_NAME)
+  requireField(text(initial) && initial && text(icon) && icon)
+  requireField(text(dark) && text(light) && /^#[0-9a-f]{6}$/.test(dark) && /^#[0-9a-f]{6}$/.test(light))
+  return { memberID, name, initial, icon, colour: { dark, light } }
+}
+
+export function decode(value: unknown) {
+  const raw = typeof value === "object" && value !== null && !Array.isArray(value) ? record(value) : {}
+  const { draftID, snapshot, version } = raw
+  try {
+    const { sentBy, highest, recent } = record(raw, "draftID snapshot version sentBy highest recent")
+    requireField(id(draftID) && text(snapshot) && nonnegative(version) && (version > 0 || snapshot === ""))
+    const counters: State["highest"] = {}
+    for (const [seat, seq] of Object.entries(record(highest))) {
+      requireField(id(seat) && nonnegative(seq))
+      counters[seat] = seq
+    }
+    requireField(Array.isArray(recent) && recent.length <= MAX_REPLIES)
+    const last = new Map<string, number>()
+    let previous = 0
+    const replies = recent.map((entry): Reply => {
+      const r = record(entry, "memberID seq position committedVersion snapshot editors requestID checksum")
+      const { memberID, seq, position, committedVersion, requestID } = r
+      requireField(id(memberID) && nonnegative(seq) && seq > (last.get(memberID) ?? -1))
+      requireField(nonnegative(position) && position >= previous && position <= version)
+      requireField(committedVersion === null || committedVersion === position)
+      requireField(
+        text(r.snapshot) && (position !== 0 || r.snapshot === "") && (position !== version || r.snapshot === snapshot),
+      )
+      requireField(label(requestID))
+      requireField(Array.isArray(r.editors))
+      const reply = {
+        memberID,
+        seq,
+        position,
+        committedVersion,
+        snapshot: r.snapshot,
+        editors: r.editors.map(member),
+        ...(requestID !== undefined && { requestID }),
+      }
+      const digest = checksum(draftID, reply)
+      requireField(r.checksum === digest)
+      last.set(memberID, seq)
+      previous = position
+      return { ...reply, checksum: digest }
+    })
+    for (const [seat, seq] of last) requireField(counters[seat] === seq)
+    requireField(replies.length === MAX_REPLIES || Object.keys(counters).length === last.size)
+    const stored: State = {
+      draftID,
+      snapshot,
+      version,
+      highest: counters,
+      recent: replies,
+      ...(sentBy !== undefined && { sentBy: member(sentBy) }),
+    }
+    return { stored, horizon: horizon(stored) }
+  } catch {
+    const recovered = text(snapshot) ? snapshot : ""
+    const stored: State = {
+      draftID: id(draftID) ? draftID : randomUUID(),
+      snapshot: recovered,
+      version: Math.max(nonnegative(version) ? version : 0, recovered ? 1 : 0),
+      highest: {},
+      recent: [],
+    }
+    return { stored, horizon: stored.version }
+  }
+}
+
+function restore({ stored, horizon }: ReturnType<typeof decode>): Draft {
+  const { snapshot, version } = stored
+  return { stored, horizon, log: [], doc: new SharedText([], { snapshot, version }) }
 }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -97,12 +146,14 @@ const key = Symbol.for("opencode-together/summary@1")
 type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
+  attempts?: WeakMap<Seat, { draftID: string; requests: Attempt[] }>
   editors?: Map<RoomKey, Set<string>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-const { queue, live, editors } = shared[key]
+shared[key].attempts ??= new WeakMap()
+const { queue, live, editors, attempts } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -132,7 +183,7 @@ export function summaryDrafts(
   }
 
   function view(room: RoomKey, { stored, doc }: Draft): Summary {
-    if (stored.sent) return { ...stored.sent, editors: [] }
+    if (stored.sentBy) return { draftID: stored.draftID, ...doc.view, sentBy: stored.sentBy, editors: [] }
     return { draftID: stored.draftID, ...doc.view, editors: active(room) }
   }
 
@@ -154,14 +205,16 @@ export function summaryDrafts(
     const cached = seats && live.get(seats)
     if (cached?.doc instanceof SharedText) return cached
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
-    const persisted = entries[0]?.value as Stored | undefined
-    if (!persisted) return
-    const stored = normalize(persisted)
-    if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
-      await deliver(room, stored.sent)
-      await emit({ room, summary: { ...stored.sent, editors: [] } })
+    if (!entries.length) return
+    const draft = restore(decode(entries[0].value))
+    const { draftID, sentBy } = draft.stored
+    if (sentBy) {
+      const sent = { draftID, ...draft.doc.view, sentBy }
+      if (!(await ctx.storage.get(receipt(room, sent)))) {
+        await deliver(room, sent)
+        await emit({ room, summary: { ...sent, editors: [] } })
+      }
     }
-    const draft = { stored, doc: new SharedText(stored.log) }
     if (seats) live.set(seats, draft)
     return draft
   }
@@ -171,9 +224,9 @@ export function summaryDrafts(
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
     if (opener) editors.set(room, new Set([opener]))
-    if (draft.stored.sent) {
+    if (draft.stored.sentBy) {
       editors.delete(room)
-      await deliver(room, draft.stored.sent)
+      await deliver(room, { draftID: draft.stored.draftID, ...draft.doc.view, sentBy: draft.stored.sentBy })
     }
     if (seats) live.set(seats, draft)
   }
@@ -183,39 +236,69 @@ export function summaryDrafts(
     return announce(room, draft)
   }
 
-  async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
+  async function update(draft: Draft, seat: Seat, request: Request) {
+    const { stored, doc, log } = draft
     const { room, draftID, memberID, seq, requestID, expectedVersion } = request
-    if (seq === undefined ? requestID !== undefined : !nonnegative(seq)) return "invalid_update" as const
+    if (seq === undefined ? requestID !== undefined : !nonnegative(seq) || !label(requestID))
+      return "invalid_update" as const
     const hash = fingerprint(seat, request)
     const { recent } = stored
-    if (seq !== undefined && seq <= (stored.highest[memberID] ?? -1)) {
+    // A seat can survive a storage reload. Even a no-op at the current version has spent its seq.
+    const memory = attempts.get(seat)
+    const known = memory?.draftID === draftID ? memory.requests : []
+    if (seq !== undefined && (seq <= (stored.highest[memberID] ?? -1) || seq <= (known.at(-1)?.seq ?? -1))) {
       const reply = recent.find((r) => r.memberID === memberID && r.seq === seq)
-      if (!reply) return "request_expired" as const
-      const { logLength, hash: savedHash, ...ack } = reply
-      if (savedHash !== hash) return "request_id_conflict" as const
-      const original = new SharedText(stored.log.slice(0, logLength))
-      return { ...original.view, draftID, ...ack, replayed: true } satisfies SummaryAck
+      const saved = known.find((r) => r.seq === seq)
+      if (!reply || !saved || saved.checksum !== reply.checksum) return "request_expired" as const
+      if (saved.hash !== hash) return "request_id_conflict" as const
+      const { position, checksum: _, snapshot, ...ack } = reply
+      return {
+        text: snapshot,
+        version: draftVersion(position, snapshot),
+        update: saved.update,
+        draftID,
+        ...ack,
+        replayed: true,
+      } satisfies SummaryAck
     }
     if (!hash) return "invalid_update" as const
-    if (stored.sent) return "draft_sent" as const
-    const log = doc.append(stored.log, seat, request, hash, stored.horizon)
-    if (log === "stale_base") return log
-    if (!log) return "invalid_update" as const
-    // This writer saves deltas without catch-up operations. An edit ends the chain.
-    const history = log !== stored.log && stored.log.at(-1)?.op ? withoutOps(log) : log
-    if (seq === undefined) {
-      if (log === stored.log) return view(room, { stored, doc })
-      return save(room, { stored: retain({ ...stored, log: history }), doc })
+    if (stored.sentBy) return "draft_sent" as const
+    if (stored.version === Number.MAX_SAFE_INTEGER) return "invalid_update" as const
+    const history = doc.append(log, seat, request, hash, draft.horizon)
+    if (history === "stale_base") {
+      if (seq === undefined && expectedVersion !== undefined && expectedVersion !== doc.view.version)
+        return view(room, draft)
+      return history
     }
-    const summary = view(room, { stored, doc })
-    const stale = log === stored.log && expectedVersion !== undefined && expectedVersion !== summary.version
-    const committedVersion = stale ? null : log.length
+    if (!history) return "invalid_update" as const
+    const summary = view(room, draft)
+    const changed = history !== log
+    const version = stored.version + Number(changed)
+    const next = { ...stored, version, snapshot: summary.text }
+    if (seq === undefined) {
+      if (!changed) return summary
+      return save(room, { stored: next, doc, log: history, horizon: horizon(next) })
+    }
+    const stale = !changed && expectedVersion !== undefined && expectedVersion !== summary.version
+    const committedVersion = stale ? null : version
     const ack = { memberID, seq, committedVersion, ...(requestID !== undefined && { requestID }) }
-    const reply = { hash, logLength: log.length, editors: summary.editors, ...ack }
-    const highest = { ...stored.highest, [memberID]: seq }
-    const next = retain({ ...stored, log: history, highest, recent: [...recent, reply] })
-    await persist(room, { stored: next, doc })
-    if (log !== stored.log) await emit({ room, summary })
+    const reply = { ...ack, position: version, snapshot: summary.text, editors: summary.editors }
+    const digest = checksum(draftID, reply)
+    next.highest = { ...stored.highest, [memberID]: seq }
+    next.recent = [...recent, { ...reply, checksum: digest }].slice(-MAX_REPLIES)
+    const remember = (update: string) => {
+      const requests = [...known, { seq: ack.seq, hash, checksum: digest, update }].slice(-MAX_REPLIES)
+      attempts.set(seat, { draftID, requests })
+    }
+    try {
+      await persist(room, { stored: next, doc, log: history, horizon: horizon(next) })
+    } catch (error) {
+      const saved = await load(room)
+      if (saved?.stored.recent.at(-1)?.checksum === digest) remember(saved.doc.view.update)
+      throw error
+    }
+    remember(summary.update)
+    if (changed) await emit({ room, summary })
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
@@ -229,9 +312,9 @@ export function summaryDrafts(
       const draft = await load(room)
       if (method === "open") {
         const id = seat.member.memberID
-        if (!draft || draft.stored.sent) {
-          const stored = retain({ draftID: randomUUID(), log: [] })
-          return save(room, { stored, doc: new SharedText() }, id)
+        if (!draft || draft.stored.sentBy) {
+          const stored = { draftID: randomUUID(), snapshot: "", version: 0, recent: [], highest: {} }
+          return save(room, restore({ stored, horizon: 0 }), id)
         }
         const ids = editors.get(room) ?? new Set<string>()
         if (ids.has(id)) return view(room, draft)
@@ -242,12 +325,11 @@ export function summaryDrafts(
       if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
       if (method === "update") return update(draft, seat, request)
       const { stored, doc } = draft
-      if (stored.sent) return "draft_sent" as const
+      if (stored.sentBy) return "draft_sent" as const
       if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
         return view(room, draft)
-      const sent = { draftID, ...doc.view, sentBy: seat.member }
-      if (!sent.text.trim()) return "empty_draft" as const
-      return save(room, { stored: { ...stored, sent }, doc })
+      if (!stored.snapshot.trim()) return "empty_draft" as const
+      return save(room, { ...draft, stored: { ...stored, sentBy: seat.member } })
     })
   }
 
@@ -262,7 +344,7 @@ export function summaryDrafts(
         if (members.length) editors.set(room, new Set(members.map((member) => member.memberID)))
         else editors.delete(room)
         const draft = await load(room)
-        if (draft && !draft.stored.sent) await announce(room, draft)
+        if (draft && !draft.stored.sentBy) await announce(room, draft)
       }),
     snapshot: (room: RoomKey) =>
       serial(room, async () => {

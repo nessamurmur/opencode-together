@@ -3,7 +3,7 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
 import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
-import { normalize, type State } from "../../src/summary-draft.ts"
+import { decode, type State } from "../../src/summary-draft.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
@@ -67,7 +67,7 @@ test("10,000 identified no-ops keep one counter and 64 replies for one seat", ()
     expect(d.server.storage.data.size).toBe(1)
     expect(await d.server.storage.get(`summary/${room}/`)).toEqual(stored)
     const { recent, ...rest } = stored
-    expect(rest).toEqual({ draftID: d.draftID, log: [], highest: { [memberID]: 10_000 * step }, horizon: 0 })
+    expect(rest).toEqual({ draftID: d.draftID, snapshot: "", version: 0, highest: { [memberID]: 10_000 * step } })
     expect(recent.map((reply: { seq: number }) => reply.seq)).toEqual(
       Array.from({ length: 64 }, (_, i) => (9_937 + i) * step),
     )
@@ -542,7 +542,7 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
 })
 
 test(
-  "live draft operations stay fixed under normalization and restart",
+  "live draft operations stay fixed under decoding and restart",
   () =>
     hegel.testAsync(async (tc) => {
       const first = tc.draw(gs.sampledFrom(["legacy", "edit"]), "writes")
@@ -556,17 +556,19 @@ test(
       let version = ""
       let length = 0
       let highest: Record<string, number> = {}
-      const replies: { memberID: string; seq: number; logLength: number }[] = []
+      const replies: { memberID: string; seq: number; position: number }[] = []
 
       async function check() {
         const state = (await d.server.storage.get(`summary/${room}/`)) as State
         const retained = replies.slice(-64)
-        expect(state.log).toHaveLength(length)
-        expect(state.horizon).toBe(Math.max(0, length - 64, retained[0]?.logLength ?? 0))
+        const horizon = Math.max(0, length - 64, retained[0]?.position ?? 0)
+        expect(state.version).toBe(length)
+        expect(state.snapshot).toBe("x".repeat(length))
+        expect(live.get(seats).horizon).toBe(horizon)
         expect(state.highest).toEqual(highest)
-        expect(state.recent.map(({ memberID, seq, logLength }) => ({ memberID, seq, logLength }))).toEqual(retained)
+        expect(state.recent.map(({ memberID, seq, position }) => ({ memberID, seq, position }))).toEqual(retained)
         expect(live.get(seats).stored).toEqual(state)
-        expect(normalize(state)).toEqual(state)
+        expect(decode(JSON.parse(JSON.stringify(state)))).toEqual({ stored: state, horizon })
       }
 
       async function restart() {
@@ -574,6 +576,7 @@ test(
         live.delete(seats)
         expect((await d.snapshot()).version).toBe(version)
         expect(live.get(seats).stored).toEqual(before)
+        expect(live.get(seats).log).toEqual([])
       }
 
       async function write(seat: typeof d.ada, action: string) {
@@ -588,7 +591,7 @@ test(
         if (seq !== undefined) {
           expect(ack.committedVersion).toBe(action === "miss" ? null : length)
           highest[memberID] = seq
-          replies.push({ memberID, seq, logLength: length })
+          replies.push({ memberID, seq, position: length })
         }
       }
 
