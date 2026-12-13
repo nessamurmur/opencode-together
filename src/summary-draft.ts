@@ -68,7 +68,7 @@ function normalize(persisted: Stored): State {
   // Yjs needs the entire log. Bound the suffix available to sequenced edits by its first usable base.
   const start = Math.max(boundary, end - MAX_HISTORY)
   const positions = new Set(recent.map((reply) => reply.logLength))
-  if (!SharedText.validHistory(log, start, positions)) {
+  if (!SharedText.validHistory(log, boundary, start, positions)) {
     const last = log[end - 1]
     const { version } = new SharedText(log).view
     const fixed =

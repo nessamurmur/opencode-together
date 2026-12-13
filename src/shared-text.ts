@@ -94,13 +94,16 @@ export class SharedText {
     if (log.length) this.current = snapshot(this.doc)
   }
 
-  static validHistory(log: TextUpdate[], start: number, replies: Set<number>): boolean {
+  static validHistory(log: TextUpdate[], snapshotAt: number, start: number, replies: Set<number>): boolean {
     const doc = new Y.Doc()
+    const versions = new Set<string>()
     try {
       for (const [i, { update, version }] of log.entries()) {
+        // A repeated update shifts reply positions even when Yjs leaves every later hash unchanged.
+        if (i + 1 > snapshotAt && versions.has(version)) return false
+        versions.add(version)
         Y.applyUpdate(doc, Buffer.from(update, "base64"))
         if (i + 1 < start && !replies.has(i + 1)) continue
-        if (i + 1 > start && version === log[i - 1]?.version) return false
         if (version !== snapshot(doc).version) return false
       }
       return true

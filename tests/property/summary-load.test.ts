@@ -88,6 +88,21 @@ for (const damage of ["missing entry", "wrong predecessor"]) {
   })
 }
 
+test("a duplicate at or before the oldest editable base cannot shift a retry to an earlier snapshot", async () => {
+  for (const [length, duplicateAt, position] of [
+    [65, 1, 2],
+    [67, 2, 4],
+  ]) {
+    await using d = await draft(length)
+    const change = edit(d.versions[position - 1], position - 1)
+    d.log.splice(duplicateAt, 0, d.log[0])
+    await d.seed({ recent: [reply(d.seat, change, position)], highest: { [d.memberID]: change.seq } })
+    expect(await d.update(change)).toMatchObject({ type: "request_expired" })
+    expect(await d.snapshot()).toMatchObject({ version: d.versions[length], text: "x".repeat(length) })
+    expect(d.loaded().horizon).toBe(length + 1)
+  }
+})
+
 for (const first of ["no-op", "missed condition", "Send"]) {
   test(`${first} as the first save keeps only 64 sequenced edits while preserving the document`, async () => {
     await using d = await draft(65)
@@ -122,10 +137,14 @@ test(
       }
 
       if (damage !== "none") {
-        const i = tc.draw(gs.integers({ minValue: Math.max(0, length - 64), maxValue: length - 2 }), "position")
+        const minValue = damage === "repeat" ? 0 : Math.max(0, length - 64)
+        const i = tc.draw(gs.integers({ minValue, maxValue: length - 2 }), "position")
         if (damage === "gap") log.splice(i, 1)
         if (damage === "version") log[i].version = versions[i + 2]
-        if (damage === "repeat") log.splice(i, 0, log[i])
+        if (damage === "repeat") {
+          const after = tc.draw(gs.integers({ minValue: i, maxValue: length - 1 }), "duplicate after")
+          log.splice(after + 1, 0, log[i])
+        }
       }
       const extra = tc.draw(
         gs.arrays(gs.record({ seq: metadata, position: metadata, missed: gs.booleans(), mismatch: gs.booleans() }), {
