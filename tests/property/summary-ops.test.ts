@@ -381,3 +381,94 @@ test("editor changes refresh the snapshot without advancing or repeating an edit
     await d.leave({ room, memberID: newcomer.memberID, secret: newcomer.secret })
   }
 })
+
+async function expireDuringCatchUp(edits: string[], from: number, beforeExpiry: number) {
+  await using d = await session(1)
+  const states = [d.initial]
+  for (const [i, text] of edits.entries()) {
+    states.push(await d.write(0, { version: states[i].version, diff: insert(text) }))
+  }
+  const events = d.events()
+  const { lifetime, order, summary } = events[edits.length]
+  await d.beat(d.seats[0])
+  let reads = 0
+  Object.defineProperty(d.clock, "now", { get: () => (++reads <= beforeExpiry ? 14_995 : 15_000) })
+  const reply = await d.since(states[from].version)
+  if (reads > beforeExpiry) {
+    expect(reply.lifetime).not.toBe(lifetime)
+    expect("ops" in reply).toBe(false)
+    expect(reply).toEqual({ lifetime: expect.any(String), order: 0, members: [], summary: { ...summary, editors: [] } })
+    return
+  }
+
+  if (!("ops" in reply)) throw new Error("Missing live edits")
+  expect(reply).toMatchObject({ lifetime, order, members: summary.editors, editors: summary.editors })
+  expect(reply.draftID).toBe(summary.draftID)
+  expect(reply.version).toBe(summary.version)
+  expect(reply.ops).toHaveLength(edits.length - from)
+  let held = { text: states[from].text, version: states[from].version }
+  for (const [i, op] of reply.ops.entries()) {
+    expect(events[from + i + 1]).toMatchObject({ lifetime: reply.lifetime, op })
+    held = apply(held, op)
+  }
+  expect(summary).toMatchObject(held)
+}
+
+test("catch-up 14,995 ms after heartbeat never returns an old op at order 0 with zero members", async () => {
+  await expireDuringCatchUp(["A"], 0, 2)
+  await expireDuringCatchUp(["A"], 0, 1)
+})
+
+test("expiry during catch-up keeps the roster, snapshot and every op in one lifetime", () =>
+  hegel.testAsync(async (tc) => {
+    const edits = tc.draw(gs.arrays(point, { minSize: 1, maxSize: 6 }), "edits")
+    const from = tc.draw(gs.integers({ minValue: 0, maxValue: edits.length }), "held version")
+    const beforeExpiry = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }), "clock reads before expiry")
+    await expireDuringCatchUp(edits, from, beforeExpiry)
+  }))
+
+test("previousVersion detects a silent miss with no order gap and catch-up restores the subscriber", () =>
+  hegel.testAsync(async (tc) => {
+    const later = tc.draw(gs.arrays(point, { minSize: 1, maxSize: 6 }), "later edits")
+    await using d = await session(2)
+    const [before] = d.events()
+    let held = { version: before.summary.version, text: before.summary.text }
+    const lost = { version: held.version, diff: insert("A"), seq: 1 }
+    const { set } = d.storage
+    d.storage.set = async (key, value) => {
+      await set(key, value)
+      throw new Error("lost acknowledgement")
+    }
+    await expect(d.write(1, lost)).rejects.toThrow("lost acknowledgement")
+    d.storage.set = set
+    const saved = await d.write(1, lost)
+    expect(saved).toMatchObject({ replayed: true, text: "A" })
+    expect(d.events().at(-1)).toEqual(before)
+
+    let current = saved
+    let order = before.order
+    let misses = 0
+    for (const text of ["B", ...later]) {
+      const next = await d.write(1, { version: current.version, diff: insert(text) })
+      const event = d.events().at(-1)
+      if (!event?.op) throw new Error("Missing live edit")
+      expect(event.lifetime).toBe(before.lifetime)
+      expect(event.order).toBe(++order)
+      expect(event.op.previousVersion).toBe(current.version)
+      if (event.op.previousVersion !== held.version) {
+        misses++
+        const reply = await d.since(held.version)
+        expect(reply).toMatchObject({ order, lifetime: event.lifetime })
+        if (!("summary" in reply)) throw new Error("Expected snapshot after lost acknowledgement")
+        held = { text: reply.summary.text, version: reply.summary.version }
+        expect(held.text).toBe("BA")
+      } else held = apply(held, event.op)
+      expect(held).toEqual({ text: next.text, version: next.version })
+      current = next
+    }
+    expect(misses).toBe(1)
+    const replay = await d.since(saved.version)
+    if (!("ops" in replay)) throw new Error("Missing edits after the silent miss")
+    expect(replay.ops.reduce(apply, { version: saved.version, text: saved.text })).toEqual(held)
+    expect((await d.snapshot(d.seats[0].room)).summary).toMatchObject(held)
+  }))

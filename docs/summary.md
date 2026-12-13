@@ -34,9 +34,11 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 Each `summary` event carries the full draft. A version-changing edit adds one `op` with the writer, optional `seq` and `requestID`, `previousVersion`, resulting `version` and effective `ranges`. All listeners receive `requestID`. Never put sensitive information in it.
 
-Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
+Apply a live or catch-up operation only if `previousVersion` equals the version you hold. Otherwise, stop and [catch up from your last confirmed version](#catch-up-after-a-disconnect). Apply the ranges right to left in UTF-16 units, then advance to the operation's `version`. Use the opaque versions for replay. The numeric `committedVersion` counts version-changing edits.
 
-If storage saves an edit but loses the acknowledgement, the server releases the room queue without a recovery read. Retry with the same `seq` to replay the original reply. The server does not guarantee a live event for that edit. If you missed it, [catch up from your last confirmed version](#catch-up-after-a-disconnect).
+If storage saves an edit but loses the acknowledgement, the server releases the room queue without a recovery read. The server replays the original reply while the reply is retained. Retry the same edit with the same valid seat, draft, and `seq`. After eviction, the retry returns `request_expired`.
+
+That edit may have no live event and leave no gap in event order. The next operation's `previousVersion` reveals the miss. An idle subscriber can probe the version with `snapshot` or call `catchUp` periodically. Catch-up from the held version returns the missing operations or a snapshot.
 
 Retries, rejected edits, missed conditions and no-ops add no operations. This change does not alter Send or editor departure.
 
@@ -51,9 +53,9 @@ On any stream close, error, gap in order, epoch change, lifetime change or new d
 1. Subscribe with a fresh epoch. Buffer summary and presence events and wait for `server.connected`.
 2. Call `rpc.catchUp({ ...seat, draftID, version }, { location })` with the last confirmed draft ID and version.
 3. Replace the draft with the returned `summary` or apply `ops` in sequence from the version you hold. Use the returned editors and members. Record the reply's lifetime and order.
-4. Process buffered and live events in order. Drop events from another lifetime or epoch. Ignore events at or below the last applied order. Event order determines freshness. Apply newer editor snapshots even when the text version stays the same. Advance the order for each event.
+4. Process buffered and live events in order. Drop events from another lifetime or epoch. Ignore events at or below the last applied order. Check `previousVersion` before applying each operation, even when the order is consecutive. Apply newer editor snapshots even when the text version stays the same. Advance the order for each event.
 
-The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save or lost save acknowledgement clears this history. So does a restart, a plugin reload or loss of the last seat, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. After reset, replay resumes with the first new edit.
+The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save or lost save acknowledgement clears this history. So does a restart, a plugin reload or loss of the last seat, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. If the last seat expires between authentication and the roster check, the server returns a snapshot with a new lifetime, order zero, and no members or editors. After reset, replay resumes with the first new edit.
 
 On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one. If a write returns `request_expired` or `stale_base`, [resync from a snapshot](#resume-an-offline-edit) before retrying.
 
@@ -61,7 +63,7 @@ On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draf
 
 Keep one counter for each `memberID` and `draftID` pair. Increment it before each new write. Use a nonnegative safe integer for `seq`. Gaps are allowed. Send writes in order. If the room accepts 7 before it sees 6, it will reject 6 as expired.
 
-If a reply gets lost, retry the same edit with the **same** `seq`, base version, condition, and ranges. A single range and a list containing that range are equivalent. The reply includes the original summary and these fields.
+If a reply gets lost, retry while the reply is retained. Use the same valid seat, draft, `seq`, base version, condition, and ranges. A single range and a list containing that range are equivalent. The reply includes the original summary and these fields.
 
 | Field              | Meaning                                                                                                |
 | ------------------ | ------------------------------------------------------------------------------------------------------ |

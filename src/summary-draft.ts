@@ -65,26 +65,27 @@ export function summaryDrafts(
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
 ) {
-  function active(room: RoomKey) {
+  function active(room: RoomKey, members = roster(presence, room, now())) {
     const ids = editors.get(room)
-    return ids ? roster(presence, room, now()).filter((member) => ids.has(member.memberID)) : []
+    return ids ? members.filter((member) => ids.has(member.memberID)) : []
   }
 
-  function view(room: RoomKey, { stored, doc }: Draft): Summary {
+  function view(room: RoomKey, { stored, doc }: Draft, members?: Member[]): Summary {
     if (stored.sent) return { ...stored.sent, editors: [] }
-    return { draftID: stored.draftID, ...doc.view, editors: active(room) }
+    return { draftID: stored.draftID, ...doc.view, editors: active(room, members) }
   }
 
   function position(room: RoomKey) {
     const members = roster(presence, room, now())
-    return { ...cursor(members.length ? presence.get(room) : undefined), members }
+    const seats = members.length ? presence.get(room) : undefined
+    return { at: { ...cursor(seats), members }, ops: seats && live.get(seats)?.doc.ops }
   }
 
-  function catchUp(draft: Draft, { room, draftID, version }: Request): SummaryCatchUp {
-    const summary = view(room, draft)
-    const { ops } = draft.doc
-    const at = position(room)
-    if (summary.sentBy || draftID !== summary.draftID || !ops.length) return { ...at, summary }
+  function catchUp(draft: Draft, seat: Seat, { room, draftID, version }: Request): SummaryCatchUp | "not_member" {
+    const { at, ops } = position(room)
+    if (at.members.length && !at.members.includes(seat.member)) return "not_member"
+    const summary = view(room, draft, at.members)
+    if (summary.sentBy || draftID !== summary.draftID || !ops?.length) return { ...at, summary }
     const start = version === summary.version ? ops.length : ops.findIndex((op) => op.previousVersion === version)
     if (start < 0) return { ...at, summary }
     return { ...at, draftID, version: summary.version, editors: summary.editors, ops: ops.slice(start) }
@@ -198,8 +199,7 @@ export function summaryDrafts(
       if (!seat) return "not_member" as const
       if (method === "update" && "update" in request) return "version_mismatch" as const
       const draft = await load(room)
-      if ((method === "update" || method === "catchUp") && !authenticate(presence, request, now()))
-        return "not_member" as const
+      if (method === "update" && !authenticate(presence, request, now())) return "not_member" as const
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
@@ -211,7 +211,7 @@ export function summaryDrafts(
         editors.set(room, ids)
         return announce(room, draft)
       }
-      if (method === "catchUp" && draft) return catchUp(draft, request)
+      if (method === "catchUp" && draft) return catchUp(draft, seat, request)
       if (!draft || draft.stored.draftID !== draftID) return "draft_sent" as const
       if (method === "update") return update(draft, seat, request)
       const { stored, doc } = draft
@@ -240,7 +240,8 @@ export function summaryDrafts(
     snapshot: (room: RoomKey) =>
       serial(room, async () => {
         const draft = await load(room)
-        return { ...position(room), ...(draft && { summary: view(room, draft) }) }
+        const { at } = position(room)
+        return { ...at, ...(draft && { summary: view(room, draft, at.members) }) }
       }),
   }
 }

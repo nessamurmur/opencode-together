@@ -146,10 +146,12 @@ if (Bun.which("opencode")) {
     await last.promise
     off()
     expect(reply.ops.map((op) => op.seq)).toEqual([1, 2])
+    expect(reply.ops.map((op) => op.previousVersion)).toEqual(["", first.version])
     expect(live.map(({ op }) => op?.seq)).toEqual([undefined, 2, 3])
     expect(live[0].summary.version).toBe(first.version)
     expect(live.map((event) => event.order)).toEqual([reply.order - 1, reply.order, reply.order + 1])
     for (const event of live) expect(event.lifetime).toBe(reply.lifetime)
+    expect(live[1].op).toEqual(reply.ops[1])
     expect(live[2].op).toMatchObject({ previousVersion: reply.version, version: third.version })
     expect(live[2].summary.text).toBe("321")
   }, 30_000)
