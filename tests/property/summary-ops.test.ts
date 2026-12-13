@@ -192,7 +192,7 @@ test(
   20_000,
 )
 
-test("subscribe then catch up applies buffered snapshots and overlapping edits once", () =>
+test("catch-up and live events share a lifetime, order and committed operations", () =>
   hegel.testAsync(async (tc) => {
     const edits = tc.draw(gs.arrays(point, { minSize: 1, maxSize: 16 }), "edits")
     const connected = tc.draw(gs.integers({ minValue: 0, maxValue: edits.length }), "before connection")
@@ -210,23 +210,34 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
     const editor = { room, memberID, secret }
     await d.call("open", editor)
     for (let seq = connected; seq < caughtUp; seq++) await write(seq)
+    const at = await d.snapshot(room)
+    expect(d.stream().at(-1)?.order).toBe(at.order)
     const reply = await d.since(snapshot ? "unknown" : "")
+    expect(reply).toMatchObject({ lifetime: at.lifetime, order: at.order, members: at.members })
     await d.leave(editor)
     for (let seq = caughtUp; seq < edits.length; seq++) await write(seq)
-    const buffered = d.stream().slice(start)
-    const ops = "ops" in reply ? [...reply.ops] : []
-    const base = "summary" in reply ? reply.summary : d.initial
-    let order = reply.order
-    for (const event of buffered) {
+    const events = d.stream().slice(start)
+    for (const [i, event] of events.entries()) {
       expect(event.lifetime).toBe(reply.lifetime)
-      if (event.order <= reply.order) continue
-      expect(event.order).toBe(++order)
-      if ("op" in event && event.op) ops.push(event.op)
+      expect(event.order).toBe(events[0].order + i)
     }
-    const state = ops.reduce(apply, { text: base.text, version: base.version })
-    expect(ops.map((op) => op.seq)).toEqual(edits.map((_, i) => i).slice(snapshot ? caughtUp : 0))
-    expect(state).toEqual({ text: edits.toReversed().join(""), version })
-    expect(await d.since(version)).toMatchObject({ order, editors: d.initial.editors })
+    if (snapshot || !caughtUp) {
+      expect(reply).toMatchObject({ summary: at.summary })
+    } else {
+      if (!("ops" in reply)) throw new Error("Missing retained operations")
+      expect(reply).toMatchObject({ version: at.summary?.version, editors: at.summary?.editors })
+      expect(reply.ops).toHaveLength(caughtUp)
+      const overlap = events.filter((event) => event.order <= reply.order)
+      expect(overlap.flatMap((event) => ("op" in event ? (event.op ?? []) : []))).toEqual(reply.ops.slice(connected))
+    }
+    const live = events.flatMap((event) => ("op" in event && event.op ? [event.op.seq] : []))
+    expect(live).toEqual(edits.map((_, i) => i).slice(connected))
+    const final = await d.snapshot(room)
+    expect(final).toMatchObject({
+      lifetime: reply.lifetime,
+      order: events.at(-1)?.order,
+      summary: { text: edits.toReversed().join(""), version, editors: d.initial.editors },
+    })
   }))
 
 test("the live log never exceeds 64 operations and starts empty on reload", () =>
@@ -427,13 +438,12 @@ test("expiry during catch-up keeps the roster, snapshot and every op in one life
     await expireDuringCatchUp(edits, from, beforeExpiry)
   }))
 
-test("previousVersion detects a silent miss with no order gap and catch-up restores the subscriber", () =>
+test("after a silent miss, consecutive operations reference the saved versions", () =>
   hegel.testAsync(async (tc) => {
     const later = tc.draw(gs.arrays(point, { minSize: 1, maxSize: 6 }), "later edits")
     await using d = await session(2)
     const [before] = d.events()
-    let held = { version: before.summary.version, text: before.summary.text }
-    const lost = { version: held.version, diff: insert("A"), seq: 1 }
+    const lost = { version: before.summary.version, diff: insert("A"), seq: 1 }
     const { set } = d.storage
     d.storage.set = async (key, value) => {
       await set(key, value)
@@ -447,7 +457,7 @@ test("previousVersion detects a silent miss with no order gap and catch-up resto
 
     let current = saved
     let order = before.order
-    let misses = 0
+    const ops = []
     for (const text of ["B", ...later]) {
       const next = await d.write(1, { version: current.version, diff: insert(text) })
       const event = d.events().at(-1)
@@ -455,20 +465,14 @@ test("previousVersion detects a silent miss with no order gap and catch-up resto
       expect(event.lifetime).toBe(before.lifetime)
       expect(event.order).toBe(++order)
       expect(event.op.previousVersion).toBe(current.version)
-      if (event.op.previousVersion !== held.version) {
-        misses++
-        const reply = await d.since(held.version)
-        expect(reply).toMatchObject({ order, lifetime: event.lifetime })
-        if (!("summary" in reply)) throw new Error("Expected snapshot after lost acknowledgement")
-        held = { text: reply.summary.text, version: reply.summary.version }
-        expect(held.text).toBe("BA")
-      } else held = apply(held, event.op)
-      expect(held).toEqual({ text: next.text, version: next.version })
+      expect(event.op.previousVersion).not.toBe(before.summary.version)
+      expect(event.op.version).toBe(next.version)
+      ops.push(event.op)
       current = next
     }
-    expect(misses).toBe(1)
-    const replay = await d.since(saved.version)
-    if (!("ops" in replay)) throw new Error("Missing edits after the silent miss")
-    expect(replay.ops.reduce(apply, { version: saved.version, text: saved.text })).toEqual(held)
-    expect((await d.snapshot(d.seats[0].room)).summary).toMatchObject(held)
+    const at = { order, lifetime: before.lifetime }
+    const summary = { version: current.version, text: current.text }
+    expect(await d.since(before.summary.version)).toMatchObject({ ...at, summary })
+    expect(await d.since(saved.version)).toMatchObject({ ...at, ops, version: current.version })
+    expect(await d.snapshot(d.seats[0].room)).toMatchObject({ ...at, summary })
   }))

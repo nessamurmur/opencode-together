@@ -54,9 +54,9 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-delivery.test.ts`         | Subscribers agree on text, version, editors and members across room lifetimes, storage failures and stream gaps.                                                                                  |
+| `summary-delivery.test.ts`         | A delayed save never emits an operation into a later room lifetime. Snapshots and catch-up agree on version, members and editors.                                                                 |
 | `summary-ops.test.ts`              | Catch-up returns up to 64 edits from one lifetime or a snapshot, even during expiry. `previousVersion` exposes silent misses.                                                                     |
-| `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. The reader reconstructs the text across seat changes.                                      |
+| `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. An expired caller gets `not_member` if someone joined before the roster check.             |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries after HTTP 503 replay while the reply is retained. The draft keeps 64 replies.                                                                            |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
@@ -116,15 +116,13 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-The server stamps summary and presence events with a lifetime ID and order. This change does not alter Send or editor departure. Clients must implement [full resynchronization](../../../docs/summary.md#catch-up-after-a-disconnect). No client follower ships here.
+Summary and presence events, room snapshots, and [catch-up replies](../../../docs/summary.md#catch-up) carry a lifetime ID and order. Every draft snapshot includes its version. Live and replayed operations include `previousVersion`, even after a silent save. Catch-up returns the operations after the requested version while retained, otherwise a snapshot. Restart clears the 64-edit memory log. This change does not alter Send or editor departure.
 
-After a lost edit acknowledgement, the server replays the original reply while the reply is retained. Retry the same edit with the same valid seat, draft, and `seq`. After eviction, the retry returns `request_expired`. The server can skip the live event without a gap in order. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
+Run `bun test tests/property/summary-*.test.ts -t "expiry during catch-up|catchUp waiting"` for both expiry outcomes. If the roster stays empty, the reply is a snapshot at order zero for the new lifetime. If someone joins before the roster check, the expired caller gets `not_member`.
 
-Tag events and catch-up replies with the subscription epoch. Invalidate the epoch on closure. Discard replies from closed or superseded subscriptions. On a stream close, error, gap, epoch change, lifetime change or new draft, resubscribe with a fresh epoch. Buffer summary and presence events, wait for `server.connected`, then request catch-up. Apply the snapshot or replay operations from the confirmed version. Drop events from other epochs and lifetimes. Apply only events above the last applied order, including newer editor snapshots at the same text version.
+After a lost acknowledgement, the server replays the same sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
 
-Apply a live or replayed operation only when `previousVersion` equals the version you hold. Otherwise, catch up from the last confirmed version. Idle subscribers can probe the version or call `catchUp` periodically.
-
-Check all eleven replay mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
+Check all nine replay mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
@@ -137,14 +135,7 @@ sed -i 's/if (!seats?.size)/if (!seats)/' src/presence.ts # delayed saves
 sed -i '/!authenticate(presence, request, now())/d' src/summary-draft.ts # waiting for the draft
 sed -i 's/const { at, ops } = position(room)/const { at } = position(room); const { ops } = draft.doc/' src/summary-draft.ts # expiry during catch-up
 sed -i '/await emit({ room, .*summary, .*op/i\    if (op) { op = { ...op }; delete op.previousVersion }' src/summary-draft.ts # silent miss
-```
-
-For each change below, run `bun test tests/property/summary-delivery.test.ts`. Hegel runs the one-step examples before generating histories. The epoch check rejects a late reply that would replace `A!?` with `A`. The lifetime check rejects buffered events from before a reload on the same subscription.
-
-```sh
-sed -i 's/seats !== presence.get(room) || //' src/summary-draft.ts
-sed -i '/if (subscription !== epoch) return/d' tests/property/summary-delivery.test.ts
-sed -i 's/event.lifetime !== lifetime || //' tests/property/summary-delivery.test.ts
+sed -i 's/seats !== presence.get(room) || //' src/summary-draft.ts # delayed saves never emit
 ```
 
 ## Keeping this skill true

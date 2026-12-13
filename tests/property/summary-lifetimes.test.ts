@@ -122,7 +122,8 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
     await drafts.prune(room)
   }))
 
-test("a write waiting for the draft to load cannot enter a new room lifetime", async () => {
+test.each(["update", "catchUp"] as const)("%s waiting for the draft rejects old seats", async (method) => {
+  let now = 0
   const room = freshRoom()
   const presence: Presence = new Map()
   const draftID = "original"
@@ -142,17 +143,21 @@ test("a write waiting for the draft to load cannot enter a new room lifetime", a
   const drafts = summaryDrafts(
     { storage } as unknown as Plugin.Context,
     presence,
-    () => 0,
+    () => now,
     async () => {},
   )
   const enter = () => {
-    const { member, secret } = join(presence, room, "Editor", 0)
+    const { member, secret } = join(presence, room, "Editor", now)
     return { room, memberID: member.memberID, secret, draftID, version: "" }
   }
   const writer = enter()
-  const pending = drafts.act("update", { ...writer, diff: { start: 0, remove: 0, insert: "a" } })
+  const pending =
+    method === "catchUp"
+      ? drafts.act("catchUp", writer)
+      : drafts.act("update", { ...writer, diff: { start: 0, remove: 0, insert: "a" } })
   await loading.promise
-  leave(presence, writer)
+  if (method === "catchUp") now = 15_000
+  else leave(presence, writer)
   const reader = enter()
   resume.resolve()
   expect(await pending).toBe("not_member")

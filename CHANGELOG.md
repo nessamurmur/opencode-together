@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- The server [broadcasts committed summary edits and supports catch-up](docs/summary.md#catch-up-after-a-disconnect) with up to 64 edits in memory. After a lost acknowledgement, the server replays the original reply while the reply is retained. Retry the same edit with the same valid seat, draft, and `seq`. After eviction, the retry returns `request_expired`. A missed event can leave no gap in order. Check `previousVersion` before applying each edit. Send and editor departure are unchanged.
+- The server [broadcasts committed summary edits and supports catch-up](docs/summary.md#catch-up) with up to 64 edits in memory. After a restart, catch-up returns a snapshot.
 - Clients can [save several summary ranges together](docs/summary.md) and retry with the same per-seat `seq`. The draft keeps 64 replies. Older or skipped numbers return `request_expired`. New writes with a `seq` and a base before the version horizon return `stale_base`.
 - The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 
