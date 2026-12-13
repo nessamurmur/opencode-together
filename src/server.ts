@@ -6,6 +6,7 @@ import {
   authenticate,
   beat,
   type Credentials,
+  cursor,
   expire,
   join,
   leave,
@@ -85,15 +86,15 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
         room,
-        members: roster(presence, room, now()),
         messages: await history(room),
         ...(await summaries.snapshot(room)),
       })
 
-      const announce = async (room: RoomKey) => {
+      const announce = async (room: RoomKey, seats = presence.get(room)) => {
         await Promise.all([
           registration.events.emit("presence", {
             room,
+            ...cursor(seats, true),
             members: roster(presence, room, now()),
           } satisfies PresenceEvent),
           summaries.prune(room),
@@ -117,7 +118,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         },
         leave: async (input) => {
           const credentials = input as Credentials
-          if (leave(presence, credentials)) await announce(credentials.room)
+          const seats = presence.get(credentials.room)
+          if (leave(presence, credentials)) await announce(credentials.room, seats)
           return {}
         },
         beat: async (input, { error }) =>
@@ -183,7 +185,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
       })
 
       const sweep = setInterval(() => {
-        for (const room of expire(presence, now())) void announce(room)
+        for (const [room, seats] of expire(presence, now())) void announce(room, seats)
       }, sweepMs)
       // Reading a room prunes it, but a room nobody opens again still has to lose its old chat.
       const chatSweep = setInterval(async () => {

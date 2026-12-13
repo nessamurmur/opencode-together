@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
-import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
+import { authenticate, type Credentials, cursor, type Presence, roster, type Seat } from "./presence.ts"
 import type {
   DraftChange,
   DraftRequest,
@@ -76,18 +76,25 @@ export function summaryDrafts(
     return { draftID: stored.draftID, ...doc.view, editors: active(room) }
   }
 
+  function position(room: RoomKey) {
+    const members = roster(presence, room, now())
+    return { ...cursor(members.length ? presence.get(room) : undefined), members }
+  }
+
   function catchUp(draft: Draft, { room, draftID, version }: Request): SummaryCatchUp {
     const summary = view(room, draft)
     const { ops } = draft.doc
-    if (summary.sentBy || draftID !== summary.draftID || !ops.length) return { summary }
+    const at = position(room)
+    if (summary.sentBy || draftID !== summary.draftID || !ops.length) return { ...at, summary }
     const start = version === summary.version ? ops.length : ops.findIndex((op) => op.previousVersion === version)
-    if (start < 0) return { summary }
-    return { draftID, version: summary.version, editors: summary.editors, ops: ops.slice(start) }
+    if (start < 0) return { ...at, summary }
+    return { ...at, draftID, version: summary.version, editors: summary.editors, ops: ops.slice(start) }
   }
 
-  async function announce(room: RoomKey, draft: Draft) {
+  async function announce(room: RoomKey, draft: Draft, seats: Map<string, Seat> | undefined, op?: SummaryOp) {
     const summary = view(room, draft)
-    await emit({ room, summary })
+    if (seats && seats === presence.get(room) && roster(presence, room, now()).length)
+      await emit({ room, ...cursor(seats, true), summary, ...(op && { op }) })
     return summary
   }
 
@@ -102,18 +109,20 @@ export function summaryDrafts(
     const cached = seats && live.get(seats)
     if (cached) {
       // A plugin reload leaves the previous implementation's methods on the cached document.
-      const { ops } = cached.doc
-      if (!(cached.doc instanceof SharedText)) cached.doc = new SharedText(cached.stored.log, ops)
+      if (!(cached.doc instanceof SharedText)) {
+        delete seats.cursor
+        cached.doc = new SharedText(cached.stored.log)
+      }
       return cached
     }
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return
+    const draft = { stored, doc: new SharedText(stored.log) }
     if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
       await deliver(room, stored.sent)
-      await emit({ room, summary: { ...stored.sent, editors: [] } })
+      await announce(room, draft, seats)
     }
-    const draft = { stored, doc: new SharedText(stored.log) }
     if (seats) live.set(seats, draft)
     return draft
   }
@@ -131,8 +140,9 @@ export function summaryDrafts(
   }
 
   async function save(room: RoomKey, draft: Draft, opener?: string) {
+    const seats = presence.get(room)
     await persist(room, draft, opener)
-    return announce(room, draft)
+    return announce(room, draft, seats)
   }
 
   async function commit(room: RoomKey, draft: Draft, summary: Summary, previous: readonly SummaryOp[]) {
@@ -142,16 +152,21 @@ export function summaryDrafts(
     try {
       await persist(room, draft)
     } catch (error) {
-      // A lost storage reply and a failed save both invalidate the cached document.
-      const saved = await load(room, seats)
-      if (saved?.stored.draftID === summary.draftID) {
+      // Keep the room queue until storage tells us which version won.
+      while (presence.get(room) === seats && roster(presence, room, now()).length) {
+        const saved = await load(room, seats).catch(() => undefined)
+        if (!saved) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          continue
+        }
         const committed = saved.doc.view.version === summary.version
         saved.doc.ops = committed ? ops : previous
-        if (committed && op) await emit({ room, summary, op })
+        if (committed && op) await announce(room, saved, seats, op)
+        break
       }
       throw error
     }
-    if (op) await emit({ room, summary, op })
+    if (op) await announce(room, draft, seats, op)
   }
 
   async function update({ stored, doc }: Draft, seat: Seat, request: Request) {
@@ -201,7 +216,7 @@ export function summaryDrafts(
       if (method === "update" && "update" in request) return "version_mismatch" as const
       const seats = presence.get(room)
       const draft = await load(room, seats)
-      if (presence.get(room) !== seats) return "not_member" as const
+      if (!authenticate(presence, request, now())) return "not_member" as const
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
@@ -211,7 +226,7 @@ export function summaryDrafts(
         if (ids.has(id)) return view(room, draft)
         ids.add(id)
         editors.set(room, ids)
-        return announce(room, draft)
+        return announce(room, draft, seats)
       }
       if (!draft) return "draft_sent" as const
       if (method === "catchUp") return catchUp(draft, request)
@@ -237,13 +252,14 @@ export function summaryDrafts(
         if (members.length === ids.size) return
         if (members.length) editors.set(room, new Set(members.map((member) => member.memberID)))
         else editors.delete(room)
-        const draft = await load(room)
-        if (draft && !draft.stored.sent) await announce(room, draft)
+        const seats = presence.get(room)
+        const draft = await load(room, seats)
+        if (draft && !draft.stored.sent) await announce(room, draft, seats)
       }),
     snapshot: (room: RoomKey) =>
       serial(room, async () => {
         const draft = await load(room)
-        return draft ? { summary: view(room, draft) } : {}
+        return { ...position(room), ...(draft && { summary: view(room, draft) }) }
       }),
   }
 }

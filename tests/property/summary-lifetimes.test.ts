@@ -105,13 +105,18 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
       if (!continuous) first = versions.length - 1
       for (const [i, version] of versions.entries()) {
         const reply = (await drafts.act("catchUp", { ...reader, draftID, version })) as SummaryCatchUp
-        if (i < first || first === versions.length - 1) expect(reply).toEqual({ summary })
+        if (i < first || first === versions.length - 1) expect(reply).toMatchObject({ summary })
         else {
           if (!("ops" in reply)) throw new Error("Missing live replay")
           expect(reply.ops.map((op) => op.version)).toEqual(versions.slice(i + 1))
         }
         if (version === confirmed.version) {
-          const replay = summaryReplay(confirmed, reply, buffered)
+          const epoch = Symbol()
+          const replay = summaryReplay(
+            confirmed,
+            { ...reply, epoch },
+            buffered.map((event) => ({ ...event, epoch })),
+          )
           if (!replay) throw new Error("Missing replay across seat changes")
           expect(replay.ops.reduce((s, op) => s + op.ranges[0].insert, replay.base.text)).toBe(text)
           expect(replay.editors).toEqual(summary.editors)

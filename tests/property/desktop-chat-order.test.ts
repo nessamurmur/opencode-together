@@ -43,7 +43,10 @@ test("Desktop and the terminal UI show chat in send order for any mix of snapsho
     let desktop: ChatMessage[] = []
     let tui: View = step(
       { status: "connecting", room },
-      { type: "joined", joined: { room, members: [], messages: [], memberID: "m", secret: "" } },
+      {
+        type: "joined",
+        joined: { lifetime: "one", order: 1, room, members: [], messages: [], memberID: "m", secret: "" },
+      },
     )
     for (const a of arrivals) {
       const batch = seen(a)
@@ -51,7 +54,10 @@ test("Desktop and the terminal UI show chat in send order for any mix of snapsho
       if (a.kind === "snapshot") {
         const history = [...batch].sort((x, y) => x.at - y.at || (x.id < y.id ? -1 : 1))
         desktop = mergeMessages(desktop, history)
-        tui = step(tui, { type: "snapshot", snapshot: { room, members: [], messages: history } })
+        tui = step(tui, {
+          type: "snapshot",
+          snapshot: { lifetime: "one", order: 1, room, members: [], messages: history },
+        })
       } else {
         for (const message of batch) {
           desktop = mergeMessages(desktop, [message])

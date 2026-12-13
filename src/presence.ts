@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { PALETTE } from "./palette.ts"
-import type { Member, RoomKey } from "./rpc.ts"
+import type { Cursor, Member, RoomKey } from "./rpc.ts"
 
 export const BEAT_MS = 5_000
 export const EXPIRY_MS = 15_000
@@ -13,7 +13,14 @@ export type Seat = {
   lastSeen: number
 }
 
-export type Presence = Map<RoomKey, Map<string, Seat>>
+type Seats = Map<string, Seat> & { cursor?: Cursor }
+export type Presence = Map<RoomKey, Seats>
+
+export function cursor(seats: Seats = new Map(), advance = false) {
+  seats.cursor ??= { lifetime: randomUUID(), order: 0 }
+  if (advance) seats.cursor.order++
+  return { ...seats.cursor }
+}
 
 export type Credentials = {
   readonly room: RoomKey
@@ -81,10 +88,10 @@ export function leave(presence: Presence, { room, memberID, secret }: Credential
   return true
 }
 
-export function expire(presence: Presence, now: number): RoomKey[] {
-  const changed: RoomKey[] = []
+export function expire(presence: Presence, now: number) {
+  const changed: [RoomKey, Seats][] = []
   for (const [room, seats] of presence) {
-    if (prune(seats, now)) changed.push(room)
+    if (prune(seats, now)) changed.push([room, seats])
     if (seats.size === 0) presence.delete(room)
   }
   return changed

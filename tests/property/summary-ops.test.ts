@@ -4,7 +4,15 @@ import * as gs from "@hegeldev/hegel/generators"
 import type { StorageEntry } from "@opencode/plugin"
 import { summaryReplay } from "../../src/client.ts"
 import { join } from "../../src/presence.ts"
-import type { Summary, SummaryAck, SummaryCatchUp, SummaryEvent, SummaryOp, TextDiff } from "../../src/rpc.ts"
+import type {
+  PresenceEvent,
+  Summary,
+  SummaryAck,
+  SummaryCatchUp,
+  SummaryEvent,
+  SummaryOp,
+  TextDiff,
+} from "../../src/rpc.ts"
 import { SharedText, type TextUpdate } from "../../src/shared-text.ts"
 import { freshRoom, type Seat, startRoom } from "./support/room.ts"
 
@@ -26,6 +34,7 @@ async function session(count: number, stored?: StorageEntry["value"]) {
     ...server,
     seats,
     initial,
+    stream: () => server.events.map((e) => e.data as SummaryEvent | PresenceEvent),
     events: () => server.events.filter((e) => e.name === "summary").map((e) => e.data as SummaryEvent),
     write: (i: number, change: object) =>
       server.call("update", { ...seats[i], draftID, ...change }) as Promise<SummaryAck>,
@@ -110,15 +119,15 @@ test("replay from every version follows concurrent writes, retries, Send and rol
     expect(await d.since("")).toMatchObject({ ops: d.events().flatMap(({ op }) => op ?? []) })
     const sent = (await d.call("send", { ...bo, draftID })) as Summary
     expect(sent.sentBy?.memberID).toBe(bo.memberID)
-    expect(await d.since(current.version)).toEqual({ summary: sent })
+    expect(await d.since(current.version)).toMatchObject({ summary: sent })
     const opened = (await d.call("open", ada)) as Summary
     expect(opened.draftID).not.toBe(draftID)
-    expect(await d.since("")).toEqual({ summary: opened })
+    expect(await d.since("")).toMatchObject({ summary: opened })
     const next = await d.write(0, { ...seed, draftID: opened.draftID })
     const events = d.events()
     expect(events).toHaveLength(states.length + 3)
-    expect(events[0]).toEqual({ room: ada.room, summary: d.initial })
-    expect(events.slice(-3, -1)).toEqual([
+    expect(events[0]).toMatchObject({ room: ada.room, summary: d.initial })
+    expect(events.slice(-3, -1)).toMatchObject([
       { room: ada.room, summary: sent },
       { room: ada.room, summary: opened },
     ])
@@ -170,7 +179,7 @@ test(
         const missing = count - start
         const reply = await d.since(base.version)
         if (missing > 64) {
-          expect(reply).toEqual({ summary })
+          expect(reply).toMatchObject({ summary })
           continue
         }
         if (!("ops" in reply)) throw new Error("Missing retained operations")
@@ -183,7 +192,7 @@ test(
         }
         expect(summary).toMatchObject(state)
       }
-      expect(await d.since("unknown")).toEqual({ summary })
+      expect(await d.since("unknown")).toMatchObject({ summary })
     })
       .settings({ testCases: 30 })
       .run(),
@@ -203,7 +212,7 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
       version = (await d.write(0, { version, seq, diff: insert(edits[seq]) })).version
     }
     for (let seq = 0; seq < connected; seq++) await write(seq)
-    const start = d.events().length
+    const start = d.stream().length
     const { memberID, secret } = await d.join(room)
     const editor = { room, memberID, secret }
     await d.call("open", editor)
@@ -211,12 +220,16 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
     const reply = await d.since(snapshot ? "unknown" : "")
     await d.leave(editor)
     for (let seq = caughtUp; seq < edits.length; seq++) await write(seq)
-    const buffered = d.events().slice(start)
+    const epoch = Symbol()
+    const buffered = d
+      .stream()
+      .slice(start)
+      .map((e) => ({ ...e, epoch }))
     if ("ops" in reply) {
-      const partial = summaryReplay(d.initial, reply, buffered.slice(0, 1))
+      const partial = summaryReplay(d.initial, { ...reply, epoch }, buffered.slice(0, 2))
       expect(partial?.ops).toEqual([...reply.ops])
     }
-    const replay = summaryReplay(d.initial, reply, buffered)
+    const replay = summaryReplay(d.initial, { ...reply, epoch }, buffered)
     if (!replay) throw new Error("Continuous stream needs another catch-up")
     const { base, ops, editors } = replay
     const state = ops.reduce(apply, { text: base.text, version: base.version })
@@ -228,13 +241,18 @@ test("subscribe then catch up applies buffered snapshots and overlapping edits o
 test("a snapshot at A cannot undo B, even when Send keeps the same version", async () => {
   await using d = await session(2)
   const [ada, bo] = d.seats
+  const epoch = Symbol()
+  const empty = await d.since("")
   const a = await d.write(0, { version: "", diff: insert("A") })
   await d.call("open", bo)
   const b = await d.write(0, { version: a.version, diff: insert("B", 1) })
   const reply = await d.since(a.version)
   const sent = (await d.call("send", { ...ada, draftID: a.draftID })) as Summary
-  const buffered = d.events().slice(2)
-  const replay = summaryReplay(a, reply, buffered)
+  const buffered = d
+    .events()
+    .slice(2)
+    .map((e) => ({ ...e, epoch }))
+  const replay = summaryReplay(a, { ...reply, epoch }, buffered)
   if (!replay) throw new Error("Missing replay")
   expect(replay.ops.reduce(apply, { text: replay.base.text, version: replay.base.version })).toEqual({
     text: "AB",
@@ -242,9 +260,13 @@ test("a snapshot at A cannot undo B, even when Send keeps the same version", asy
   })
   expect(replay.sentBy).toEqual(sent.sentBy)
   expect(replay.editors).toEqual([])
-  expect(summaryReplay(d.initial, { summary: d.initial }, buffered.slice(1))).toBeUndefined()
-  const next = (await d.call("open", ada)) as Summary
-  expect(summaryReplay(a, { summary: next }, buffered)).toBeUndefined()
+  expect(summaryReplay(d.initial, { ...empty, epoch }, buffered.slice(1))).toBeUndefined()
+  await d.call("open", ada)
+  const rolled = d
+    .events()
+    .slice(2)
+    .map((e) => ({ ...e, epoch }))
+  expect(summaryReplay(a, { ...reply, epoch }, rolled)).toBeUndefined()
 })
 
 test("the live log never exceeds 64 operations and starts empty on reload", () =>
@@ -276,14 +298,14 @@ test("restart returns the current snapshot for every version, then replays only 
     const { text, version, draftID } = states[count]
     expect(restarted.initial).toMatchObject({ text, version, draftID })
     for (const before of states) {
-      expect(await restarted.since(before.version)).toEqual({ summary: restarted.initial })
+      expect(await restarted.since(before.version)).toMatchObject({ summary: restarted.initial })
     }
     const next = await restarted.write(0, { version, diff: insert("!") })
     expect(await restarted.since(version)).toMatchObject({
       version: next.version,
       ops: [{ previousVersion: version, version: next.version, ranges: [insert("!")] }],
     })
-    expect(await restarted.since(states[count - 1].version)).toEqual({ summary: next })
+    expect(await restarted.since(states[count - 1].version)).toMatchObject({ summary: next })
   }))
 
 test("storage contains only the existing draft, Yjs updates and retry data", async () => {
@@ -334,9 +356,9 @@ test("a stale deletion splits around a teammate's emoji, including after the wri
       { start: 3, remove: 2, insert: "" },
     ],
   }
-  expect(d.events().at(-1)).toEqual({ room: ada.room, summary: after, op })
+  expect(d.events().at(-1)).toMatchObject({ room: ada.room, summary: after, op })
   await d.leave(bo)
-  expect(await d.since(before.version)).toEqual({
+  expect(await d.since(before.version)).toMatchObject({
     draftID: after.draftID,
     version: after.version,
     editors: after.editors,

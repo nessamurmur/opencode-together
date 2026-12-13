@@ -74,12 +74,12 @@ function effectiveRanges(delta: TextEvent["delta"]) {
 // The update event contains only the insertions and deletions in this transaction.
 function transaction(doc: Y.Doc, change: () => void) {
   const text = doc.getText("text") as ObservableText
-  const result: { update?: Uint8Array; delta: TextEvent["delta"] } = { delta: [] }
+  const result: { delta?: Uint8Array; ranges: TextDiff[] } = { ranges: [] }
   const captureText = ({ delta }: TextEvent) => {
-    result.delta = delta
+    result.ranges = effectiveRanges(delta)
   }
-  const capture = (update: Uint8Array) => {
-    result.update = update
+  const capture = (delta: Uint8Array) => {
+    result.delta = delta
   }
   text.observe(captureText)
   doc.on("update", capture)
@@ -124,10 +124,9 @@ export class SharedText {
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
-  constructor(
-    log: TextUpdate[] = [],
-    public ops: readonly SummaryOp[] = [],
-  ) {
+  ops: readonly SummaryOp[] = []
+
+  constructor(log: TextUpdate[] = []) {
     for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
     if (log.length) this.current = snapshot(this.doc)
   }
@@ -167,20 +166,20 @@ export class SharedText {
     }
     const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
-    if (!result.update) return log
+    if (!result.delta) return log
     const last = log.at(-1)
     // Older logs stored the request hash in place of the snapshot version.
     if (last && last.request === undefined && last.version !== previous.version) {
       log = log.with(-1, { update: last.update, request: last.version, version: previous.version })
     }
-    const update = Buffer.from(result.update).toString("base64")
+    const update = Buffer.from(result.delta).toString("base64")
     const op: SummaryOp = {
       writer: seat.member,
       ...(change.seq !== undefined && { seq: change.seq }),
       ...(change.requestID !== undefined && { requestID: change.requestID }),
       previousVersion: previous.version,
       version: this.current.version,
-      ranges: effectiveRanges(result.delta),
+      ranges: result.ranges,
     }
     this.ops = [...this.ops, op].slice(-MAX_OPS)
     const entry: TextUpdate = { version: op.version, update }
@@ -191,12 +190,12 @@ export class SharedText {
   private merge(base: Version, { version, diff }: DraftChange, id: string, expectedVersion = this.current.version) {
     const edits = ranges(diff)
     if (version !== base.version || !valid(base.text, edits)) return undefined
-    if (expectedVersion !== this.current.version) return { update: undefined }
+    if (expectedVersion !== this.current.version) return { delta: undefined }
     // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
     const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
     if (edits.some((edit) => edit.insert) && Y.getState(this.doc.store, client)) return undefined
     const result = transaction(this.doc, () => this.edit(base, edits, client))
-    if (result.update) this.current = snapshot(this.doc)
+    if (result.delta) this.current = snapshot(this.doc)
     return result
   }
 

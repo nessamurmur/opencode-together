@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { retryUnavailable, summaryReplay } from "../src/client.ts"
+import { followSummary, retryUnavailable, summaryReplay } from "../src/client.ts"
 import { type Joined, type Summary, type SummaryCatchUp, type SummaryEvent, Together } from "../src/rpc.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 import { botChatServer } from "./bot-chat-server.ts"
@@ -44,6 +44,7 @@ test("a delayed or lost save acknowledgement never broadcasts an old edit to a n
     await saved.promise
     const leaving = Promise.all([d.leave(d.ada), d.leave(bo)])
     const entering = d.join(d.room, "Cy")
+    const roster = d.events.at(-1)?.data
     const start = d.summaries().length
     release.resolve()
     if (lost) await expect(pending).rejects.toThrow("lost acknowledgement")
@@ -51,13 +52,10 @@ test("a delayed or lost save acknowledgement never broadcasts an old edit to a n
     await leaving
     const cy = await entering
     await d.leave(cy)
+    expect(roster).toMatchObject({ members: [{ name: "Cy" }] })
     expect(cy.summary).toMatchObject({ text: "A", editors: [] })
-    expect(
-      d
-        .summaries()
-        .slice(start)
-        .filter((e) => e.op),
-    ).toHaveLength(0)
+    const live = d.summaries().slice(start)
+    expect(live.filter((e) => e.op)).toHaveLength(0)
   }
 })
 
@@ -91,9 +89,7 @@ test("a partial same-version buffer cannot restore a departed editor over either
   const replies = await Promise.all([d.since(""), d.since("unknown")])
   expect(replies.map((reply) => "ops" in reply)).toEqual([true, false])
   for (const reply of replies) {
-    const buffered = [{ ...joined, epoch }]
-    const caught = { ...reply, epoch }
-    const replay = summaryReplay(d.initial, caught, buffered)
+    const replay = summaryReplay(d.initial, { ...reply, epoch }, [{ ...joined, epoch }])
     expect(replay?.editors.map((m) => m.name)).toEqual(["Ada"])
   }
 })
@@ -116,25 +112,51 @@ if (Bun.which("opencode")) {
       ) as Promise<Summary>
     const abc = await append(initial, "ABC")
     const stream = new AbortController()
-    const buffered: SummaryEvent[] = []
-    reader.events.on(
-      "summary",
-      ({ data }) => {
-        const event = data as unknown as SummaryEvent
-        if (event.room === room) buffered.push(event)
-      },
-      { signal: stream.signal },
-    )
-    for await (const event of peer.event.subscribe({ signal: stream.signal })) {
-      if (event.type === "server.connected") break
+    const stop = new AbortController()
+    const written = Promise.withResolvers<void>()
+    let subscriptions = 0
+    async function* subscribe(signal: AbortSignal) {
+      if (++subscriptions === 1) signal = AbortSignal.any([signal, stream.signal])
+      else await written.promise
+      yield* peer.event.subscribe({ signal })
     }
-    const pending = (async () => {
-      const reply = (await reader.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
-      stream.abort()
-      await append(await append(abc, "D"), "E")
-      return reply
-    })()
-    const replay = summaryReplay(initial, await pending, buffered)
-    expect(replay?.ops.reduce((text, op) => text + op.ranges[0].insert, replay.base.text)).toBe("ABCDE")
+    const visible: [string, number, number][] = []
+    const caughtUp = Promise.withResolvers<void>()
+    const following = followSummary(
+      room,
+      initial,
+      subscribe,
+      async () => {
+        const reply = (await reader.catchUp({ ...seat, version: "" }, at)) as SummaryCatchUp
+        if (!stream.signal.aborted) {
+          stream.abort()
+          await append(await append(abc, "D"), "E")
+          written.resolve()
+        }
+        return reply
+      },
+      ({ text, members, editors }) => {
+        visible.push([text, members.length, editors.length])
+        caughtUp.resolve()
+        if (text === "ABCDEF") stop.abort()
+      },
+      stop.signal,
+    )
+    await caughtUp.promise
+    const bo = (await writer.join({ room, name: "Bo" }, at)) as Joined
+    const other = { room, memberID: bo.memberID, secret: bo.secret }
+    const current = (await writer.open(other, at)) as Summary
+    await writer.leave(other, at)
+    await append(current, "F")
+    await following
+    expect(visible).toEqual([
+      ["ABCDE", 1, 1],
+      ["ABCDE", 2, 1],
+      ["ABCDE", 2, 2],
+      ["ABCDE", 1, 1],
+      ["ABCDE", 1, 1],
+      ["ABCDEF", 1, 1],
+    ])
+    expect(subscriptions).toBe(2)
   }, 30_000)
 }

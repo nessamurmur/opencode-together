@@ -42,7 +42,14 @@ function room(competingSummary?: string) {
       latest = { ...latest, editors: [ada, bo] }
       return initial
     },
-    snapshot: async () => ({ room: CODING, messages: [], members: [ada, bo], summary: latest }),
+    snapshot: async () => ({
+      lifetime: "one",
+      order: 1,
+      room: CODING,
+      messages: [],
+      members: [ada, bo],
+      summary: latest,
+    }),
     update: async (_, { diff, expectedVersion }) => {
       if (competingSummary) {
         latest = { ...latest, text: competingSummary, version: "bo" }
@@ -101,7 +108,7 @@ function room(competingSummary?: string) {
     },
     remote(text: string) {
       latest = { ...latest, text }
-      summary.receive({ room: CODING, summary: latest })
+      summary.receive({ lifetime: "one", order: 1, room: CODING, summary: latest })
     },
   }
 }

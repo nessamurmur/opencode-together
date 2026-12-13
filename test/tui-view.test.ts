@@ -25,7 +25,7 @@ const connecting = (room = ROOM) => step(IDLE, { type: "connecting", room })
 const joined = (members: readonly Member[] = [ada, bo], messages: readonly ChatMessage[] = [], me = ada) =>
   step(connecting(), {
     type: "joined",
-    joined: { room: ROOM, memberID: me.memberID, secret: "secret", members, messages },
+    joined: { lifetime: "one", order: 1, room: ROOM, memberID: me.memberID, secret: "secret", members, messages },
   })
 const chat = (view: View, message: ChatMessage, room = ROOM) => step(view, { type: "chat", event: { room, message } })
 const texts = (view: View) => (view.status === "joined" ? view.messages.map((message) => message.id) : undefined)
@@ -43,9 +43,20 @@ test("joining a room shows the roster, which member I am and the history so far"
 
 test("with no session open, only connecting changes anything", () => {
   const steps = [
-    { type: "joined", joined: { room: ROOM, memberID: ada.memberID, secret: "s", members: [ada], messages: [] } },
-    { type: "snapshot", snapshot: { room: ROOM, members: [ada], messages: [] } },
-    { type: "presence", event: { room: ROOM, members: [ada] } },
+    {
+      type: "joined",
+      joined: {
+        lifetime: "one",
+        order: 1,
+        room: ROOM,
+        memberID: ada.memberID,
+        secret: "s",
+        members: [ada],
+        messages: [],
+      },
+    },
+    { type: "snapshot", snapshot: { lifetime: "one", order: 1, room: ROOM, members: [ada], messages: [] } },
+    { type: "presence", event: { lifetime: "one", order: 1, room: ROOM, members: [ada] } },
     { type: "chat", event: { room: ROOM, message: said("a", 1) } },
     { type: "failed", reason: "nobody asked" },
     { type: "idle" },
@@ -57,28 +68,43 @@ test("a room only ever shows its own members and chat", () => {
   const view = connecting(ROOM)
   const elsewhere = {
     type: "joined",
-    joined: { room: OTHER, memberID: bo.memberID, secret: "s", members: [bo], messages: [] },
+    joined: { lifetime: "one", order: 1, room: OTHER, memberID: bo.memberID, secret: "s", members: [bo], messages: [] },
   } as const
   expect(step(view, elsewhere)).toBe(view)
 
   const mine = joined([ada], [said("a", 1)])
-  expect(step(mine, { type: "presence", event: { room: OTHER, members: [bo, cy] } })).toBe(mine)
-  expect(step(mine, { type: "snapshot", snapshot: { room: OTHER, members: [bo], messages: [said("x", 9)] } })).toBe(
+  expect(step(mine, { type: "presence", event: { lifetime: "one", order: 1, room: OTHER, members: [bo, cy] } })).toBe(
     mine,
   )
+  expect(
+    step(mine, {
+      type: "snapshot",
+      snapshot: { lifetime: "one", order: 1, room: OTHER, members: [bo], messages: [said("x", 9)] },
+    }),
+  ).toBe(mine)
   expect(chat(mine, said("x", 9, bo), OTHER)).toBe(mine)
 })
 
 test("presence and chat wait until I am in the room", () => {
   for (const view of [connecting(), step(connecting(), { type: "failed", reason: "no" })]) {
-    expect(step(view, { type: "presence", event: { room: ROOM, members: [ada, bo] } })).toBe(view)
+    expect(step(view, { type: "presence", event: { lifetime: "one", order: 1, room: ROOM, members: [ada, bo] } })).toBe(
+      view,
+    )
     expect(chat(view, said("a", 1))).toBe(view)
-    expect(step(view, { type: "snapshot", snapshot: { room: ROOM, members: [ada], messages: [] } })).toBe(view)
+    expect(
+      step(view, {
+        type: "snapshot",
+        snapshot: { lifetime: "one", order: 1, room: ROOM, members: [ada], messages: [] },
+      }),
+    ).toBe(view)
   }
 })
 
 test("presence replaces the roster and leaves the chat alone", () => {
-  const view = step(joined([ada, bo], [said("a", 1)]), { type: "presence", event: { room: ROOM, members: [ada, cy] } })
+  const view = step(joined([ada, bo], [said("a", 1)]), {
+    type: "presence",
+    event: { lifetime: "one", order: 1, room: ROOM, members: [ada, cy] },
+  })
   expect(view).toMatchObject({ status: "joined", members: [ada, cy] })
   expect(texts(view)).toEqual(["a"])
 })
@@ -94,7 +120,7 @@ test("chat shows oldest first, and a message that arrives twice shows once", () 
 test("a snapshot after a reconnect merges with what the stream already delivered", () => {
   const view = step(joined([ada], [said("a", 1), said("b", 2)]), {
     type: "snapshot",
-    snapshot: { room: ROOM, members: [ada, bo], messages: [said("b", 2), said("c", 3, bo)] },
+    snapshot: { lifetime: "one", order: 1, room: ROOM, members: [ada, bo], messages: [said("b", 2), said("c", 3, bo)] },
   })
   expect(view).toMatchObject({ status: "joined", members: [ada, bo] })
   expect(texts(view)).toEqual(["a", "b", "c"])

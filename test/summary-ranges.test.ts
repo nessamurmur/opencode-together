@@ -103,7 +103,7 @@ if (Bun.which("opencode")) {
       },
     })
     expect(events[3].op?.ranges).toEqual([left, right])
-    expect(await ada.since("")).toEqual({
+    expect(await ada.since("")).toMatchObject({
       draftID: saved.draftID,
       version: saved.version,
       editors: saved.editors,
@@ -112,9 +112,9 @@ if (Bun.which("opencode")) {
     const next = await join((await server.start()).client)
     expect(next.draft).toMatchObject({ text: saved.text, version: saved.version, update: saved.update })
     for (const { op } of events) {
-      if (op) expect(await next.since(op.previousVersion)).toEqual({ summary: next.draft })
+      if (op) expect(await next.since(op.previousVersion)).toMatchObject({ summary: next.draft })
     }
-    expect(await next.since(saved.version)).toEqual({ summary: next.draft })
+    expect(await next.since(saved.version)).toMatchObject({ summary: next.draft })
   }, 30_000)
 
   test("OpenCode catches up after a delayed subscription without losing or repeating an edit", async () => {
@@ -165,7 +165,12 @@ if (Bun.which("opencode")) {
     expect(reply.ops.map((op) => op.seq)).toEqual([1, 2])
     expect(live.map(({ op }) => op?.seq)).toEqual([undefined, 2, 3])
     expect(live[0].summary.version).toBe(first.version)
-    const replay = summaryReplay(initial, reply, live)
+    const epoch = Symbol()
+    const replay = summaryReplay(
+      initial,
+      { ...reply, epoch },
+      live.map((e) => ({ ...e, epoch })),
+    )
     if (!replay) throw new Error("Missing replay")
     expect(replay.ops.map((op) => op.version)).toEqual([first.version, second.version, third.version])
     const text = replay.ops.reduce((text, op) => op.ranges[0].insert + text, replay.base.text)

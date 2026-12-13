@@ -32,55 +32,33 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 ## Follow committed edits
 
-Subscribe to `rpc.events.on("summary", ...)` and filter by `room`. Every event still contains the full `summary` for clients that read snapshots. Each write that advances the version adds one `op` to that event, in commit order.
+Each `summary` event still carries the full draft. A version-changing write adds one `op` with the writer, optional `seq` and public `requestID`, `previousVersion`, resulting `version` and effective `ranges`. Apply ranges right to left in the preceding text, in UTF-16 units. Use the opaque versions for replay. The numeric `committedVersion` counts writes.
 
-- `writer` is the room member at commit time. Match your own write by `summary.draftID`, `writer.memberID`, and `seq`. The optional `requestID` is the original label. Anyone who receives the event can see it. Legacy writes omit both `seq` and `requestID`.
-- `previousVersion` identifies the text immediately before the commit. `version` equals `summary.version` after the commit. Use these opaque strings for replay. The acknowledgement's numeric `committedVersion` counts writes.
-- `ranges` contains the changes the room actually made, in order. All offsets count UTF-16 units in the same preceding text. Apply the list from right to left.
+The server emits each committed operation once while its room lifetime survives. After a lost storage acknowledgement it retries failed reads before processing the next draft request. It emits only if the saved version matches. If everyone leaves or expires first, the next reader gets a snapshot. Retries, rejected edits, missed conditions and no-ops add no operations.
 
-For example, a writer deletes `abc` while a teammate inserts 🦊 after `a`. If the insertion commits first, the deletion applies to `a🦊bc`. Its two ranges keep the emoji intact.
-
-```ts
-const ranges = [
-  { start: 0, remove: 1, insert: "" },
-  { start: 3, remove: 2, insert: "" },
-]
-```
-
-An event without `op` is a snapshot. Send sets `summary.sentBy` and freezes the draft. Opening the next draft resets the text and version to `""` under a new `draftID`. A change of editors, including a rename or seat expiry, refreshes `summary.editors` and leaves the text version alone. Retries, rejected writes, no-ops, and missed conditions emit no edit.
+Editor changes and Send publish snapshots without advancing the version. Send sets `sentBy` and freezes the draft. The next draft has a fresh `draftID` and empty text and version.
 
 ## Catch up after a disconnect
 
-`events.on` can return before the stream connects. If you request catch-up immediately, an edit can fall between the reply and the start of live delivery.
-
-1. Register `rpc.events.on("summary", ...)` and buffer events for your room.
-2. Wait for `server.connected` from `client.event.subscribe()` on the same OpenCode client. Keep the summary listener active.
-3. Call `catchUp` with the last confirmed draft ID and version, even if the version is the empty string.
+Use [`followSummary`](../src/client.ts) with the last confirmed draft. Keep unsaved edits separate. The helper waits for `server.connected` on each subscription before calling `catchUp`. Keep consuming the same stream so closure cancels even a pending reply.
 
 ```ts
-const reply = await rpc.catchUp({ ...seat, draftID, version }, { location })
+const stop = new AbortController()
+async function* subscribe(signal: AbortSignal) {
+  for await (const event of client.event.subscribe({ signal })) {
+    if (event.type === "server.connected" || event.type.startsWith("rpc.together.")) yield event
+  }
+}
+const catchUp = (signal: AbortSignal, { draftID, version }: Pick<Summary, "draftID" | "version">) =>
+  rpc.catchUp({ ...seat, draftID, version }, { location, signal }) as Promise<SummaryCatchUp>
+await followSummary(room, confirmed, subscribe, catchUp, render, stop.signal) // Call stop.abort() to stop following.
 ```
 
-- `{ draftID, version, editors, ops }` gives every operation after your version through the returned version, oldest first. An empty list means you have the current text.
-- `{ summary }` gives the current snapshot if the draft was sent or replaced, the version is unknown, or any required operation is missing. Replace your confirmed state with that snapshot. Keep unsaved edits separate.
+OpenCode broadcasts one payload to all listeners. The server stamps summary and presence events and catch-up replies with `lifetime` and `order`. The helper adds a fresh local `epoch` to each subscription's events and reply. It drops other epochs and lifetimes. A close, stream error, lifetime change, new draft or gap restarts subscription and catch-up.
 
-The room keeps the last **64 version-changing writes** per live draft in memory only. Legacy edits count. This log is independent of the 64 sequenced replies. A restart clears the log. So does the last member leaving or expiring, even before the next sweep. A save that finishes later cannot restore the old log. Until another edit commits, `catchUp` returns the current snapshot even for the current version. Later edits can replay from that snapshot's version. Earlier versions still get a snapshot.
+Both reply formats include the room's `members`. Render the returned `text`, `version`, `editors`, `members` and `sentBy` together. The helper applies `ops` in commit order or replaces the draft with `summary`. It ignores events through the reply's order, including earlier editor snapshots at the same text version. Later departures remove editors immediately.
 
-Use [`summaryReplay`](../src/client.ts) to combine the confirmed text, the reply, and the events buffered for this room.
-
-```ts
-const replay = summaryReplay(confirmed, reply, buffered)
-```
-
-Start with `replay.base` and apply `replay.ops` in order. Use `replay.editors` and `replay.sentBy` for the final editor list and Send status. If the helper returns `undefined`, keep your confirmed state, start a fresh buffer, and call `catchUp` again.
-
-To implement the same rule in another client, apply the reply first. Let V be the resulting version.
-
-1. If the buffer contains the operation that produced V in this draft, skip everything through that operation. Skip any earlier versions covered by the reply, including editor snapshots.
-2. Starting at V, apply only operations whose preceding version is V or later in the commit chain. Each `previousVersion` must equal your current version. Advance to the operation's `version` after each edit. Never sort or compare version strings by magnitude.
-3. A snapshot at your current version can refresh the editors or freeze the draft on Send. Keep the confirmed text. Ignore duplicates and never undo Send. If an event belongs to another draft or you cannot place it in the chain, repeat catch-up.
-
-For example, you have `A` and catch-up returns the insertion of `B`. The buffer holds an editor snapshot at `A`, the same insertion of `B`, then an insertion of `C`. Keep `AB` from the reply, skip the snapshot and the duplicate edit, then apply `C` to get `ABC`.
+The room keeps 64 edits in memory, including legacy writes, separate from retry replies. Restart, reusing a previous plugin's cached document or losing the last seat clears replay, even before the expiry sweep. A sent or replaced draft, unknown version or missing history returns a snapshot. After reset, replay resumes with the first new edit.
 
 On `not_member`, rejoin first. If the room has no draft, `catchUp` returns `draft_sent`. Call `open` to start one. If a write returns `request_expired` or `stale_base`, [resync from a snapshot](#resume-an-offline-edit) before retrying.
 

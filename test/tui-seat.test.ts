@@ -31,6 +31,8 @@ const member = (slot: number, name: string): Member => ({
 })
 
 const seatFor = (name: string | undefined, attempt: number): Joined => ({
+  lifetime: "one",
+  order: 1,
   room: ROOM,
   memberID: `m${attempt}`,
   secret: `s${attempt}`,
@@ -211,8 +213,11 @@ test("a reconnected stream after the host restarted joins again", async () => {
 test("events handed to the seat reach the view", async () => {
   const room = harness()
   await until("the join", room.joined)
-  room.seat.apply({ type: "presence", event: { room: ROOM, members: [member(0, "Ada"), member(1, "Bo")] } })
+  room.seat.apply({
+    type: "presence",
+    event: { lifetime: "one", order: 1, room: ROOM, members: [member(0, "Ada"), member(1, "Bo")] },
+  })
   expect(room.last()).toMatchObject({ members: [expect.objectContaining({ name: "Ada" }), { name: "Bo" }] })
-  room.seat.apply({ type: "presence", event: { room: "ses_other", members: [] } })
+  room.seat.apply({ type: "presence", event: { lifetime: "one", order: 1, room: "ses_other", members: [] } })
   expect(room.last()).toMatchObject({ members: [{ name: "Ada" }, { name: "Bo" }] })
 })

@@ -68,6 +68,8 @@ test("summary events and snapshots list each live editor once across joins, leav
       const { summary } = await drafts.snapshot(room)
       if (!summary) throw new Error("Missing draft")
       expect(summary.editors.map((m) => m.memberID).sort()).toEqual([...expected].sort())
-      expect(events.splice(0)).toEqual(before.size === expected.size ? [] : [{ room, summary }])
+      expect(events.splice(0)).toMatchObject(
+        !presence.has(room) || before.size === expected.size ? [] : [{ room, summary }],
+      )
     }
   }))

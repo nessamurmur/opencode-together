@@ -83,15 +83,16 @@ export type SummaryOp = {
   readonly ranges: TextDiff[]
 }
 
-export type SummaryEvent = { readonly room: RoomKey; readonly summary: Summary; readonly op?: SummaryOp }
+export type Cursor = { lifetime: string; order: number }
+export type SummaryEvent = Cursor & { readonly room: RoomKey; readonly summary: Summary; readonly op?: SummaryOp }
 
-export type SummaryCatchUp =
-  | { readonly summary: Summary }
-  | (Pick<Summary, "draftID" | "version" | "editors"> & { readonly ops: readonly SummaryOp[] })
+export type SummaryCatchUp = Omit<PresenceEvent, "room"> &
+  (
+    | { readonly summary: Summary }
+    | (Pick<Summary, "draftID" | "version" | "editors"> & { readonly ops: readonly SummaryOp[] })
+  )
 
-export type Snapshot = {
-  readonly room: RoomKey
-  readonly members: readonly Member[]
+export type Snapshot = PresenceEvent & {
   readonly summary?: Summary
   /** Oldest first. */
   readonly messages: readonly ChatMessage[]
@@ -102,7 +103,7 @@ export type Joined = Snapshot & {
   readonly secret: string
 }
 
-export type PresenceEvent = {
+export type PresenceEvent = Cursor & {
   readonly room: RoomKey
   readonly members: readonly Member[]
 }

@@ -215,7 +215,7 @@ test("Enter checks for a newer draft before sending even when the event has not 
         prompts.push(latest.text)
         return latest
       },
-      snapshot: async () => ({ room: "room", members: [], messages: [], summary: latest }),
+      snapshot: async () => ({ lifetime: "one", order: 1, room: "room", members: [], messages: [], summary: latest }),
     },
     initial,
     (next) => {
