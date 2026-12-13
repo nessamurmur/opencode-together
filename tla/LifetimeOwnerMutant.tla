@@ -11,4 +11,8 @@ Silent == FALSE
 \* An announcer that reads the room's position, not the recorded owner. After
 \* the owner's teardown deleted the position, a sweep announces nothing.
 PositionAnnounces(c) == IF pos.life # 0 /\ pos.owner \in up THEN pos.owner ELSE "none"
+
+\* A teardown that clears the recorded owner when home stops. The server keeps
+\* the owner so a later sweep can announce through it.
+MutantForgetOwner(c) == IF c = home THEN "none" ELSE owner
 =============================================================================

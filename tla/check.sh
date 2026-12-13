@@ -14,7 +14,7 @@ TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
 SPEC_RUNS=8
-COUNTEREXAMPLES=25
+COUNTEREXAMPLES=26
 # Each config the real model must pass.
 SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg)
 # Each mutant config and the rule TLC must report violated with it.
@@ -42,6 +42,7 @@ MUTANTS=(
   "LifetimeOwnerMutantStop.cfg I6PerRoomOwner"
   "LifetimeOwnerMutantSilent.cfg I9SweepAnnounced"
   "LifetimeOwnerMutantDeleted.cfg I9SweepAnnounced"
+  "LifetimeOwnerMutantForgetOwner.cfg I9SweepAnnounced"
   "LifetimeQueueMutantForget.cfg I7EmptyAnchored"
   "LifetimeQueueMutantStale.cfg I8NoReuse"
 )
