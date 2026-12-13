@@ -102,9 +102,10 @@ export function summaryDrafts(
     if (seats) {
       if (pending) empty.delete(pending)
       let position = positions.get(room)
+      const retained = cached?.doc.ops
       if (cached && !(cached.doc instanceof rooms.implementation)) {
         const doc = new rooms.implementation(cached.stored.log)
-        if (position?.seats === seats && cached.doc.ops) doc.ops = cached.doc.ops
+        if (position?.seats === seats && retained) doc.ops = retained
         cached.doc = doc
       }
       if (position?.seats !== seats) {
