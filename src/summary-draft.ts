@@ -102,6 +102,7 @@ export function summaryDrafts(
     return serial(room, async () => {
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
+      if (method === "update" && "update" in request) return "version_mismatch" as const
       const draft = await load(room)
       if (method === "open") {
         const id = seat.member.memberID
@@ -116,14 +117,14 @@ export function summaryDrafts(
       }
       if (!draft || draft.stored.draftID !== draftID || draft.stored.sent) return "draft_sent" as const
       const { stored, doc } = draft
-      if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
-        return view(room, draft)
       if (method === "update") {
         const log = doc.append(stored.log, seat, request)
         if (!log) return "invalid_update" as const
         if (log === stored.log) return view(room, draft)
         return save(room, { stored: { draftID, log }, doc })
       }
+      if (request.expectedVersion !== undefined && request.expectedVersion !== doc.view.version)
+        return view(room, draft)
       const sent = { draftID, ...doc.view, sentBy: seat.member }
       if (!sent.text.trim()) return "empty_draft" as const
       return save(room, { stored: { ...stored, sent }, doc })

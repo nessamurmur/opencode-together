@@ -1,41 +1,27 @@
 import { createHash } from "node:crypto"
 import * as Y from "../vendor/yjs/yjs.cjs"
 import type { Seat } from "./presence.ts"
-import type { TextDiff } from "./rpc.ts"
+import type { DraftRequest, TextDiff } from "./rpc.ts"
 
-export type TextChange = { update?: string; version?: string; diff?: TextDiff }
+export type TextChange = { version: string; diff: TextDiff }
 export type TextUpdate = { version: string; update: string; request?: string }
 type Version = { version: string; state: Uint8Array; text: string }
-
-type ID = { client: number; clock: number }
-type Item = {
-  id: ID
-  length: number
-  origin: ID | null
-  rightOrigin: ID | null
-  parent: unknown
-  parentSub: string | null
-  content: { str?: string }
-  deleted: boolean
-}
 
 declare module "../vendor/yjs/yjs.cjs" {
   interface Doc {
     clientID: number
-    gc: boolean
     transact(change: () => void): void
     on(event: "update", listener: (delta: Uint8Array) => void): void
     off(event: "update", listener: (delta: Uint8Array) => void): void
   }
   function getState(store: Y.Doc["store"], clientID: number): number
-  function decodeUpdate(update: Uint8Array): { structs: Item[] }
-  function getItem(store: Y.Doc["store"], id: ID): Item
-  function compareIDs(a: ID | null, b: ID | null): boolean
-  class ContentDeleted {}
 }
 
-function requestID(seat: Seat, { version, diff, update }: TextChange) {
-  const request = [seat.member.memberID, version, diff?.start, diff?.remove, diff?.insert, update]
+function requestID(seat: Seat, change: TextChange) {
+  if ("update" in change || !change.diff) return undefined
+  const { version, diff } = change
+  // Keep the trailing null so retries match range edits in older logs.
+  const request = [seat.member.memberID, version, diff.start, diff.remove, diff.insert, null]
   return createHash("sha256").update(JSON.stringify(request)).digest("hex")
 }
 
@@ -71,56 +57,20 @@ function valid(text: string, { start, remove, insert }: TextDiff) {
     end <= text.length &&
     text.slice(0, start).isWellFormed() &&
     text.slice(end).isWellFormed() &&
+    typeof insert === "string" &&
     insert.isWellFormed()
   )
 }
 
-function origin(item: Item, clock: number) {
-  return item.id.clock === clock ? item.origin : { client: item.id.client, clock: clock - 1 }
-}
-
-function characters(item: Item, start: number, end: number) {
-  return item.content.str?.slice(start - item.id.clock, end - item.id.clock)
-}
-
-// Yjs may split or coalesce the same run differently on each replica.
-// Every shared clock must still identify the same character at the same place.
-function compatible(doc: Y.Doc, update: Uint8Array) {
-  for (const item of Y.decodeUpdate(update).structs) {
-    if (item.parentSub !== null || (item.parent !== null && item.parent !== "text")) return false
-    const { client, clock } = item.id
-    for (let pos = clock; pos < clock + item.length; ) {
-      const other = Y.getItem(doc.store, { client, clock: pos })
-      if (!Y.compareIDs(origin(item, pos), origin(other, pos))) return false
-      if (!Y.compareIDs(item.rightOrigin, other.rightOrigin)) return false
-      const end = Math.min(clock + item.length, other.id.clock + other.length)
-      if (item.content instanceof Y.ContentDeleted) {
-        if (!other.deleted) return false
-      } else if (item.content.str === undefined || characters(item, pos, end) !== characters(other, pos, end)) {
-        return false
-      }
-      pos = end
-    }
-  }
-  return true
-}
-
 export class SharedText {
-  private doc = new Y.Doc()
-  private readonly visible = new Y.Doc()
-  private readonly empty: Version = { text: "", version: "", state: Y.encodeStateAsUpdate(this.visible) }
+  private readonly doc = new Y.Doc()
+  private readonly empty: Version = { text: "", version: "", state: Y.encodeStateAsUpdate(this.doc) }
   private current = this.empty
   private readonly views = new WeakMap<Seat, Version>()
 
   constructor(log: TextUpdate[] = []) {
-    // Keep deleted characters for collision checks. Only the garbage-collected copy goes to clients.
-    this.doc.gc = false
-    for (const { update } of log) {
-      const bytes = Buffer.from(update, "base64")
-      Y.applyUpdate(this.doc, bytes)
-      Y.applyUpdate(this.visible, bytes)
-    }
-    if (log.length) this.current = snapshot(this.visible)
+    for (const { update } of log) Y.applyUpdate(this.doc, Buffer.from(update, "base64"))
+    if (log.length) this.current = snapshot(this.doc)
   }
 
   get view() {
@@ -129,25 +79,25 @@ export class SharedText {
   }
 
   apply(seat: Seat, change: TextChange) {
-    if (!this.merge(this.views.get(seat) ?? this.empty, change, requestID(seat, change))) return undefined
+    const id = requestID(seat, change)
+    if (!id || !this.merge(this.views.get(seat) ?? this.empty, change, id)) return undefined
     const { text, version } = this.current
-    if (!change.diff) return { text, update: this.view.update }
     this.views.set(seat, this.current)
     return { text, version }
   }
 
-  append(log: TextUpdate[], seat: Seat, change: TextChange) {
-    const { version, diff } = change
+  append(log: TextUpdate[], seat: Seat, change: TextChange & Pick<DraftRequest, "expectedVersion">) {
     const id = requestID(seat, change)
+    if (!id) return undefined
     if (log.some((entry) => (entry.request ?? entry.version) === id)) return log
 
     const previous = this.current
     let base = previous
-    if (diff && version !== base.version) {
-      const end = log.findIndex((entry) => entry.version === version) + 1
+    if (change.version !== base.version) {
+      const end = log.findIndex((entry) => entry.version === change.version) + 1
       base = end ? new SharedText(log.slice(0, end)).current : this.empty
     }
-    const result = this.merge(base, change, id)
+    const result = this.merge(base, change, id, change.expectedVersion)
     if (!result) return undefined
     if (!result.delta) return log
     const last = log.at(-1)
@@ -158,22 +108,14 @@ export class SharedText {
     return [...log, { version: this.current.version, request: id, update }]
   }
 
-  private merge(base: Version, { update, version, diff }: TextChange, id: string) {
-    let result: { delta?: Uint8Array } | undefined
-    if (update !== undefined) {
-      if (version !== undefined || diff !== undefined) return undefined
-      result = this.desktop(update)
-    } else {
-      if (!diff || version !== base.version || !valid(base.text, diff)) return undefined
-      // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
-      const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
-      if (diff.insert && Y.getState(this.doc.store, client)) return undefined
-      result = transaction(this.doc, () => this.edit(base, diff, client))
-    }
-    if (result?.delta) {
-      Y.applyUpdate(this.visible, result.delta)
-      this.current = snapshot(this.visible)
-    }
+  private merge(base: Version, { version, diff }: TextChange, id: string, expectedVersion = this.current.version) {
+    if (version !== base.version || !valid(base.text, diff)) return undefined
+    if (expectedVersion !== this.current.version) return {}
+    // Yjs generates 32-bit client IDs. Use 52 hash bits above that range.
+    const client = 2 ** 52 + Number.parseInt(id.slice(0, 13), 16)
+    if (diff.insert && Y.getState(this.doc.store, client)) return undefined
+    const result = transaction(this.doc, () => this.edit(base, diff, client))
+    if (result.delta) this.current = snapshot(this.doc)
     return result
   }
 
@@ -187,31 +129,6 @@ export class SharedText {
     if (target !== this.doc) {
       Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(target))
       target.destroy()
-    }
-  }
-
-  private desktop(update: string) {
-    const bytes = Buffer.from(update, "base64")
-    if (bytes.toString("base64") !== update) return undefined
-
-    // A malformed update can partially apply before Yjs throws. Keep it away from the live document.
-    const next = new Y.Doc()
-    try {
-      const text = next.getText("text")
-      next.gc = false
-      const before = Y.encodeStateAsUpdate(this.doc)
-      Y.applyUpdate(next, before)
-      const result = transaction(next, () => Y.applyUpdate(next, bytes))
-      if (next.store.pendingStructs || next.store.pendingDs || next.share.size !== 1) return undefined
-      if (text.length !== text.toString().length) return undefined
-      if (!compatible(next, bytes) || !compatible(next, before)) return undefined
-      this.doc.destroy()
-      this.doc = next
-      return result
-    } catch {
-      return undefined
-    } finally {
-      if (next !== this.doc) next.destroy()
     }
   }
 }

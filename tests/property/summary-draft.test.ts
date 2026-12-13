@@ -50,8 +50,8 @@ function host() {
     }
     const stop = await createPlugin().setup(ctx as unknown as Plugin.Context)
     const context = {
-      error(type: string) {
-        throw Object.assign(new Error(type), { type })
+      error(type: string, message: string) {
+        throw Object.assign(new Error(message), { type })
       },
     }
     const { memberID, secret, summary } = (await handlers.join({ room: target, name }, context)) as Joined
@@ -60,7 +60,7 @@ function host() {
       memberID,
       summary,
       open: () => handlers.open(seat, context) as Promise<Summary>,
-      update: (draftID: string, change: TextChange) =>
+      update: (draftID: string, change: object) =>
         handlers.update({ ...seat, draftID, ...change }, context) as Promise<Summary>,
       send: (draftID: string) => handlers.send({ ...seat, draftID }, context) as Promise<Summary>,
       snapshot: async () => ((await handlers.snapshot({ room: target }, context)) as Snapshot).summary,
@@ -83,13 +83,8 @@ async function withClients(count: number, run: (clients: Client[], server: Retur
   }
 }
 
-function desktop(base: Summary, start: number, insert: string) {
-  const doc = new Y.Doc()
-  Y.applyUpdate(doc, Buffer.from(base.update, "base64"))
-  doc.getText("text").insert(start, insert)
-  const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")
-  doc.destroy()
-  return { update }
+function desktop({ version }: Summary, start: number, insert: string) {
+  return { version, diff: { start, remove: 0, insert } }
 }
 
 const terminal = (base: Summary, next: string) => ({ version: base.version, diff: diff(base.text, next) })
@@ -270,11 +265,7 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
       foreign = await other.open()
       await expect(other.update(draftID, terminal(initial, "other"))).rejects.toMatchObject({ type: "draft_sent" })
       await expect(a.send(foreign.draftID)).rejects.toMatchObject({ type: "draft_sent" })
-      for (const change of [
-        { update: "bad" },
-        { ...terminal(initial, "x"), version: "unknown" },
-        { ...terminal(initial, "x"), update: initial.update },
-      ]) {
+      for (const change of [{}, { ...terminal(initial, "x"), version: "unknown" }]) {
         await expect(b.update(draftID, change)).rejects.toMatchObject({ type: "invalid_update" })
       }
     } finally {
@@ -293,21 +284,73 @@ test("the server refuses a foreign draft, a missing seat and malformed changes",
   })
 })
 
-test("rejoining under a new name and retrying the original Yjs update preserves the teammate's prefix", async () => {
+test("raw updates require an upgrade and leave the draft unchanged", async () => {
+  await withClients(2, async ([ada, bo], { events }) => {
+    const initial = await ada.open()
+    const { draftID } = initial
+    const change = terminal(initial, "keep")
+    const base = await ada.update(draftID, change)
+    for (const request of [
+      { update: base.update },
+      { update: "bad" },
+      { update: null },
+      { ...change, update: base.update },
+      { ...terminal(base, "lost"), update: "", expectedVersion: initial.version },
+    ]) {
+      await expect(ada.update(draftID, request)).rejects.toMatchObject({
+        type: "version_mismatch",
+        message: expect.stringMatching(/upgrade/i),
+      })
+      expect(await bo.snapshot()).toEqual(base)
+    }
+    expect(events).toHaveLength(2)
+  })
+})
+
+test("invalid ranges leave the draft unchanged, even if the latest text has a valid offset", async () => {
+  await withClients(2, async ([ada, bo], { events }) => {
+    const initial = await ada.open()
+    const { draftID } = initial
+    const fox = await ada.update(draftID, terminal(initial, "🦊"))
+    const letter = await ada.update(draftID, terminal(fox, "B"))
+    for (const [start, remove] of [
+      [-1, 1],
+      [1, -1],
+      [0.5, 0],
+      [0, 0.5],
+      [3, 0],
+      [0, 3],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ]) {
+      const change = { version: fox.version, diff: { start, remove, insert: "X" } }
+      for (const request of [change, { ...change, expectedVersion: fox.version }]) {
+        await expect(bo.update(draftID, request)).rejects.toMatchObject({ type: "invalid_update" })
+      }
+      expect(await ada.snapshot()).toEqual(letter)
+    }
+    expect(await bo.update(draftID, { ...desktop(fox, 2, "!"), expectedVersion: fox.version })).toEqual(letter)
+    expect(events).toHaveLength(3)
+    expect((await bo.update(draftID, desktop(letter, 1, "!"))).text).toBe("B!")
+  })
+})
+
+test("retrying a range edit preserves the teammate's prefix after reopening", async () => {
   const { join } = host()
   const ada = await join("Ada")
   const bo = await join("Bo")
   const initial = await ada.open()
   const { draftID } = initial
   const pending = desktop(initial, 0, "A")
-  await ada.update(draftID, pending)
-  await ada.close()
-  const latest = await bo.open()
+  const latest = await ada.update(draftID, pending)
   await bo.update(draftID, terminal(latest, "XA"))
+  expect((await ada.update(draftID, pending)).text).toBe("XA")
+  await ada.close()
   await bo.close()
   const renamed = await join("Cy")
   try {
-    expect((await renamed.update(draftID, pending)).text).toBe("XA")
+    await expect(renamed.update(draftID, { update: latest.update })).rejects.toMatchObject({ type: "version_mismatch" })
     expect((await renamed.snapshot())?.text).toBe("XA")
   } finally {
     await renamed.close()
