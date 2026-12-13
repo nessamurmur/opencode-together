@@ -31,6 +31,12 @@ MUTANTS=(
   "LifetimeCurrentJoin.cfg I3OneLifetime"
   "LifetimeCurrentCopy.cfg I5StableOwner"
   "LifetimeMutantCopy.cfg I5StableOwner"
+  "LifetimeOwnerCurrentBroadcast.cfg I5Published"
+  "LifetimeOwnerCurrentHistory.cfg I3OneLifetime"
+  "LifetimeOwnerMutantSweep.cfg I6PerRoomOwner"
+  "LifetimeOwnerMutantStop.cfg I6PerRoomOwner"
+  "LifetimeQueueMutantForget.cfg I7EmptyAnchored"
+  "LifetimeQueueMutantStale.cfg I8NoReuse"
 )
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
@@ -67,7 +73,7 @@ tlc() {
 
 check_spec() {
   local cfg module
-  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg; do
+  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg; do
     module=${cfg%.cfg}.tla
     if [[ $cfg == Room* ]]; then module=Room.tla; fi
     echo "== $module with $cfg"
@@ -85,6 +91,7 @@ check_mutant() {
     read -r cfg rule <<<"$mutant"
     module=${cfg%%Mutant*}Mutant.tla
     if [[ $cfg == LifetimeCurrent* ]]; then module=LifetimeCurrent.tla; fi
+    if [[ $cfg == LifetimeOwnerCurrent* ]]; then module=LifetimeOwnerCurrent.tla; fi
     echo "== Mutant: $module with $cfg, expecting $rule violated"
     status=0
     out=$(tlc "$module" "$cfg" 2>&1) || status=$?
