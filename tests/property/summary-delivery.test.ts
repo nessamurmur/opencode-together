@@ -22,7 +22,9 @@ function read(base: Pick<Summary, "text">, reply: SummaryCatchUp) {
   return { text, version: draft.version, editors: draft.editors, members: reply.members }
 }
 
-async function run(server: Server, tc: hegel.TestCase) {
+type Delivery = { failure?: string; accepted: string[] }
+
+async function run(server: Server, tc: hegel.TestCase, delivery: Delivery) {
   const steps = tc.draw(gs.arrays(step, { minSize: 1, maxSize: 5 }), "steps")
   const room = freshRoom()
   const presence: Presence = Reflect.get(globalThis, Symbol.for("opencode-together/presence@1"))
@@ -157,27 +159,39 @@ async function run(server: Server, tc: hegel.TestCase) {
   }
 
   const finish = tc.draw(
-    gs.sampledFrom(["reject Send", "lose Send", "lose receipt", "lose rollover", "save rollover"]),
+    gs.sampledFrom([
+      "reject Send",
+      "lose Send",
+      "lose receipt",
+      "lose rollover",
+      "save rollover",
+      "prompt storage",
+      "prompt delivery",
+    ]),
     "finish",
   )
   const rollover = finish.endsWith("rollover")
   const rejected = finish === "reject Send"
-  const retire = !rejected && tc.draw(gs.booleans(), "retire")
+  const promptFailure = finish.startsWith("prompt")
+  const retire = !rejected && !promptFailure && tc.draw(gs.booleans(), "retire")
   const send = () => server.call("send", { ...reader, draftID })
+  if (promptFailure) await server.call("open", reader)
   if (rollover) await send()
   const before = await since(retainedFrom)
   if (!rollover) expect(before).toMatchObject({ ops: [{}, {}] })
   const start = server.events.length
+  if (promptFailure) delivery.failure = finish
   const { set } = server.storage
   const saving = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   server.storage.set = async (key, value) => {
+    if (key === "prompt") throw new Error(finish)
     if (!rejected) await set(key, value)
     if (!key.startsWith(finish === "lose receipt" ? "sent/" : "summary/")) return
-    server.storage.set = set
+    if (!promptFailure) server.storage.set = set
     saving.resolve()
     await resume.promise
-    if (finish !== "save rollover") throw new Error(finish)
+    if (finish !== "save rollover" && !promptFailure) throw new Error(finish)
   }
   const writing = rollover ? server.call("open", reader) : send()
   await saving.promise
@@ -190,7 +204,22 @@ async function run(server: Server, tc: hegel.TestCase) {
   if (replacing) reader = await replacing
   else if (rejected) expect(await since(retainedFrom)).toEqual(before)
 
+  if (promptFailure) {
+    await expect(since(retainedFrom)).rejects.toThrow(finish)
+    await expect(server.snapshot(room)).rejects.toThrow(finish)
+    expect(delivery.accepted).toEqual([])
+    expect(changes(start)).toEqual([])
+    const last = changes(0).findLast((event) => "summary" in event)?.summary
+    expect(last?.sentBy).toBeUndefined()
+    expect(last).toMatchObject({ draftID, text, editors: before.members })
+    server.storage.set = set
+    delete delivery.failure
+    const recovered = await since(retainedFrom)
+    expect(recovered).toMatchObject({ summary: { draftID, text, sentBy: before.members[0] } })
+  }
+
   const bo = await enter("Bo")
+  expect(delivery.accepted).toEqual(rejected ? [] : [`Room summary from ${before.members[0].name}\n${text}`])
   const events = changes(start)
   const summaries = events.filter((e) => "summary" in e)
   const { summary, members, lifetime, order } = bo
@@ -211,13 +240,20 @@ async function run(server: Server, tc: hegel.TestCase) {
 test("subscribers converge across room lifetimes, storage failures and stream gaps", () => {
   const closed = [{ seats: "stay", save: "saved", stream: "close", snapshot: false, insert: "A" }]
   return new hegel.Hegel(async (tc) => {
-    const server = await startRoom(0, async () => {})
+    const delivery: Delivery = { accepted: [] }
+    const server = await startRoom(0, async ({ text }) => {
+      if (delivery.failure === "prompt storage") await server.storage.set("prompt", text)
+      if (delivery.failure === "prompt delivery") throw new Error(delivery.failure)
+      delivery.accepted.push(text)
+    })
     try {
-      await run(server, tc)
+      await run(server, tc, delivery)
     } finally {
       await server.stop()
     }
   })
+    .example(closed, "prompt storage")
+    .example(closed, "prompt delivery")
     .example(closed, "reject Send")
     .example(closed, "lose Send", false)
     .example(closed, "lose receipt", false)

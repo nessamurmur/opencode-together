@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- The server [broadcasts committed summary edits and supports catch-up](docs/summary.md#catch-up-after-a-disconnect) with up to 64 edits in memory. No client follower ships in this change. The server stamps summary and presence events with lifetime ID and order. The subscriber tags each event with its stream epoch. On any stream close, gap, epoch or lifetime change, fully resync. Subscribe, wait for `server.connected`, request catch-up and apply a snapshot or operations from the version you hold. Apply buffered and live events only above the order of the applied version. Drop events from another lifetime or epoch. After both Send and the next draft, catch-up returns only the current draft. A Send rejected before storage saves it preserves history. A lost acknowledgement can leave the draft sent.
+- The server [broadcasts committed summary edits and supports catch-up](docs/summary.md#catch-up-after-a-disconnect) with up to 64 edits in memory.
 - Clients can [save several summary ranges together](docs/summary.md) and retry with the same per-seat `seq`. The draft keeps 64 replies. Older or skipped numbers return `request_expired`. New writes with a `seq` and a base before the version horizon return `stale_base`.
 - The room accepts only range edits to a shared summary. If your client sends a Yjs update, the room asks you to upgrade Together and leaves the draft unchanged. If you upgrade with a draft open, the room ignores generated text that expects an older version.
 

@@ -36,11 +36,13 @@ Each `summary` event carries the full draft. A version-changing edit adds one `o
 
 The server emits each committed edit, Send or new draft once while its room lifetime survives. If storage loses a save acknowledgement, the server checks what it saved before processing the next draft request. A Send rejected before storage saves it preserves the edit history. A lost acknowledgement can leave the draft sent. A reader catching up after both Send and the next draft receives only the current draft. If everyone leaves or expires first, the next reader gets a snapshot.
 
-Retries, rejected edits, missed conditions and no-ops add no operations. Editor changes and Send publish snapshots without advancing the version. Send sets `sentBy` and freezes the draft. The next draft has a fresh `draftID` and empty text and version.
+Retries, rejected edits, missed conditions and no-ops add no operations. Editor changes and Send publish snapshots without advancing the version. Send freezes the draft. The server publishes `sentBy` only after OpenCode accepts the prompt. If delivery fails, the next draft request retries the same prompt ID. The next draft has a fresh `draftID` and empty text and version.
 
 ## Catch up after a disconnect
 
-This change ships only the server API. No client follower ships with it. Each summary and presence event needs a room lifetime ID, a stream epoch and an order. OpenCode broadcasts the same `lifetime` and `order` to all listeners. The subscriber tags each event and catch-up reply with the local `epoch` of its subscription.
+The server provides catch-up. Clients must implement resynchronization. Each summary and presence event needs a room lifetime ID, a stream epoch and an order. OpenCode broadcasts the same `lifetime` and `order` to all listeners. The subscriber tags each event and catch-up reply with the local `epoch` of its subscription.
+
+When a subscription closes, invalidate its epoch immediately and discard every outstanding catch-up reply. Before applying any reply, check that its subscription is still active. Never apply a reply from a closed or superseded subscription.
 
 On any stream close, error, gap in order, epoch change, lifetime change or new draft, perform a full resync. Keep unsaved edits separate.
 

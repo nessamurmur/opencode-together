@@ -28,11 +28,13 @@ type Rooms = {
   queue: Map<RoomKey, Promise<void>>
   live: WeakMap<Map<string, Seat>, Draft>
   editors?: Map<RoomKey, Set<string>>
+  pendingSends?: WeakSet<Map<string, Seat>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap() }
 shared[key].editors ??= new Map()
-const { queue, live, editors } = shared[key]
+shared[key].pendingSends ??= new WeakSet()
+const { queue, live, editors, pendingSends } = shared[key]
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
@@ -89,10 +91,15 @@ export function summaryDrafts(
   }
 
   // OpenCode deduplicates prompts by message ID, including after a restart between prompt and receipt.
-  async function deliver(room: RoomKey, sent: Sent) {
+  async function deliver(room: RoomKey, draft: Draft, sent: Sent, seats: Map<string, Seat> | undefined) {
     const text = forAgent({ kind: "summarized", from: sent.sentBy.name, edited: sent.text })
     if (text !== undefined) await ctx.session.prompt({ sessionID: room, id: `msg_${sent.draftID}`, text })
-    await ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
+
+    const record = ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
+    // Only the original lifetime has a Send to announce. Receipt retries must not announce it again.
+    if (!seats || !pendingSends.delete(seats)) return record
+    editors.delete(room)
+    await record.finally(() => announce(room, draft, seats))
   }
 
   async function load(room: RoomKey, recovering = false) {
@@ -109,10 +116,10 @@ export function summaryDrafts(
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return
-    if (!recovering && stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
-      await deliver(room, stored.sent)
-    }
     const draft = { stored, doc: new SharedText(stored.log) }
+    if (!recovering && stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
+      await deliver(room, draft, stored.sent, seats)
+    }
     if (seats && !recovering) live.set(seats, draft)
     return draft
   }
@@ -148,8 +155,8 @@ export function summaryDrafts(
       if (opener && roster(presence, room, now()).some((m) => m.memberID === opener))
         editors.set(room, new Set([opener]))
       if (sent) {
-        editors.delete(room)
-        await deliver(room, sent).finally(() => announce(room, saved, seats))
+        if (seats) pendingSends.add(seats)
+        await deliver(room, saved, sent, seats)
       }
       if (seats) live.set(seats, saved)
       return op || opener ? announce(room, saved, seats, op) : view(room, saved)

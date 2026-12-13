@@ -150,3 +150,27 @@ test("both catch-up replies exclude departed editors and advance past their join
     expect(editors.map((m) => m.name)).toEqual(["Ada"])
   }
 })
+
+test("a closed subscription's late catch-up reply cannot roll BA at order 5 back to A at order 4", async () => {
+  await using d = await session()
+  const bo = await d.join(d.room, "Bo")
+  const { draftID, version } = (await d.update()) as Summary
+  let epoch = 1
+  let visible = { order: 0, text: "" }
+  function apply(subscription: number, reply: SummaryCatchUp) {
+    if (subscription !== epoch) return
+    if (!("summary" in reply)) throw new Error("Expected a snapshot")
+    visible = { order: reply.order, text: reply.summary.text }
+  }
+
+  const pending = d.since("unknown")
+  epoch++
+  await d.call("update", { ...bo, draftID, version, diff: { start: 0, remove: 0, insert: "B" } })
+  apply(2, await d.since("unknown"))
+  expect(visible).toEqual({ order: 5, text: "BA" })
+  const late = await pending
+  expect(late).toMatchObject({ order: 4, summary: { text: "A" } })
+  apply(1, late)
+  expect(visible).toEqual({ order: 5, text: "BA" })
+  await d.leave(bo)
+})

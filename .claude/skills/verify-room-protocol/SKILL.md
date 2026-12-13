@@ -54,8 +54,8 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-delivery.test.ts`         | Subscribers agree on text, version, roster and sent status across seat expiry, cache reuse, storage failures, rollover and stream gaps.                                                           |
-| `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. After a delayed subscription, catch-up and later broadcasts cover every committed edit once.                                                          |
+| `summary-delivery.test.ts`         | Subscribers agree on text, version, roster and sent status across seat expiry, cache reuse, storage and prompt failures, rollover and stream gaps.                                                |
+| `summary-ops.test.ts`              | The live log keeps 64 edits in memory only. Subscribers can apply each edit once by filtering live events using the catch-up order.                                                               |
 | `summary-lifetimes.test.ts`        | Catch-up never replays edits from a previous room lifetime, even when a save fails or loses its reply. The reader reconstructs the text across seat changes.                                      |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries survive lost replies and HTTP 503. One counter per seat and 64 replies per draft prevent duplicate writes.                                                |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
@@ -116,9 +116,9 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-No client follower ships in this change. The server stamps summary and presence events with lifetime ID and order. The subscriber tags each event with its stream epoch. On any stream close, gap, epoch or lifetime change, fully resync. Subscribe, wait for `server.connected`, request catch-up and apply a snapshot or operations from the version you hold. Apply buffered and live events only above the order of the applied version. Drop events from another lifetime or epoch. After both Send and the next draft, catch-up returns only the current draft. A Send rejected before storage saves it preserves history. A lost acknowledgement can leave the draft sent.
+No client follower ships in this change. The server stamps summary and presence events with lifetime ID and order. The subscriber tags each event and catch-up reply with its stream epoch. Discard outstanding replies when the subscription closes or is superseded. On any stream close, gap, epoch or lifetime change, fully resync. Subscribe, wait for `server.connected`, request catch-up and apply a snapshot or operations from the version you hold. Apply buffered and live events only above the order of the applied version. Drop events from another lifetime or epoch. After both Send and the next draft, catch-up returns only the current draft. A Send rejected before storage saves it preserves history. A lost acknowledgement can leave the draft sent.
 
-Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first seven, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the remaining seven, run `bun test tests/property/summary-delivery.test.ts`. Hegel runs the one-step regressions before generating new histories.
+Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For the first seven, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment. For the next eight, run `bun test tests/property/summary-delivery.test.ts`. Hegel runs the one-step regressions before generating new histories.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
@@ -138,6 +138,14 @@ sed -i 's/if (committed) await/if (committed \&\& !sent) await/' src/summary-dra
 sed -i 's/\.finally(() => announce/.then(() => announce/' src/summary-draft.ts # lost receipt
 sed -i 's/ops : previous/ops : sent ? [] : previous/' src/summary-draft.ts # rejected Send
 sed -i 's/opener && roster.*/opener)/' src/summary-draft.ts # old opener in a new room
+sed -i '/await ctx.session.prompt/s/$/.finally(() => announce(room, draft, seats))/;s/await record.finally.*/await record/' src/summary-draft.ts # prompt failure
+```
+
+In a fresh scratch copy, let the test subscriber apply a closed subscription's reply. The stale reply replaces `BA` at order 5 with `A` at order 4.
+
+```sh
+sed -i '/if (subscription !== epoch) return/d' test/summary-delivery.test.ts
+bun test test/summary-delivery.test.ts -t 'closed subscription'
 ```
 
 ## Keeping this skill true
