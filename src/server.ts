@@ -80,6 +80,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         return { message }
       }
 
+      const upgrade = "Upgrade Together to send a version and a range edit."
       const summaries = summaryDrafts(ctx, presence, now, (event) => registration.events.emit("summary", event))
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
@@ -137,11 +138,10 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           const seat = authenticate(presence, change, now())
           const seats = presence.get(change.room)
           if (!seat || !seats) return error("not_member", "Not in this room; join again")
+          if ("update" in change) return error("version_mismatch", upgrade)
           const draft = drafts.get(seats) ?? new SharedText()
           drafts.set(seats, draft)
-          return (
-            draft.apply(seat, change) ?? error("invalid_update", "Expected a Yjs update or a diff on your last version")
-          )
+          return draft.apply(seat, change) ?? error("invalid_update", "Expected a valid range on your last version")
         },
         open: async (input, { error }) => {
           const result = await summaries.act("open", input)
@@ -151,9 +151,8 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           const result = await summaries.act("update", input)
           if (result === "not_member") return error(result, "Not in this room; join again")
           if (result === "draft_sent") return error(result, "Start a new draft and keep your edit")
-          return typeof result === "string"
-            ? error("invalid_update", "Expected a Yjs update or a versioned diff")
-            : result
+          if (result === "version_mismatch") return error(result, upgrade)
+          return result === "invalid_update" ? error(result, "Expected a valid range on a known version") : result
         },
         send: async (input, { error }) => {
           const result = await summaries.act("send", input)

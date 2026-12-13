@@ -31,7 +31,7 @@ export async function withDraft(run: (join: Join, clock: { now: number }) => Pro
   }
   const clock = { now: 0 }
   const stop = await createPlugin({ now: () => clock.now }).setup(host as unknown as Plugin.Context)
-  const context = { error: (type: string) => ({ type }) }
+  const context = { error: (type: string, message: string) => ({ type, message }) }
   const seats: Credentials[] = []
   const defaultRoom = crypto.randomUUID()
   const join: Join = async (room = defaultRoom) => {
