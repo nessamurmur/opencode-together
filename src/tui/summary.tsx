@@ -1,18 +1,20 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { TextareaRenderable } from "@opentui/core"
+import type { KeyEvent, PasteEvent, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
-import type { RoomKey, SummaryEvent } from "../rpc.ts"
+import type { RoomKey, SummaryEvent, TextDiff } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, muted, NO_ROOM, PANEL, press } from "./shared.ts"
 import { writeSummary } from "./summarize.ts"
-import { createDraft, type DraftState, moveCursor } from "./summary-diff.ts"
+import { createDraft, type DraftState } from "./summary-diff.ts"
 import type { RoomTab } from "./tabs.tsx"
 import type { View } from "./view.ts"
 
 export type Draft = {
   text: string
+  change?: (text: string, cursor: number, range?: TextDiff) => void
+  readonly move?: DraftState["move"]
   readonly draftID?: string
   readonly editors?: string
   readonly note?: string
@@ -37,9 +39,19 @@ export function createSummary({
   const [draft, setDraft] = createSignal<Draft>()
   const [writing, setWriting] = createSignal(false)
 
-  let active: ReturnType<typeof createDraft> | undefined
+  type Editor = ReturnType<typeof createDraft>
+  const pending = new Map<RoomKey, { editor: Editor; state: Accessor<DraftState> }>()
+  let active: Editor | undefined
   let openedBy: string | undefined
   let opening: { memberID: string; ready: Promise<void> } | undefined
+
+  let joinedAs: string | undefined
+  createEffect(() => {
+    const current = view()
+    if (current.status !== "joined" || current.me === joinedAs) return
+    joinedAs = current.me
+    active?.resync()
+  })
 
   const report = (error: unknown) => ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
 
@@ -49,17 +61,33 @@ export function createSummary({
     openedBy = memberID
     if (draft()?.draftID === initial.draftID) return active?.resync()
     void active?.stop()
-    const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
-    const editor = createDraft(owner, initial, render, report)
-    owner.closeSummary = editor.stop
+    const saved = pending.get(room)
+    pending.delete(room)
+    const [initialState, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
+    const state = saved?.state ?? initialState
+    const editor =
+      saved?.editor ??
+      createDraft(owner, initial, render, report, () => {
+        const current = view()
+        return current.status === "joined" && current.room === room ? current.me : (joinedAs ?? memberID)
+      })
+    owner.closeSummary = async () => {
+      await editor.stop()
+      if (editor.pending()) pending.set(room, { editor, state })
+    }
     active = editor
-    editor.resync()
+    if (saved) editor.resume(owner)
+    else editor.resync()
     setDraft({
       get text() {
         return state().text
       },
       set text(text) {
         editor.change(text)
+      },
+      change: editor.change,
+      get move() {
+        return state().move
       },
       get draftID() {
         return state().summary.draftID
@@ -217,14 +245,38 @@ function SummaryEditor(props: {
   const dimensions = useTerminalDimensions()
   const spacing = () => (dimensions().height >= 18 ? 1 : 0)
   let editor: TextareaRenderable
+  const index = (cell = editor.cursorOffset) => editor.editBuffer.cellOffsetToStringIndex(cell)
+  let typing: Pick<TextDiff, "start" | "remove"> | undefined
+  function changed() {
+    const range = typing
+    typing = undefined
+    const next = editor.plainText
+    if (next === draft.text && !range?.remove) return
+    const delta = next.length - draft.text.length
+    const edit = range && { ...range, insert: next.slice(range.start, range.start + range.remove + delta) }
+    draft.change?.(next, index(), edit)
+  }
+  function beforeInput(event: KeyEvent | PasteEvent) {
+    // OpenTUI can defer content callbacks until after a whole burst of keys.
+    changed()
+    if (event.defaultPrevented) return
+    if (
+      "sequence" in event &&
+      (event.ctrl || event.meta || event.super || event.hyper || event.sequence < " " || event.sequence === "\x7f")
+    )
+      return
+    const selection = editor.getSelection()
+    const start = index(selection?.start)
+    typing = { start, remove: index(selection?.end) - start }
+  }
   onCleanup(() => props.mount())
   createEffect(() => {
     const after = draft.text
     const before = editor.plainText
     if (before === after) return
-    const index = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
+    const moved = draft.move?.(index()) ?? 0
     editor.setText(after)
-    editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(moveCursor(before, after, index))
+    editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(moved)
   })
   createEffect(() => {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
@@ -253,9 +305,9 @@ function SummaryEditor(props: {
         backgroundColor={ctx.theme.background.raised.high}
         focusedBackgroundColor={ctx.theme.background.raised.high}
         initialValue={draft.text}
-        onContentChange={() => {
-          if (editor.plainText !== draft.text) draft.text = editor.plainText
-        }}
+        onKeyDown={beforeInput}
+        onPaste={beforeInput}
+        onContentChange={changed}
         textColor={ctx.theme.text.base}
         focusedTextColor={ctx.theme.text.base}
         cursorColor={ctx.theme.text.base}
