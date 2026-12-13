@@ -397,3 +397,26 @@ test("two generated summaries based on the same empty draft save only the first"
     expect((await bo.seat.snapshot()).summary?.text).toBe("Monday")
   })
 })
+
+for (const event of ["delivered", "withheld"]) {
+  test(`a sent snapshot after a lost reply moves only later typing when the event is ${event}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      if (event === "withheld") spyOn(ada.draft, "receive").mockImplementation(() => {})
+      const { update } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = await update(...args)
+        await bo.seat.send(draftID, version)
+        throw new Error("Lost reply")
+      })
+      ada.draft.change("A")
+      ada.draft.change("AB")
+      await Bun.sleep(0)
+      expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+      expect(ada.read().note).toContain("Your edit moved to a new draft")
+      ada.draft.change("BC")
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("BC")
+      expect(prompts).toEqual(["Room summary from Bo\nA"])
+    })
+  })
+}

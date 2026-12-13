@@ -184,21 +184,24 @@ export function createDraft(
   }
 
   async function write(edit: TextDiff) {
-    const at = split(runs, edit.start)
-    if (edit.remove) split(runs, edit.start + edit.remove)
+    const first = split(runs, edit.start)
+    const end = edit.remove ? split(runs, edit.start + edit.remove) : first
+    // A replacement spanning versions must save its insertion at the end gap before deleting anything.
+    const insertFirst = edit.insert && edit.remove && (end > first + 1 || runs[end - 1].gap)
+    const at = insertFirst ? end : first
     const left = runs[at - 1]
     const right = runs[at]
-    const { version, start } = edit.remove
+    const consumed = edit.remove && !insertFirst ? right.length : 0
+    const { version, start } = consumed
       ? { version: right.source.version, start: right.start }
       : (left.gap ?? { version: left.source.version, start: position(left) })
-    const consumed = edit.remove ? right.length : 0
     const remove = consumed && !right.deleted ? consumed : 0
-    const insert = consumed === edit.remove ? edit.insert : ""
+    const insert = edit.insert
     const range = { start, remove, insert }
     let result: Summary | undefined
     let inserted: Run[] | undefined
     if (retry !== undefined && insert) {
-      const snapshot = (await seat.snapshot()).summary
+      const snapshot = sent ?? (await seat.snapshot()).summary
       if (snapshot?.draftID === summary.draftID) {
         inserted = insertion(retry, version, range, snapshot) ?? insertion(member(), version, range, snapshot)
         if (inserted) result = snapshot
@@ -212,6 +215,12 @@ export function createDraft(
         inserted = insertion(writer, version, range, result) ?? insertion(member(), version, range, result)
     }
     retry = undefined
+    const offset = insertFirst ? edit.start + edit.remove : edit.start
+    local = local.slice(0, offset) + insert + local.slice(offset + consumed)
+    if (result.sentBy) {
+      sent = result
+      return afterSend()
+    }
     summary = result
     if (insert) inserted ??= [{ source: result, start, length: insert.length }]
     left.gap = {
@@ -219,7 +228,7 @@ export function createDraft(
       start: inserted?.[0].start ?? moveCursor(left.source, result, position(left)),
     }
     runs.splice(at, consumed ? 1 : 0, ...(inserted ?? []))
-    local = local.slice(0, edit.start) + insert + local.slice(edit.start + consumed)
+    edit.insert = ""
     edit.remove -= consumed
     if (!edit.remove) {
       edits.shift()
@@ -239,7 +248,7 @@ export function createDraft(
         const edit = !submitted || submitted.last ? edits[0] : undefined
         const retrying = retry !== undefined
         try {
-          if (sent) {
+          if (sent && !retrying) {
             await afterSend()
           } else if (edit) {
             await write(edit)

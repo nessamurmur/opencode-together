@@ -94,3 +94,42 @@ test("a queued local range and two remote ranges converge in every delivery orde
       }
     }
   }))
+
+async function replaceQueued(replacement: string) {
+  const room = server()
+  const ada = join(new Map(), "room", "Ada", 0)
+  const writer = { ...ada, member: { ...ada.member, memberID: "Ada" } }
+  room.apply(writer, { version: "", diff: { start: 0, remove: 0, insert: "abcd" } })
+  const unexpected = (): never => {
+    throw new Error("Unexpected RPC")
+  }
+  const errors: unknown[] = []
+  const draft = createDraft(
+    {
+      open: unexpected,
+      send: unexpected,
+      snapshot: unexpected,
+      update: async (_, change) => {
+        if (change.diff && change.diff.insert.length > 65_536) throw { type: "rpc.invalid_input" }
+        room.apply(writer, change)
+        return room.read()
+      },
+    },
+    room.read(),
+    () => {},
+    (error) => errors.push(error),
+    () => writer.member.memberID,
+  )
+  draft.change("abxcd")
+  draft.change(replacement)
+  await draft.stop()
+  return { saved: room.read().text, errors }
+}
+
+test("a queued replacement stays before its local neighbor", async () => {
+  expect(await replaceQueued("yxcd")).toEqual({ saved: "yxcd", errors: [] })
+})
+
+test("a rejected replacement leaves all selected runs intact", async () => {
+  expect(await replaceQueued("x".repeat(65_537))).toEqual({ saved: "abxcd", errors: [{ type: "rpc.invalid_input" }] })
+})
