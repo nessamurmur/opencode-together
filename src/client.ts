@@ -89,8 +89,13 @@ export async function followSummary(
     const stream = subscribe(active)[Symbol.asyncIterator]()
     try {
       while (!active.aborted) {
-        const item = await stream.next().catch(() => undefined)
-        if (!item || item.done || active.aborted) break
+        let item: Awaited<ReturnType<typeof stream.next>>
+        try {
+          item = await stream.next()
+        } catch {
+          break
+        }
+        if (item.done || active.aborted) break
         const { type, data } = item.value
         if (type === "server.connected") {
           void catchUp(active, confirmed)

@@ -134,7 +134,7 @@ sed -i 's/event.order <= order/"op" in event \&\& event.order <= order/' src/cli
 # 10–14 drop the lifetime check, accept a stale epoch, stop on close, restore old editors or suppress a recovered edit.
 sed -i 's/seats === presence.get(room) && //' src/summary-draft.ts
 sed -i 's/event.epoch !== epoch || //' src/client.ts
-sed -i 's/if (!item || item.done || active.aborted) break/if (!item || item.done || active.aborted) return/' src/client.ts
+sed -i 's/if (item.done || active.aborted) break/if (item.done || active.aborted) return/' src/client.ts
 sed -i '/for (const event of buffered) {/a\    if ("summary" in event && !event.op) editors = event.summary.editors' src/client.ts
 sed -i '/if (committed && op) await announce/d' src/summary-draft.ts
 ```
