@@ -32,25 +32,32 @@ type Stored = {
 }
 type Draft = { stored: Stored; doc: SharedText }
 type Request = Credentials & DraftRequest & DraftChange
-type Position = { seats?: Map<string, Seat>; cursor: Cursor; implementation: typeof SharedText }
+type Position = { seats: Map<string, Seat>; cursor: Cursor; directory: string; implementation: typeof SharedText }
+const initialCursor = (): Cursor => ({ lifetime: randomUUID(), order: 0 })
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")
 type Rooms = {
   queue: Map<RoomKey, Promise<void>>
+  empty?: WeakMap<Map<string, Seat> | Promise<void>, Cursor>
+  implementation: typeof SharedText
   live: WeakMap<Map<string, Seat>, Draft>
   positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
 }
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
-shared[key] ??= { queue: new Map(), live: new WeakMap() }
-shared[key].editors ??= new Map()
-shared[key].positions ??= new Map()
-const { queue, live, editors, positions } = shared[key]
+shared[key] ??= { queue: new Map(), live: new WeakMap(), implementation: SharedText }
+const rooms = shared[key]
+rooms.editors ??= new Map()
+rooms.positions ??= new Map()
+rooms.empty ??= new WeakMap()
+const { queue, live, editors, positions, empty } = rooms
 
 async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
   const { promise, resolve } = Promise.withResolvers<void>()
+  const cursor = previous && empty.get(previous)
+  if (cursor) empty.set(promise, cursor)
   queue.set(room, promise)
   try {
     await previous
@@ -70,6 +77,9 @@ export function summaryDrafts(
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
 ) {
+  const directory = ctx.location?.directory
+  rooms.implementation = SharedText
+
   function active(room: RoomKey, members: Member[]) {
     const ids = editors.get(room)
     return ids ? members.filter((member) => ids.has(member.memberID)) : []
@@ -80,25 +90,43 @@ export function summaryDrafts(
     return { draftID: stored.draftID, ...doc.view, editors: active(room, members) }
   }
 
-  // Lifetime.tla maps Authenticate to act, Dequeue to serial and ReadRoster / Reload to stamp.
-  // Only queued callbacks stamp. EmitPresence uses prune, ReleaseSave uses announce,
-  // JoinReply uses snapshot and EmitReply uses the position in act.
+  // ChangeSeats runs synchronously before prune queues EmitPresence. Stamp again after
+  // every wait. The empty cursor belongs only to pending work and unswept seats.
   function stamp(room: RoomKey, event = false, op?: SummaryEvent["op"]) {
     const members = roster(presence, room, now())
     const current = presence.get(room)
     const seats = members.length ? current : undefined
     const cached = current && live.get(current)
-    const reload = cached && !(cached.doc instanceof SharedText)
-    if (reload) cached.doc = new SharedText(cached.stored.log)
-    let position = positions.get(room)
-    if (!position || position.seats !== seats || position.implementation !== SharedText || reload) {
-      position = { seats, implementation: SharedText, cursor: { lifetime: randomUUID(), order: 0 } }
-      positions.set(room, position)
+    const pending = queue.get(room)
+    let cursor: Cursor
+    if (seats) {
+      if (pending) empty.delete(pending)
+      let position = positions.get(room)
+      const { implementation } = rooms
+      const retained = position && cached?.doc instanceof position.implementation && cached.doc.ops
+      if (cached && !(cached.doc instanceof implementation)) {
+        // A queued edit can start after teardown and before the new module loads.
+        const doc = new implementation(cached.stored.log)
+        if (retained) doc.ops = retained
+        else position = undefined
+        cached.doc = doc
+      }
+      if (position?.seats !== seats) {
+        position = { seats, directory, implementation, cursor: initialCursor() }
+        positions.set(room, position)
+      }
+      position.implementation = implementation
+      cursor = position.cursor
+    } else {
+      positions.delete(room)
+      cursor = (current && empty.get(current)) ?? (pending && empty.get(pending)) ?? initialCursor()
+      if (current) empty.set(current, cursor)
+      if (pending) empty.set(pending, cursor)
     }
     const ops = seats && cached?.doc.ops
     const send = event && (!op || op === ops?.at(-1))
-    if (send && seats) position.cursor.order++
-    return { at: { ...position.cursor, members }, ops, send }
+    if (send && seats) cursor.order++
+    return { at: { ...cursor, members }, ops, send }
   }
 
   function catchUp(
@@ -137,7 +165,7 @@ export function summaryDrafts(
     const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
     const stored = entries[0]?.value as Stored | undefined
     if (!stored) return
-    const draft = { stored, doc: new SharedText(stored.log) }
+    const draft = { stored, doc: new rooms.implementation(stored.log) }
     if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
       await deliver(room, stored.sent)
       await announce(room, draft)
@@ -148,6 +176,7 @@ export function summaryDrafts(
 
   async function persist(room: RoomKey, draft: Draft, opener?: string) {
     const seats = presence.get(room)
+    const saving = positions.get(room)
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
     if (opener) editors.set(room, new Set([opener]))
@@ -155,7 +184,8 @@ export function summaryDrafts(
       editors.delete(room)
       await deliver(room, draft.stored.sent)
     }
-    if (seats) live.set(seats, draft)
+    // Only the lifetime that admitted the write can publish its operations.
+    if (seats && positions.get(room) === saving) live.set(seats, draft)
   }
 
   async function save(room: RoomKey, draft: Draft, opener?: string) {
@@ -222,7 +252,7 @@ export function summaryDrafts(
       if (method === "open") {
         const id = seat.member.memberID
         if (!draft || draft.stored.sent) {
-          return save(room, { stored: { draftID: randomUUID(), log: [] }, doc: new SharedText() }, id)
+          return save(room, { stored: { draftID: randomUUID(), log: [] }, doc: new rooms.implementation() }, id)
         }
         const ids = editors.get(room) ?? new Set<string>()
         if (ids.has(id)) return view(room, draft, members)
@@ -245,8 +275,18 @@ export function summaryDrafts(
 
   return {
     act,
-    prune: (room: RoomKey, notify?: (event: PresenceEvent) => Promise<void>) =>
-      serial(room, async () => {
+    stop() {
+      for (const [room, position] of positions) {
+        if (position.directory !== directory) continue
+        positions.delete(room)
+        const cached = live.get(position.seats)
+        // Queued requests can already hold a reference to this document.
+        if (cached) cached.doc.ops = []
+      }
+    },
+    prune: (room: RoomKey, notify?: (event: PresenceEvent) => Promise<void>) => {
+      stamp(room)
+      return serial(room, async () => {
         const { at } = stamp(room, !!notify)
         if (notify) await notify({ room, ...at })
         const ids = editors.get(room)
@@ -257,7 +297,8 @@ export function summaryDrafts(
         else editors.delete(room)
         const draft = await load(room)
         if (draft && !draft.stored.sent) await announce(room, draft)
-      }),
+      })
+    },
     snapshot: (room: RoomKey) =>
       serial(room, async () => {
         const draft = await load(room)

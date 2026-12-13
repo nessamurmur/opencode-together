@@ -41,7 +41,13 @@ function hold(server: Server, where: "save" | "summary" | "chat") {
       return scan(options)
     }
   }
-  return { entered: entered.promise, release: resume.resolve }
+  return {
+    async waitForPause(call: Promise<unknown>) {
+      const paused = await Promise.race([entered.promise.then(() => true), call.then(() => false)])
+      expect(paused).toBe(true)
+    },
+    release: resume.resolve,
+  }
 }
 
 class Room {
@@ -131,7 +137,7 @@ class Room {
         if (this.gate) this.early = true
       })
       this.joins.push(snapshot)
-      if (delay) await this.gate.entered
+      if (delay) await this.gate.waitForPause(joining)
     } else await snapshot()
   }
 
@@ -150,7 +156,7 @@ class Room {
     if (delay) this.gate = hold(this.server, "summary")
     const leaving = this.server.leave(this.seats[name])
     if (delay) {
-      await this.gate?.entered
+      await this.gate?.waitForPause(leaving)
       expect(this.model.emitPresence()).toBe(true)
     }
     await this.queue(leaving, (reply) => {
@@ -203,7 +209,7 @@ class Room {
       return
     }
     if (delay === "save") expect(m.reply("edit", "A")).toBe("accepted")
-    if (delay) await this.gate?.entered
+    if (delay) await this.gate?.waitForPause(reply)
     await this.queue(reply, (value) => {
       const status = delay === "save" ? "accepted" : m.reply(method, "A")
       if (status === "accepted") {
@@ -274,6 +280,23 @@ test("lifetime reuse during a delayed cleanup read", async () => {
   r.check()
 })
 
+test.each(["fresh module", "cached entry"])(
+  "an edit admitted before reload cannot restore history (%s)",
+  async (entry) => {
+    await using r = await start()
+    await r.request("edit")
+    r.check()
+    const pending = r.request("edit")
+    // Let the queued request read the live document, then stop before it checks the roster.
+    await Promise.resolve()
+    await r.reload(entry === "fresh module")
+    await pending
+    r.check()
+    await r.request("catchUp")
+    r.check()
+  },
+)
+
 test("unbounded retention after join/leave cycles and unused-room snapshots", async () => {
   const server = await startRoom(0)
   const before = positions.size
@@ -287,6 +310,15 @@ test("unbounded retention after join/leave cycles and unused-room snapshots", as
   } finally {
     await server.stop()
   }
+})
+
+test("an idle room forgets its empty cursor once the last leave drains", async () => {
+  await using r = await start()
+  await r.leave("A")
+  r.check()
+  r.model.forgetIdle()
+  r.snapshot(await r.server.snapshot(r.id))
+  r.check()
 })
 
 test("owner entries never exceed active rooms", () =>
@@ -346,6 +378,24 @@ test("queued catch-up after expiry without a draft returns draft_sent", async ()
   r.check()
 })
 
+test("a successful retry commits silently if the last seat expires during the save", async () => {
+  await using r = await start()
+  const { storage } = r.server
+  const { set } = storage
+  storage.set = async () => {
+    throw new Error("save failed")
+  }
+  await expect(r.edit()).rejects.toThrow("save failed")
+  storage.set = set
+  r.check()
+  r.seq = 0
+  await r.request("edit", "save")
+  await r.request("catchUp")
+  r.expire(15_000)
+  await r.release()
+  r.check()
+})
+
 test("Send rejects expiry during draft load without prompting or marking the draft sent", async () => {
   const prompts: string[] = []
   await using r = await start(true, async ({ text }) => {
@@ -394,7 +444,8 @@ const machine: hegel.stateful.StateMachine<Room> = {
       return r.request("edit", "save")
     },
     delayCleanup: (tc, r) => {
-      tc.assume(!r.gate && !r.model.sent && r.model.seats.size === 1 && r.model.seats.has("A"))
+      // An expired but unswept seat can still keep the document cached, skipping the read.
+      tc.assume(!r.gate && !r.model.sent && r.next === 0 && r.model.seats.has("A"))
       return r.leave("A", true)
     },
     release: (tc, r) => {

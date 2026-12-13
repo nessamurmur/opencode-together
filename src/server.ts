@@ -178,6 +178,7 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         await Promise.all(stale.map((entry) => ctx.storage.remove(entry.key)))
       }, chatSweepMs)
       return () => {
+        summaries.stop()
         clearInterval(sweep)
         clearInterval(chatSweep)
       }

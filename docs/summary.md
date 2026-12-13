@@ -27,27 +27,29 @@ const reply = await rpc.update(edit, { location })
 
 The room applies all ranges together or none. When the room merges an edit on an older version, it preserves concurrent insertions. The optional `expectedVersion` condition requires the draft to match that version. If that check fails, the room returns the current draft without editing it.
 
-`send` takes the same seat, `draftID`, and optional `expectedVersion`. If Send wins the race, the room rejects the edit with `draft_sent`. If the edit wins, Send sees the entire change.
+`send` takes the same seat, `draftID`, and optional `expectedVersion`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent. If Send commits first, the room rejects a new edit with `draft_sent`. If the edit commits first, Send sees the entire change.
 
 ## Committed edits
 
 Summary and presence events, room snapshots, and catch-up replies carry a room lifetime ID (`lifetime`) and an `order` within that lifetime. Each summary event includes the full draft. Every draft snapshot includes its `version`.
 
+Only events in an occupied room advance the order. Reloading the plugin or losing the last seat starts a new lifetime. If all seats expire between the presence event and the join snapshot, the snapshot has a new lifetime at order zero. Once an empty room has no queued work, a later snapshot can have a fresh ID.
+
 Each live or replayed `op` includes the writer, the draft's `previousVersion` immediately before the edit, the resulting `version`, and the effective UTF-16 `ranges`. The operation also includes `seq` and `requestID` when supplied. All listeners see `requestID`.
 
-Replays of committed edits add no operations. If a save failed before committing, a successful retry applies the edit and emits its operation. Rejected edits, missed conditions, and no-ops add no operations.
+Replays of committed edits add no operations. A retry after a failed save can commit without a live event. If the lifetime changes during the save, the server suppresses the old operation and excludes it from replay. Rejected edits, missed conditions, and no-ops add no operations.
 
 If storage saves an edit but loses the acknowledgement, the server releases the room queue without a recovery read. The edit can have no live event and leave no gap in `order`. The next operation's `previousVersion` still identifies the saved version.
 
 ## Catch-up
 
-`rpc.catchUp({ ...seat, draftID, version }, { location })` reads the lifetime, order, roster, and operations together. While the room retains the history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. Otherwise the server returns a snapshot with the current members.
+`rpc.catchUp({ ...seat, draftID, version }, { location })` reads the lifetime, order, roster, and operations together. For a live draft with retained history after `version`, the reply contains those operations in order, the current draft ID, version, editors, and members. If the draft exists but the history is incomplete, the reply contains a snapshot with the current members.
 
 The room keeps up to 64 edits in memory, including legacy writes, separate from retry replies. A failed save, a lost storage acknowledgement, a plugin reload, or loss of the last seat clears that history. Losing the RPC reply after storage acknowledges the save leaves the history intact.
 
-After a restart, catch-up returns a snapshot. Replay resumes with the first new edit. A sent or replaced draft or an unknown version also yields a snapshot. If the room has no draft, the server returns `draft_sent`.
+After a restart, catch-up for an existing draft returns a snapshot until a new edit starts the replay history. A sent or replaced draft or an unknown version also yields a snapshot. If the room has no draft, the server returns `draft_sent`.
 
-The server authenticates the caller before queuing catch-up. It checks the live roster when it assigns the reply's lifetime and order. If the roster is empty at that step, the reply is a snapshot for the new lifetime at order zero with no members or editors. If the roster is nonempty and the caller has no seat, the server returns `not_member`.
+The server authenticates the caller before queuing catch-up. It checks the live roster when it assigns the reply's lifetime and order. If the roster is empty at that step, an existing draft gives a snapshot at order zero with no members or editors. Without a draft the reply is `draft_sent`. If the roster is nonempty and the caller has no seat, the server returns `not_member`.
 
 ## Retry replies
 

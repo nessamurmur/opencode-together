@@ -54,9 +54,10 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `invite.test.ts`                   | well-formed IPs classify as Node's `BlockList` says; plain HTTP to a public or unknown address needs `--insecure`                                                                                 |
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
-| `summary-delivery.test.ts`         | Expiry, joins and reloads at authentication, queue waits, draft loads and roster reads keep events and replies in one lifetime with the current order and roster.                                 |
+| `summary-delivery.test.ts`         | At authentication, queue waits, loads and roster reads, compare events and replies to the roster and order at each stamp.                                                                         |
+| `summary-conformance.test.ts`      | Hegel drives the real handlers through reloads and delayed reads and saves. Compare every event and reply with Lifetime.tla and bound owner entries by active rooms.                              |
 | `summary-ops.test.ts`              | Catch-up returns up to 64 edits from one lifetime or a snapshot, even during expiry. `previousVersion` exposes silent misses.                                                                     |
-| `summary-lifetimes.test.ts`        | Catch-up never replays edits from an earlier lifetime. At reply time, an expired caller gets `not_member` with a nonempty roster or an order-zero snapshot with an empty roster.                  |
+| `summary-lifetimes.test.ts`        | Catch-up never replays edits from an earlier lifetime. A caller who loses their seat during the draft load while another seat remains gets `not_member`.                                          |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries after HTTP 503 replay while the reply is retained. The draft keeps 64 replies.                                                                            |
 | `invite-choice.test.ts`            | an invite opens a safe address whenever one is listed, and redeems its code on that same server; a refusal names no address or code                                                               |
 | `vm.test.ts`                       | On each available VM backend, check command output, exit codes and readiness after each command.                                                                                                  |
@@ -116,13 +117,15 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-Summary and presence events, room snapshots, and [catch-up replies](../../../docs/summary.md#catch-up) carry a lifetime ID and order. Every draft snapshot includes its version. Live and replayed operations include `previousVersion`, even after a silent save. Catch-up returns the operations after the requested version while retained, otherwise a snapshot. Restart clears the 64-edit memory log. This change does not alter Send or editor departure.
+Run `bun test tests/property/summary-conformance.test.ts` to compare the handlers with [Lifetime.tla](../../../tla/Lifetime.tla). Presence and summary events advance the order in occupied rooms. Replies read that order. If the last seat expires between presence and the join reply after reload, the reply has a new lifetime at order zero. An idle empty room can forget its lifetime after the queue drains.
 
-Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. At the step that stamps an authenticated catch-up reply, an empty roster gives a snapshot for the new lifetime at order zero. If the roster is nonempty and the caller has no seat, the reply is `not_member`. After reload, the first presence event and join reply share a new lifetime.
+Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. For an authenticated [catch-up](../../../docs/summary.md#catch-up), an empty roster at reply time gives an order-zero snapshot if a draft exists, otherwise `draft_sent`. A nonempty roster without the caller gives `not_member`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent.
+
+The server keeps up to 64 operations in memory. A reload or loss of the last seat clears the history. An edit that commits across that boundary has no live or replayed operation. Each live or replayed operation carries `previousVersion`.
 
 A lost storage acknowledgement clears operation history. A lost RPC reply leaves it intact. In both cases, the server replays the same committed sequenced edit's reply while retained. After eviction, the retry returns `request_expired`. Run `bun test test/summary-delivery.test.ts -t "a lost edit acknowledgement"` to check that the server releases the queue without a recovery read. The test forces 500 consecutive summary reads to fail, then allows the normal draft load on retry.
 
-Check all ten replay mutants. The last reads the lifetime before the queue owner handles a reload. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
+Check all thirteen server mutants. Apply one change per scratch copy after `bun install --frozen-lockfile`. Each must fail its test. For this group, run `bun test tests/property/summary-*.test.ts -t "pattern"` with the pattern in the comment.
 
 ```sh
 sed -i 's/\.slice(-MAX_OPS)//' src/shared-text.ts # live log never
@@ -136,8 +139,11 @@ sed -i '/if (!members.includes(seat.member)/d' src/summary-draft.ts # waiting fo
 sed -i 's/const ops = seats && cached?.doc.ops/const ops = cached?.doc.ops/' src/summary-draft.ts # expiry during catch-up
 sed -i '/await emit({ room, .*summary, .*op/i\    if (op) { op = { ...op }; delete op.previousVersion }' src/summary-draft.ts # silent miss
 sed -i 's/(!op || op === ops?.at(-1))/true/' src/summary-draft.ts # delayed saves never emit
-sed -i '/const { at } = stamp(room, !!notify)/i\        const stale = positions.get(room)?.cursor
+sed -i '/^    prune:/a\      const stale = positions.get(room)?.cursor
   /const { at } = stamp(room, !!notify)/a\        if (stale) at.lifetime = stale.lifetime' src/summary-draft.ts # join after plugin reload
+sed -i '/^    prune:/,/return serial/{ /^      stamp(room)$/d; }' src/summary-draft.ts # lifetime reuse during
+sed -i 's/ && positions.get(room) === saving//' src/summary-draft.ts # reload race with a held
+sed -i '/^      positions.delete(room)$/d' src/summary-draft.ts # owner entries never
 ```
 
 ## Keeping this skill true

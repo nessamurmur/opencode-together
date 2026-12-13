@@ -311,5 +311,8 @@ test("queued catch-up returns a snapshot if a newcomer joins and leaves during t
   expect(reply).toMatchObject({ order: 0, members: [], summary: { text: "X", editors: [] } })
   expect(reply.lifetime).not.toBe(d.ada.lifetime)
   await Promise.all([entering, leaving])
-  expect(await d.snapshot(d.room)).toMatchObject(reply)
+  const { lifetime, ...facts } = reply
+  const idle = await d.snapshot(d.room)
+  expect(idle).toMatchObject(facts)
+  expect(idle.lifetime).not.toBe(lifetime)
 })

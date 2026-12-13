@@ -66,6 +66,14 @@ Reload ==
     /\ seats # {} /\ ChangeSeats(seats, TRUE)
     /\ UNCHANGED <<fresh, pending, joining, method, phase, saving, text>>
 
+\* Once the last seat and queued work are gone there is no owner to
+\* remember the empty cursor. A later snapshot starts at order zero.
+\* A join can still be reading chat before it queues that snapshot.
+ForgetIdle ==
+    /\ seats = {} /\ ~pending /\ saving = 0 /\ phase \in {"idle", "done"}
+    /\ ChangeSeats({}, TRUE)
+    /\ UNCHANGED <<fresh, pending, joining, method, phase, saving, text>>
+
 \* An empty room has no live event stream. Its snapshot stays at zero.
 Emit(kind, status, source) ==
     LET event == kind \in {"presence", "summary"} /\ seats # {}
@@ -131,7 +139,7 @@ EditReply ==
     /\ UNCHANGED <<seats, fresh, pending, joining, method, saving, text, history, changes>>
 
 Next ==
-    \/ Join \/ (\E m \in seats : Leave(m)) \/ Heartbeat \/ Expire \/ Reload
+    \/ Join \/ (\E m \in seats : Leave(m)) \/ Heartbeat \/ Expire \/ Reload \/ ForgetIdle
     \/ EmitPresence \/ JoinReply \/ DelaySave \/ ReleaseSave
     \/ Request("catchUp") \/ Request("edit") \/ Authenticate \/ Dequeue
     \/ ReadRoster \/ EmitReply \/ EditReply \/ UNCHANGED vars

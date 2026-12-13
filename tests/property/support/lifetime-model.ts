@@ -20,7 +20,7 @@ export class Lifetime {
 
   // ChangeSeats, Reset and Clear
   changeSeats(next: Map<string, number>, reload = false) {
-    if (reload || !next.size !== !this.seats.size) {
+    if (reload || (next.size === 0) !== (this.seats.size === 0)) {
       this.life++
       this.order = 0
       this.history = []
@@ -55,6 +55,12 @@ export class Lifetime {
 
   // Reload
   reload() {
+    this.changeSeats(this.seats, true)
+  }
+
+  // ForgetIdle, only after the driver drains the queue of an empty room
+  forgetIdle() {
+    if (this.seats.size || this.saving) throw new Error("Room still active")
     this.changeSeats(this.seats, true)
   }
 
