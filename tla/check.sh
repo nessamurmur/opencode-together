@@ -23,6 +23,14 @@ MUTANTS=(
   "SummaryMutantSender.cfg SenderShownToEveryClient"
   "SummaryMutantLate.cfg NoEditLostSilently"
   "SummaryMutantOpen.cfg OneLiveDraftPerRoom"
+  "LifetimeMutantStamp.cfg I1CurrentStamp"
+  "LifetimeMutantOrder.cfg I2OrderResets"
+  "LifetimeMutantHistory.cfg I3OneLifetime"
+  "LifetimeMutantStatus.cfg I4RosterStatus"
+  "LifetimeCurrentQueue.cfg I4RosterStatus"
+  "LifetimeCurrentJoin.cfg I3OneLifetime"
+  "LifetimeCurrentCopy.cfg I5StableOwner"
+  "LifetimeMutantCopy.cfg I5StableOwner"
 )
 
 command -v java >/dev/null || { echo "check.sh needs Java 11 or later on PATH" >&2; exit 1; }
@@ -59,9 +67,9 @@ tlc() {
 
 check_spec() {
   local cfg module
-  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg; do
-    module=Room.tla
-    if [[ $cfg == Summary.cfg ]]; then module=Summary.tla; fi
+  for cfg in Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg; do
+    module=${cfg%.cfg}.tla
+    if [[ $cfg == Room* ]]; then module=Room.tla; fi
     echo "== $module with $cfg"
     tlc "$module" "$cfg" || {
       echo "FAIL: TLC found a room rule broken with $cfg. The trace above is the shortest path to it." >&2
@@ -76,6 +84,7 @@ check_mutant() {
   for mutant in "${MUTANTS[@]}"; do
     read -r cfg rule <<<"$mutant"
     module=${cfg%%Mutant*}Mutant.tla
+    if [[ $cfg == LifetimeCurrent* ]]; then module=LifetimeCurrent.tla; fi
     echo "== Mutant: $module with $cfg, expecting $rule violated"
     status=0
     out=$(tlc "$module" "$cfg" 2>&1) || status=$?
