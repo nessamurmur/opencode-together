@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: eight passing runs, then 25 mutants that must fail
+tla/check.sh          # everything: eight passing runs, then 26 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. The other four runs and 21 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
