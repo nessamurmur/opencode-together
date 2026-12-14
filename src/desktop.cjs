@@ -2693,9 +2693,50 @@ function advances(current, next) {
   }
   return !("kind" in next) || catchesUp(current, next);
 }
+function verifiedCounts() {
+  const drafts = new Map;
+  return (points) => {
+    const batch = new Map;
+    for (const { draftID, version, order, count } of points) {
+      if (draftID === null || version === null)
+        continue;
+      if (count === 0 !== (version === ""))
+        return false;
+      const known = drafts.get(draftID);
+      let added = batch.get(draftID);
+      if (!added) {
+        added = { orderMinusCount: known?.orderMinusCount ?? order - count, counts: new Map, versions: new Map };
+        batch.set(draftID, added);
+      }
+      if (added.orderMinusCount !== order - count)
+        return false;
+      const priorCount = known?.counts.get(version) ?? added.counts.get(version);
+      const priorVersion = known?.versions.get(count) ?? added.versions.get(count);
+      if (priorCount !== undefined && priorCount !== count)
+        return false;
+      if (priorVersion !== undefined && priorVersion !== version)
+        return false;
+      added.counts.set(version, count);
+      added.versions.set(count, version);
+    }
+    for (const [id, added] of batch) {
+      const known = drafts.get(id);
+      if (!known) {
+        drafts.set(id, added);
+        continue;
+      }
+      for (const [version, count] of added.counts) {
+        known.counts.set(version, count);
+        known.versions.set(count, version);
+      }
+    }
+    return true;
+  };
+}
 function followSummary(credentials, transport) {
   const seat = summarySeat(credentials);
   const { room, protocol } = seat;
+  const remember = verifiedCounts();
   const listeners = new Set;
   const hints = new Map;
   let current;
@@ -2726,6 +2767,43 @@ function followSummary(credentials, transport) {
     arm(backoff, () => void read(method));
     backoff = Math.min(backoff * 2, 5000);
   }
+  function verify(pending, outcome) {
+    if (phase === "disposed" || pending.request.room !== room)
+      return false;
+    const value = decodeSummary("outcome", room, outcome);
+    if (!value || value.status === "unknown")
+      return false;
+    const { proof } = value;
+    const head = current?.cursor;
+    if (!head || proof.streamID !== head.streamID || !belongs(pending, proof))
+      return false;
+    const ahead = proof.offset > head.offset;
+    const orderGap = ahead ? proof.order - head.order : head.order - proof.order;
+    const offsetGap = Math.abs(proof.offset - head.offset);
+    if (orderGap < 0 || orderGap > offsetGap)
+      return false;
+    if (ahead && (proof.kind === "edit" ? orderGap === 0 : orderGap === offsetGap))
+      return false;
+    if (proof.draftID !== head.draftID && (ahead || orderGap === offsetGap || orderGap < head.count))
+      return false;
+    const { cursor, request } = pending;
+    const edits = proof.order - cursor.order;
+    const offsets = proof.offset - cursor.offset;
+    if (edits < 0 || edits > offsets)
+      return false;
+    if (proof.kind === "edit") {
+      if (edits !== 1 || "previousVersion" in proof && proof.previousVersion !== request.expectedVersion)
+        return false;
+    } else {
+      if (edits === offsets)
+        return false;
+      if ((proof.kind === "noop" || proof.kind === "freeze") && edits !== 0)
+        return false;
+      if (proof.kind === "condition" && edits === 0)
+        return false;
+    }
+    return remember([cursor, proof]);
+  }
   async function read(method) {
     if (phase === "disposed")
       return;
@@ -2750,6 +2828,9 @@ function followSummary(credentials, transport) {
     if (!next || current && !advances(current, next))
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
+    const records = "records" in next ? next.records : [];
+    if (!remember([floor, ...records, cursor]))
+      return retry(method);
     if (!summary || closed(cursor)) {
       return method === "open" ? retry(method) : open();
     }
@@ -2818,6 +2899,7 @@ function followSummary(credentials, transport) {
   watch("open");
   return {
     state: () => structuredClone(current),
+    verify,
     writable() {
       if (phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy)
         return;
