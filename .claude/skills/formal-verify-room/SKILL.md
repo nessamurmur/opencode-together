@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: nine passing runs, then 33 mutants that must fail
+tla/check.sh          # everything: 11 passing runs, then 51 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -42,7 +42,14 @@ Each run prints `Model checking completed. No error has been found.`, each mutan
 | `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
 | `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | varies          | 3–8   | ~1 s  |
 
-The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
+The retry model uses two seats, two drafts and up to four requests. Each seat can use sequence numbers 1 through 3. With two workers and a 2 GB heap, expect these results.
+
+| Config                | Record / reply limits | Distinct states | Depth |
+| --------------------- | --------------------- | --------------- | ----- |
+| `RetryEvidence21.cfg` | 2 / 1                 | 350,219         | 17    |
+| `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
+
+If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
 ## The rules
 
@@ -69,6 +76,15 @@ The whole script takes about 80 s. If a count changes and you did not mean to ch
 `TypeOK` runs in every safety config and only checks that variables have the shapes the model expects.
 
 Two constants switch parts of the model on, so each config pays only for what it checks: `StopRaces` (the close-while-joining path) and `ShowChat` (each client's view). With `ShowChat = FALSE` every view stays empty and `ChatShownOnce`/`ChatShownInSendOrder` hold trivially, so list them only in a config with `ShowChat = TRUE`.
+
+### Retry evidence
+
+- `UniqueDecision`, `IdentityBinding` and `NoSeatAlias` check one decision per key, its stored identity and the seat that receives a retry result.
+- `FingerprintBinding` checks changed inputs for conflict. An identical retry gets the original reply while retained and historical proof after reply eviction if other evidence survives.
+- `LookupAgreement` compares tuple and ID lookups with records, replies and the latest Send pin derived from durable history.
+- `HorizonCorrect` checks the oldest remaining reply's log length after eviction, monotonicity within a draft and rejection of bases below the horizon. `NoFalseRefusal` catches premature expiry and stale refusals at or above the horizon.
+- `ReloadPreservesEvidence` checks memory and ceilings after recovery. `LostReplyDurable` checks that dropping an RPC reply preserves the stored effect and evidence.
+- `ResolveAgreement` checks proof before fencing and unknown results with a barrier. A miss alone cannot authorize resubmission. Replay must cover the interval from before dispatch through the barrier and exclude the key. `FenceIrreversible` forbids both a fence and a successful edit for the same key.
 
 ## Read a failure
 
@@ -115,6 +131,8 @@ A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped i
 
 The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (restart after a lost ack keeps the pre-save view and drops the saved edit → `RestartPreservesA`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`), `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`), `EditLogMutantPresenceVersion.cfg` (presence advances the version → `CheckpointFloor`) and `EditLogMutantDuplicateDelta.cfg` (a retry of a held delta is appended again → `Complete`).
 
+`StaleAtHorizon` rejects the oldest allowed base after eviction. `DraftSentFirst` returns `draft_sent` for a covered sequence with no evidence on the active frozen or closed draft. The caller should get `request_expired`. `NoFalseRefusal` must catch both mutants.
+
 ## Coverage record
 
 Synced with `src/` at commit `2ec5799` (`main`).
@@ -137,11 +155,14 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
 | `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`tla/EditLog.tla`)                                                     |
+| `Submit`, `Resolve`, `RPC`, `Lifecycle`, `Reload`          | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact.                   |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
 Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
 
 ## What the model leaves out
+
+The retry model fixes one room and protocol. It uses representative normalized ranges, counts edits for versions and keeps the latest Send proof through replacement. It abstracts away byte recovery, release changes, permissions and prompt delivery.
 
 - It checks the model, not the TypeScript. A code change the model does not mirror is unchecked until someone updates the model.
 - `history` scans, retains and removes across several `await`s; the model makes each `history` call one step. `join` and `snapshot` are one step each.
