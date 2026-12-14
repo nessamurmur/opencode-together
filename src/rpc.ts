@@ -79,6 +79,7 @@ export type ChatMessage = {
 }
 
 export type Summary = {
+  readonly logged?: true
   readonly editors: readonly Member[]
   readonly draftID: string
   readonly version: string
@@ -241,7 +242,7 @@ export const Together = Rpc.define({
     send: {
       input: { type: "object", properties: conditionalDraft, required: Object.keys(draft) },
       output: object,
-      errors: { ...draftErrors, empty_draft: noData },
+      errors: { ...draftErrors, empty_draft: noData, send_disabled: noData },
     },
     snapshot: { input: { type: "object", properties: logged, required: ["room"] }, output: object, errors: notMember },
   },

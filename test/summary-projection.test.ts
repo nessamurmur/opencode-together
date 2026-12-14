@@ -1,0 +1,114 @@
+import { expect, test } from "bun:test"
+import { type Summary, type SummaryRead, summaryRequestID } from "../src/rpc.ts"
+import { freshRoom, startRoom } from "../tests/property/support/room.ts"
+
+test("only listed rooms project the durable summary for terminal clients", async () => {
+  const room = freshRoom()
+  const other = `${room}-other`
+  const prior = process.env.OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS
+  const prompts: string[] = []
+  process.env.OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS = `${freshRoom()}, ${room}`
+  const server = await startRoom(0, async ({ text }) => void prompts.push(text))
+  if (prior === undefined) delete process.env.OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS
+  else process.env.OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS = prior
+  const { call, events, storage } = server
+  try {
+    const ada = await server.join(room, "Ada")
+    const bo = await server.join(room, "Bo")
+    const { draftID, version, logged } = (await call("open", ada)) as Summary
+    expect(logged).toBe(true)
+    const after = ((await call("snapshot", { room, protocol: "v2" })) as SummaryRead).cursor
+    expect(await call("open", bo)).toMatchObject({ logged: true, editors: [{ name: "Ada" }, { name: "Bo" }] })
+    events.length = 0
+    const a = { ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "A" } }
+    const { set } = storage
+    storage.set = async (key, value) => {
+      await set(key, value)
+      throw new Error("lost acknowledgement")
+    }
+    await expect(call("update", a)).rejects.toThrow("lost acknowledgement")
+    storage.set = set
+    const before = structuredClone([...storage.data])
+    const since = () => call("catchUp", { ...bo, draftID, version })
+    const replay = () => call("catchUp", { ...bo, protocol: "v2", after })
+    expect(await replay()).toMatchObject({ kind: "replay", records: [{ protocol: "v1", ranges: [a.diff] }] })
+    expect(await since()).toMatchObject({ ops: [{ previousVersion: "", ranges: [a.diff] }] })
+    expect(await call("update", a)).toMatchObject({ text: "A", logged: true })
+    for (const protocol of ["v1", "v2"])
+      expect(await call("send", { ...ada, draftID, protocol })).toMatchObject({ type: "send_disabled" })
+    expect(prompts).toEqual([])
+    expect(events).toEqual([])
+    expect([...storage.data]).toEqual(before)
+
+    const current = (await server.snapshot(room)).summary
+    expect(current).toMatchObject({ text: "A", logged: true })
+    const b = { ...bo, draftID, version: current?.version, diff: { start: 1, remove: 0, insert: "B" }, seq: 1 }
+    expect(await call("update", b)).toMatchObject({ text: "AB", logged: true, replayed: false })
+    expect(await call("update", b)).toMatchObject({ text: "AB", logged: true, replayed: true })
+    expect(events).toMatchObject([
+      { name: "summary", data: { summary: { text: "AB", logged: true }, op: { seq: 1, ranges: [b.diff] } } },
+    ])
+    const plain = await server.join(other, "Cy")
+    const draft = (await call("open", plain)) as Summary
+    expect(draft.logged).toBeUndefined()
+    await call("update", { ...plain, draftID: draft.draftID, version: "", diff: a.diff })
+    expect(await call("send", { ...plain, draftID: draft.draftID })).toMatchObject({ sentBy: { name: "Cy" } })
+    expect(prompts).toHaveLength(1)
+    expect(storage.data.has(`summary/${other}/`)).toBe(true)
+    expect(storage.data.has(`summary-v2/${other}/0`)).toBe(false)
+    await server.leave(plain)
+    await server.leave(ada)
+    expect(events.at(-1)).toMatchObject({
+      name: "summary",
+      data: { summary: { text: "AB", editors: [{ name: "Bo" }] } },
+    })
+    await server.leave(bo)
+  } finally {
+    await server.stop()
+  }
+})
+
+test("terminal catch-up projects only the edits of the current draft and lifetime", async () => {
+  const room = freshRoom()
+  let enabled = false
+  const server = await startRoom(0, undefined, "home", undefined, { summaryLog: () => enabled })
+  const { call, events } = server
+  try {
+    const ada = await server.join(room, "Ada")
+    const { draftID } = (await call("open", ada)) as Summary
+    const original = (await call("update", {
+      ...ada,
+      draftID,
+      version: "",
+      diff: { start: 0, remove: 0, insert: "A" },
+    })) as Summary
+    enabled = true
+    const bo = await server.join(room, "Bo")
+    expect(bo.summary).toMatchObject({ text: "A", draftID, logged: true })
+    const since = (version: string) => call("catchUp", { ...bo, draftID, version })
+    const edit = {
+      ...bo,
+      draftID,
+      protocol: "v2",
+      version: original.version,
+      seq: 0,
+      requestID: summaryRequestID(draftID, bo.memberID, 0),
+      diff: { start: 1, remove: 0, insert: "B" },
+    }
+    events.length = 0
+    const next = (await call("update", edit)) as Summary
+    expect(events).toMatchObject([
+      { name: "summary", data: { op: { requestID: edit.requestID }, summary: { text: "AB" } } },
+    ])
+    expect(await since("")).toMatchObject({ summary: { text: "AB" } })
+    expect(await since(original.version)).toMatchObject({ ops: [{ ranges: [edit.diff] }] })
+    expect(await since(next.version)).toMatchObject({ ops: [] })
+    await server.reload()
+    expect(await since(original.version)).toMatchObject({ summary: { text: "AB" } })
+    expect(await call("catchUp", { ...bo, draftID: "other", version: "" })).toMatchObject({ summary: { text: "AB" } })
+    await server.leave(ada)
+    await server.leave(bo)
+  } finally {
+    await server.stop()
+  }
+})
