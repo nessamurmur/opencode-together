@@ -32,15 +32,15 @@ CI runs `spec` and `mutant` as two steps of `.github/workflows/tla.yml` (15 minu
 
 Each run prints `Model checking completed. No error has been found.`, each mutant prints `OK: TLC caught the mutant (<Rule> violated).`, and the script exits 0. Counts at the sync commit below; times on a 2-worker run:
 
-| Config                 | Sized for                                                                                   | Distinct states | Depth | Time  |
-| ---------------------- | ------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
-| `Room.cfg`             | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
-| `RoomChat.cfg`         | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
-| `RoomView.cfg`         | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
-| `RoomLiveness.cfg`     | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
-| `RoomMutant*.cfg` (×4) | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
-| `EditLog.cfg`          | durable edit log: saved order, restart and checkpoint replay (capacity 3, up to 4 edits and 6 ops) | 43,831  | 11    | ~1 s  |
-| `EditLogMutant*.cfg` (×5) | each stops at its first violation                                                        | under 1,700     | 3–7   | ~1 s  |
+| Config                    | Sized for                                                                                          | Distinct states | Depth | Time  |
+| ------------------------- | -------------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
+| `Room.cfg`                | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on        | 460,276         | 20    | ~15 s |
+| `RoomChat.cfg`            | chat storage: 1 room, 4 messages against a cap of 3                                                | 641,639         | 25    | ~25 s |
+| `RoomView.cfg`            | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                              | 428,207         | 28    | ~11 s |
+| `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                        | 52,481          | 16–17 | ~25 s |
+| `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                                  | under 1,000     | 4–8   | ~1 s  |
+| `EditLog.cfg`             | durable edit log: saved order, restart and checkpoint replay (capacity 3, up to 4 edits and 6 ops) | 43,831          | 11    | ~1 s  |
+| `EditLogMutant*.cfg` (×5) | each stops at its first violation                                                                  | under 1,700     | 3–7   | ~1 s  |
 
 The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -60,11 +60,11 @@ The whole script takes about 80 s. If a count changes and you did not mean to ch
 | `ChatShownOnce`                  | View       | A client shows each message once, though it can arrive in a snapshot and again as an event.                             | Repeated messages.                                     |
 | `ChatShownInSendOrder`           | View       | A client shows messages in send order, though two says can send their events in the other order.                        | Clients disagree on the conversation.                  |
 | `SilentMemberRemoved` (liveness) | Liveness   | A member whose client stops beating is eventually removed, unless it reconnects first.                                  | Ghosts stay forever.                                   |
-| `Complete`                     | EditLog    | Every edit delta accepted by a save appears exactly once in the durable state, either in the suffix or the checkpoint. | A saved edit is lost or duplicated.                    |
-| `Gapless`                      | EditLog    | Each record's order equals the edit prefix count, counting from the checkpoint order.                                 | Replay shows the wrong order or gaps.                    |
-| `CheckpointFloor`              | EditLog    | The checkpoint version and order at the floor equal the number of edit deltas folded into it.                         | Replay from the floor starts from the wrong state.       |
-| `CheckpointHead`               | EditLog    | The in-memory head never regresses below the durable head read back from storage.                                     | A restart truncates committed history.                   |
-| `RestartPreservesA`              | EditLog    | Every saved edit survives a restart, even when the save acknowledgement was lost.                                     | A lost-ack edit vanishes after restart.                  |
+| `Complete`                       | EditLog    | Every edit delta accepted by a save appears exactly once in the durable state, either in the suffix or the checkpoint.  | A saved edit is lost or duplicated.                    |
+| `Gapless`                        | EditLog    | Each record's order equals the edit prefix count, counting from the checkpoint order.                                   | Replay shows the wrong order or gaps.                  |
+| `CheckpointFloor`                | EditLog    | The checkpoint version and order at the floor equal the number of edit deltas folded into it.                           | Replay from the floor starts from the wrong state.     |
+| `CheckpointHead`                 | EditLog    | The in-memory head never regresses below the durable head read back from storage.                                       | A restart truncates committed history.                 |
+| `RestartPreservesA`              | EditLog    | Every saved edit survives a restart, even when the save acknowledgement was lost.                                       | A lost-ack edit vanishes after restart.                |
 
 `TypeOK` runs in every safety config and only checks that variables have the shapes the model expects.
 
