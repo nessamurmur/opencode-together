@@ -2746,6 +2746,90 @@ function followSummary(credentials, transport) {
   let backoff = 250;
   let cancel;
   let unsubscribe;
+  let nextSeq = 0;
+  let waiting;
+  let outcome;
+  function writable() {
+    if (waiting || !nat(nextSeq) || phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy)
+      return;
+    if (current.members.some((m) => m.memberID === seat.memberID))
+      return { ...current.cursor };
+  }
+  function update(diff) {
+    const at = writable();
+    const changes = Array.isArray(diff) ? diff : [diff];
+    if (!at || !current?.summary || !ranges(changes) || !changes.length || applyRanges(current.summary.text, changes) === undefined)
+      return false;
+    const client = bindSummary(seat, async (method, input) => {
+      const value = await transport.call(method, input).catch((error) => error);
+      if (waiting === work && value && typeof value === "object" && "type" in value && value.type === "not_member")
+        dispose();
+      return value;
+    });
+    const pending = client.dispatch(at, nextSeq++, changes);
+    const work = { pending };
+    waiting = work;
+    outcome = "pending";
+    let delay = 250;
+    let alarm;
+    function after(ms, run) {
+      work.cancel?.();
+      function fire() {
+        if (waiting === work && alarm === fire && !work.result)
+          run();
+      }
+      alarm = fire;
+      work.cancel = (transport.schedule ?? schedule)(ms, fire);
+      return fire;
+    }
+    async function resolve() {
+      const retry = after(1e4, () => {
+        after(delay, resolve);
+        delay = Math.min(delay * 2, 5000);
+      });
+      const result = await client.resolve(pending).catch(() => {
+        return;
+      });
+      if (waiting !== work || alarm !== retry)
+        return;
+      if (!result || result.status !== "unknown" && !verify(pending, result))
+        return retry();
+      work.cancel?.();
+      work.result = result;
+      if (result.status !== "unknown")
+        outcome = result.proof.kind;
+      rebase();
+      for (const listener of listeners)
+        listener();
+    }
+    const check = after(1e4, resolve);
+    pending.reply.then(check, check);
+    return true;
+  }
+  function replay(work, records, head) {
+    const { pending, result } = work;
+    const matches = records.filter((r) => r.protocol === "v2" && r.requestID === pending.request.requestID);
+    const [own] = matches;
+    const known = result?.status === "unknown" ? undefined : result?.proof;
+    if (own) {
+      if (known && (own.offset !== known.offset || own.kind !== known.kind || own.version !== known.version || typeof own.result === "string" && own.result !== known.result))
+        return false;
+      if (matches.length !== 1 || !compatible(pending, own))
+        return false;
+      return own.kind;
+    }
+    if (known)
+      return known.offset <= head.offset ? false : undefined;
+    if (result?.status === "unknown") {
+      const { offset, order } = result.barrier;
+      if (head.offset < offset)
+        return;
+      const through = records.find((r) => r.offset === offset) ?? current?.cursor;
+      return through?.order === order ? "excluded" : false;
+    }
+    if (head.order > pending.cursor.order || head.sendStatus || head.draftID !== pending.cursor.draftID)
+      return "excluded";
+  }
   function arm(ms, run) {
     const attempt = ++readID;
     cancel?.();
@@ -2773,7 +2857,9 @@ function followSummary(credentials, transport) {
     const value = decodeSummary("outcome", room, outcome);
     if (!value || value.status === "unknown")
       return false;
-    const { proof } = value;
+    return compatible(pending, value.proof) && remember([pending.cursor, value.proof]);
+  }
+  function compatible(pending, proof) {
     const head = current?.cursor;
     if (!head || proof.streamID !== head.streamID || !belongs(pending, proof))
       return false;
@@ -2802,7 +2888,7 @@ function followSummary(credentials, transport) {
       if (proof.kind === "condition" && edits === 0)
         return false;
     }
-    return remember([cursor, proof]);
+    return true;
   }
   async function read(method) {
     if (phase === "disposed")
@@ -2829,10 +2915,37 @@ function followSummary(credentials, transport) {
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
     const records = "records" in next ? next.records : [];
+    if (waiting && !records.length && cursor.offset !== current?.cursor.offset) {
+      if (method !== "catchUp")
+        return catchUp();
+      retry(method);
+      if (!waiting.gap) {
+        waiting.gap = true;
+        for (const listener of listeners)
+          listener();
+      }
+      return;
+    }
+    const decision = waiting && replay(waiting, records, cursor);
+    if (decision === false)
+      return retry("catchUp");
     if (!remember([floor, ...records, cursor]))
       return retry(method);
+    if (decision) {
+      waiting?.cancel?.();
+      waiting = undefined;
+      outcome = decision;
+    }
     if (!summary || closed(cursor)) {
       return method === "open" ? retry(method) : open();
+    }
+    if (cursor.draftID !== current?.cursor.draftID)
+      nextSeq = 0;
+    if ("nextSeq" in next)
+      nextSeq = Math.max(nextSeq, next.nextSeq ?? Infinity);
+    for (const r of records) {
+      if (r.protocol === "v2" && r.seat === seat.memberID && r.draftID === cursor.draftID && r.seq !== null)
+        nextSeq = Math.max(nextSeq, r.seq + 1);
     }
     current = { room, protocol, lifetime, members, summary, cursor, floor };
     backoff = 250;
@@ -2890,22 +3003,22 @@ function followSummary(credentials, transport) {
     generation++;
     readID++;
     cancel?.();
+    waiting?.cancel?.();
+    waiting = undefined;
     unsubscribe?.();
     disconnect();
     hints.clear();
     listeners.clear();
   }
-  const disconnect = transport.connected(() => watch("snapshot"));
+  const disconnect = transport.connected(() => watch(current ? "snapshot" : "open"));
   watch("open");
   return {
     state: () => structuredClone(current),
     verify,
-    writable() {
-      if (phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy)
-        return;
-      if (current.members.some((m) => m.memberID === seat.memberID))
-        return { ...current.cursor };
-    },
+    writable,
+    update,
+    outcome: () => outcome,
+    gap: () => waiting?.gap === true,
     subscribe(listener) {
       if (phase !== "disposed")
         listeners.add(listener);

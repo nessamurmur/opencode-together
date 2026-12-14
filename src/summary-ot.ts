@@ -304,7 +304,7 @@ export function bindSummary(credentials: Credentials, call: Call) {
 
 type ReadMethod = "open" | "snapshot" | "catchUp"
 type Transport = {
-  call(method: ReadMethod, input: object): Promise<unknown>
+  call(method: ReadMethod | Parameters<Call>[0], input: object): Promise<unknown>
   subscribe(receive: (name: "record" | "presence" | "summary", data: unknown) => void): () => void
   connected(reconnect: () => void): () => void
   schedule?(ms: number, run: () => void): () => void
@@ -493,6 +493,8 @@ function verifiedCounts() {
   }
 }
 
+type Waiting = { pending: Pending; result?: Value<Methods["resolve"]>; cancel?: () => void; gap?: boolean }
+
 export function followSummary(credentials: Credentials, transport: Transport) {
   const seat = summarySeat(credentials)
   const { room, protocol } = seat
@@ -506,6 +508,106 @@ export function followSummary(credentials: Credentials, transport: Transport) {
   let backoff = 250
   let cancel: (() => void) | undefined
   let unsubscribe: (() => void) | undefined
+  let nextSeq = 0
+  let waiting: Waiting | undefined
+  let outcome: "pending" | "excluded" | Proof["kind"] | undefined
+
+  function writable(): SummaryCursor | undefined {
+    if (
+      waiting ||
+      !nat(nextSeq) ||
+      phase !== "idle" ||
+      !current?.summary ||
+      current.cursor.sendStatus ||
+      current.summary.sentBy
+    )
+      return
+    if (current.members.some((m) => m.memberID === seat.memberID)) return { ...current.cursor }
+  }
+
+  function update(diff: Diff) {
+    const at = writable()
+    const changes = Array.isArray(diff) ? diff : [diff]
+    if (
+      !at ||
+      !current?.summary ||
+      !ranges(changes) ||
+      !changes.length ||
+      applyRanges(current.summary.text, changes) === undefined
+    )
+      return false
+    const client = bindSummary(seat, async (method, input) => {
+      const value = await transport.call(method, input).catch((error: unknown) => error)
+      if (waiting === work && value && typeof value === "object" && "type" in value && value.type === "not_member")
+        dispose()
+      return value
+    })
+    const pending = client.dispatch(at, nextSeq++, changes)
+    const work: Waiting = { pending }
+    waiting = work
+    outcome = "pending"
+    let delay = 250
+    let alarm: () => void
+
+    function after(ms: number, run: () => void) {
+      work.cancel?.()
+      function fire() {
+        if (waiting === work && alarm === fire && !work.result) run()
+      }
+      alarm = fire
+      work.cancel = (transport.schedule ?? schedule)(ms, fire)
+      return fire
+    }
+
+    async function resolve() {
+      const retry = after(10_000, () => {
+        after(delay, resolve)
+        delay = Math.min(delay * 2, 5_000)
+      })
+      const result = await client.resolve(pending).catch(() => undefined)
+      if (waiting !== work || alarm !== retry) return
+      if (!result || (result.status !== "unknown" && !verify(pending, result))) return retry()
+      work.cancel?.()
+      work.result = result
+      if (result.status !== "unknown") outcome = result.proof.kind
+      rebase()
+      for (const listener of listeners) listener()
+    }
+
+    // Even a well-formed acknowledgement can give the wrong decision.
+    const check = after(10_000, resolve)
+    void pending.reply.then(check, check)
+    return true
+  }
+
+  function replay(work: Waiting, records: LogRecord[], head: SummaryCursor) {
+    const { pending, result } = work
+    const matches = records.filter((r) => r.protocol === "v2" && r.requestID === pending.request.requestID)
+    const [own] = matches
+    const known = result?.status === "unknown" ? undefined : result?.proof
+    if (own) {
+      if (
+        known &&
+        (own.offset !== known.offset ||
+          own.kind !== known.kind ||
+          own.version !== known.version ||
+          (typeof own.result === "string" && own.result !== known.result))
+      )
+        return false
+      if (matches.length !== 1 || !compatible(pending, own)) return false
+      return own.kind
+    }
+    if (known) return known.offset <= head.offset ? false : undefined
+    if (result?.status === "unknown") {
+      const { offset, order } = result.barrier
+      if (head.offset < offset) return
+      const through = records.find((r) => r.offset === offset) ?? current?.cursor
+      return through?.order === order ? "excluded" : false
+    }
+    // With complete replay, a peer changing the reviewed version or freezing it rules out any later success.
+    if (head.order > pending.cursor.order || head.sendStatus || head.draftID !== pending.cursor.draftID)
+      return "excluded"
+  }
 
   function arm(ms: number, run: () => void) {
     const attempt = ++readID
@@ -533,7 +635,10 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     if (phase === "disposed" || pending.request.room !== room) return false
     const value = decodeSummary("outcome", room, outcome)
     if (!value || value.status === "unknown") return false
-    const { proof } = value
+    return compatible(pending, value.proof) && remember([pending.cursor, value.proof])
+  }
+
+  function compatible(pending: Pending, proof: Proof) {
     const head = current?.cursor
     if (!head || proof.streamID !== head.streamID || !belongs(pending, proof)) return false
     const ahead = proof.offset > head.offset
@@ -554,7 +659,7 @@ export function followSummary(credentials: Credentials, transport: Transport) {
       if ((proof.kind === "noop" || proof.kind === "freeze") && edits !== 0) return false
       if (proof.kind === "condition" && edits === 0) return false
     }
-    return remember([cursor, proof])
+    return true
   }
 
   async function read(method: ReadMethod) {
@@ -577,9 +682,31 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     if (!next || (current && !advances(current, next))) return retry(method)
     const { lifetime, members, summary, cursor, floor } = next
     const records = "records" in next ? next.records : []
+    if (waiting && !records.length && cursor.offset !== current?.cursor.offset) {
+      if (method !== "catchUp") return catchUp()
+      retry(method)
+      if (!waiting.gap) {
+        waiting.gap = true
+        for (const listener of listeners) listener()
+      }
+      return
+    }
+    const decision = waiting && replay(waiting, records, cursor)
+    if (decision === false) return retry("catchUp")
     if (!remember([floor, ...records, cursor])) return retry(method)
+    if (decision) {
+      waiting?.cancel?.()
+      waiting = undefined
+      outcome = decision
+    }
     if (!summary || closed(cursor)) {
       return method === "open" ? retry(method) : open()
+    }
+    if (cursor.draftID !== current?.cursor.draftID) nextSeq = 0
+    if ("nextSeq" in next) nextSeq = Math.max(nextSeq, next.nextSeq ?? Infinity)
+    for (const r of records) {
+      if (r.protocol === "v2" && r.seat === seat.memberID && r.draftID === cursor.draftID && r.seq !== null)
+        nextSeq = Math.max(nextSeq, r.seq + 1)
     }
     current = { room, protocol, lifetime, members, summary, cursor, floor }
     backoff = 250
@@ -629,21 +756,23 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     generation++
     readID++
     cancel?.()
+    waiting?.cancel?.()
+    waiting = undefined
     unsubscribe?.()
     disconnect()
     hints.clear()
     listeners.clear()
   }
 
-  const disconnect = transport.connected(() => watch("snapshot"))
+  const disconnect = transport.connected(() => watch(current ? "snapshot" : "open"))
   watch("open")
   return {
     state: () => structuredClone(current),
     verify,
-    writable(): SummaryCursor | undefined {
-      if (phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy) return
-      if (current.members.some((m) => m.memberID === seat.memberID)) return { ...current.cursor }
-    },
+    writable,
+    update,
+    outcome: () => outcome,
+    gap: () => waiting?.gap === true,
     subscribe(listener: () => void) {
       if (phase !== "disposed") listeners.add(listener)
       return () => listeners.delete(listener)

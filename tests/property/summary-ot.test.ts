@@ -1109,3 +1109,287 @@ test("ranges split a deletion around the exact peer insertion even when all char
     ])
   }
 })
+
+const a = { start: 0, remove: 0, insert: "A" }
+const b = { start: 1, remove: 0, insert: "B" }
+
+async function answer(wire: ReturnType<typeof link>, method: string, value: unknown) {
+  expect(wire.calls[0]?.method).toBe(method)
+  await respond(wire, value)
+  await Bun.sleep(0)
+}
+
+test("outcome fences a lost A without peer activity and prevents delayed admission", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const start = await d.open(ada)
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, start)
+  expect(client.update(a)).toBe(true)
+  const [lost] = wire.calls.splice(0, 1)
+  expect(client.update(a)).toBe(false)
+  expect(wire.tick()).toBe(5_000)
+  await answer(wire, "catchUp", await d.since(ada, start.cursor))
+  expect(client.writable()).toBeUndefined()
+  expect(wire.tick()).toBe(10_000)
+  const fence = await d.call("resolve", wire.calls[0].input)
+  expect(fence).toMatchObject({ status: "record", proof: { kind: "fence", seq: 0 } })
+  await answer(wire, "resolve", fence)
+  expect(client.writable()).toBeUndefined()
+  await answer(wire, "catchUp", await d.since(ada, start.cursor))
+  expect(client.outcome()).toBe("fence")
+  expect(client.state()?.summary?.text).toBe("")
+  expect(client.update(a)).toBe(true)
+  expect(wire.calls[0].input).toMatchObject({ seq: 1 })
+  lost.reply.resolve(await d.call("update", lost.input))
+  await Bun.sleep(0)
+  expect(client.outcome()).toBe("pending")
+  expect(client.writable()).toBeUndefined()
+  expect((await d.snapshot(ada)).cursor).toMatchObject({ offset: start.cursor.offset + 1, count: 0 })
+  expect(wire.trace.filter((method) => method === "update")).toHaveLength(2)
+  client.dispose()
+})
+
+test("outcome commits AB once across corrupt null, numeric and late replies (seed 73681)", () =>
+  new hegel.Hegel(async (tc) => {
+    const reply = tc.draw(gs.sampledFrom(["null", "numeric", "expired", "conflict", "malformed"]), "reply")
+    const first = tc.draw(gs.sampledFrom(["reply", "replay"]), "first")
+    const follow = tc.draw(gs.booleans(), "desktop") ? desktopFollow : followSummary
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const start = await d.open(ada)
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, start)
+    expect(client.update(a)).toBe(true)
+    const [sent] = wire.calls.splice(0, 1)
+    expect(sent.input).toMatchObject({ version: "", expectedVersion: "", seq: 0, diff: [a] })
+    expect(client.update(b)).toBe(false)
+    const ack = (await d.call("update", sent.input)) as SummaryAck
+    const corrupt = {
+      null: { ...ack, kind: "condition", committedVersion: null, result: { committedVersion: null }, text: "wrong" },
+      numeric: { ...ack, text: "wrong" },
+      expired: { type: "request_expired" },
+      conflict: { type: "request_id_conflict" },
+      malformed: null,
+    }[reply]
+    if (reply === "null" || reply === "numeric") expect(decodeSummary("update", d.room, corrupt)).toBeDefined()
+    const saved = await d.since(ada, start.cursor)
+    if (first === "reply") {
+      sent.reply.resolve(corrupt)
+      await Bun.sleep(0)
+      expect(client.writable()).toBeUndefined()
+      expect(client.update(b)).toBe(false)
+      expect(client.state()?.summary?.text).toBe("")
+      await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+      expect(client.update(b)).toBe(false)
+    } else client.rebase()
+    await answer(wire, "catchUp", saved)
+    expect(client.outcome()).toBe("edit")
+    expect(client.state()?.summary?.text).toBe("A")
+    expect(client.update(b)).toBe(true)
+    if (first === "replay") {
+      sent.reply.resolve(corrupt)
+      await Bun.sleep(0)
+      expect(client.outcome()).toBe("pending")
+    }
+    const version = saved.cursor.version
+    expect(wire.calls[0].input).toMatchObject({ seq: 1, version, expectedVersion: version, diff: [b] })
+    await answer(wire, "update", await d.call("update", wire.calls[0].input))
+    await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+    await answer(wire, "catchUp", await d.since(ada, saved.cursor))
+    expect(client.state()?.summary?.text).toBe("AB")
+    expect(client.writable()?.count).toBe(2)
+    const log = await d.since(ada, start.cursor)
+    if (log.kind !== "replay") throw new Error(log.reason)
+    expect(log.records.map((r) => [r.kind, r.seq])).toEqual([
+      ["edit", 0],
+      ["edit", 1],
+    ])
+    expect(wire.trace.filter((method) => method === "update")).toHaveLength(2)
+    client.dispose()
+  })
+    .settings({ seed: 73681 })
+    .run())
+
+test("outcome keeps both histories of expired XA blocked after a barrier and a reconnect", async () => {
+  for (const own of [true, false]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    const start = await d.open(ada)
+    const wire = link()
+    const client = followSummary(ada, wire)
+    await respond(wire, start)
+    expect(client.update(a)).toBe(true)
+    const sent = wire.calls[0].input
+    if (own) await d.call("update", sent)
+    const base = await d.snapshot(bo)
+    await d.call("update", d.edit(bo, base.cursor, 0, "X"))
+    if (!own) {
+      await d.call("update", d.edit(bo, (await d.snapshot(bo)).cursor, 1, "A", 2))
+      expect(await d.call("update", sent)).toMatchObject({ kind: "condition" })
+    }
+    const xa = await d.snapshot(bo)
+    for (let seq = 3; seq < 259; seq++) await d.call("update", d.edit(bo, xa.cursor, 0, "", seq))
+    const expired = await d.call("update", sent)
+    expect(expired).toMatchObject({ type: "request_expired" })
+    await answer(wire, "update", expired)
+    const unknown = await d.call("resolve", wire.calls[0].input)
+    expect(unknown).toMatchObject({ status: "unknown", admission: "impossible" })
+    await answer(wire, "resolve", unknown)
+    const fallback = await d.since(ada, start.cursor)
+    expect(fallback).toMatchObject({ kind: "snapshot", reason: "expired", summary: { text: "XA" } })
+    await answer(wire, "catchUp", fallback)
+    expect(client.gap()).toBe(true)
+    expect(client.update(a)).toBe(false)
+    wire.reconnect()
+    await answer(wire, "snapshot", await d.snapshot(ada))
+    expect(client.outcome()).toBe("pending")
+    expect(client.state()?.cursor).toEqual(start.cursor)
+    expect(client.writable()).toBeUndefined()
+    expect(client.update(b)).toBe(false)
+    expect(wire.trace.filter((method) => method === "update")).toHaveLength(1)
+    client.dispose()
+  }
+})
+
+test("outcome proves historical A but cannot rebase B across missing ranges", async () => {
+  using d = await commitRoom()
+  const { ada, bo, draftID } = d
+  const start = await d.open(ada)
+  if (typeof start === "string" || !("read" in start)) throw new Error("Missing open")
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, start.read)
+  expect(client.update(a)).toBe(true)
+  const request = { ...d.edit(ada, "", 0, "A", 0), expectedVersion: "" }
+  const result = await d.commit(request)
+  if (typeof result === "string" || !result.record) throw new Error("Missing A")
+  let version = result.record.version
+  for (let i = 0; i < 256; i++) {
+    const edit = await d.commit({
+      ...bo,
+      draftID,
+      protocol: "v1",
+      method: "update",
+      version,
+      diff: { start: 0, remove: 0, insert: i === 0 ? "X" : "" },
+    })
+    if (typeof edit === "string" || !edit.record) throw new Error("Missing peer edit")
+    version = edit.record.version
+  }
+  await answer(wire, "update", null)
+  const historical = await d.other.drafts.resolve(ada, request)
+  expect(historical).toMatchObject({ status: "historical", proof: { kind: "edit", version: result.record.version } })
+  await answer(wire, "resolve", historical)
+  expect(client.outcome()).toBe("edit")
+  expect(client.update(b)).toBe(false)
+  const head = await d.open(ada)
+  if (typeof head === "string" || !("read" in head)) throw new Error("Missing head")
+  const { nextSeq, ...read } = head.read
+  expect(read.summary?.text).toBe("XA")
+  expect(read.floor.offset).toBeGreaterThan(start.read.cursor.offset)
+  const expired = { ...read, kind: "snapshot", reason: "expired" }
+  expect(decodeSummary("catchUp", d.room, expired)).toBeDefined()
+  await answer(wire, "catchUp", expired)
+  expect(client.gap()).toBe(true)
+  expect(client.outcome()).toBe("edit")
+  expect(client.state()?.cursor).toEqual(start.read.cursor)
+  expect(client.writable()).toBeUndefined()
+  expect(client.update(b)).toBe(false)
+  expect(wire.trace.filter((method) => method === "update")).toHaveLength(1)
+  client.dispose()
+})
+
+test("outcome requires complete exclusion through the barrier before releasing a skipped key", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const start = await d.open(ada)
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, start)
+  expect(client.update(a)).toBe(true)
+  const early = await d.since(ada, start.cursor)
+  await d.call("update", d.edit(ada, start.cursor, 0, "", 1))
+  await answer(wire, "update", { type: "request_expired" })
+  const barrier = await d.call("resolve", wire.calls[0].input)
+  expect(barrier).toMatchObject({ status: "unknown", admission: "impossible" })
+  await answer(wire, "resolve", barrier)
+  await answer(wire, "catchUp", early)
+  expect(client.update(a)).toBe(false)
+  if (!wire.calls.length) client.rebase()
+  await answer(wire, "catchUp", await d.since(ada, start.cursor))
+  expect(client.outcome()).toBe("excluded")
+  expect(client.writable()).toEqual((await d.snapshot(ada)).cursor)
+  expect(client.update(a)).toBe(true)
+  expect(Reflect.get(wire.calls[0].input, "seq")).toBe(2)
+  client.dispose()
+})
+
+test("outcome retries resolve after a lost fence reply and stops on loss of membership", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, await d.open(ada))
+  expect(client.update(a)).toBe(true)
+  wire.calls.shift()?.reply.reject(new Error("503"))
+  await Bun.sleep(0)
+  const fence = await d.call("resolve", wire.calls[0].input)
+  expect(fence).toMatchObject({ status: "record", proof: { kind: "fence" } })
+  await answer(wire, "resolve", null)
+  expect(client.update(a)).toBe(false)
+  const retry = [...wire.timers].find(([, delay]) => delay === 250)
+  if (!retry) throw new Error("Missing retry")
+  retry[0]()
+  expect(wire.calls[0].method).toBe("resolve")
+  expect(await d.call("resolve", wire.calls[0].input)).toEqual(fence)
+  await d.leave(ada)
+  await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+  expect(wire.timers.size).toBe(0)
+  expect(wire.trace.filter((method) => method === "update")).toHaveLength(1)
+  expect(client.update(a)).toBe(false)
+})
+
+test("outcome refuses a different fingerprint at the same key and waits for matching replay", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const start = await d.open(ada)
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, start)
+  expect(client.update(a)).toBe(true)
+  await answer(wire, "update", await d.call("update", wire.calls[0].input))
+  await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+  const saved = await d.since(ada, start.cursor)
+  if (saved.kind !== "replay") throw new Error(saved.reason)
+  const [own] = saved.records
+  const different = { ...saved, records: [{ ...own, fingerprint: "different" }] }
+  expect(decodeSummary("catchUp", d.room, different)).toBeDefined()
+  await answer(wire, "catchUp", different)
+  expect(client.update(a)).toBe(false)
+  expect(client.state()?.cursor).toEqual(start.cursor)
+  wire.tick()
+  await answer(wire, "catchUp", saved)
+  expect(client.writable()).toEqual(saved.cursor)
+  client.dispose()
+})
+
+test("outcome waits for the seat sequence on a reconnect before the first open returns", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const start = await d.open(ada)
+  const wire = link()
+  const client = followSummary(ada, wire)
+  const [late] = wire.calls.splice(0, 1)
+  await d.call("update", d.edit(ada, start.cursor, 0, "A", 4))
+  wire.reconnect()
+  await answer(wire, "open", await d.open(ada))
+  late.reply.resolve(start)
+  await Bun.sleep(0)
+  expect(client.update(b)).toBe(true)
+  expect(Reflect.get(wire.calls[0].input, "seq")).toBe(5)
+  client.dispose()
+})
