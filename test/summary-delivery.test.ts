@@ -23,6 +23,24 @@ async function session() {
   }
 }
 
+test("the opener stays listed when home reloads during the first draft write", async () => {
+  const home = await startRoom(0)
+  try {
+    const room = freshRoom()
+    const ada = await home.join(room, "Ada")
+    const set = home.storage.set
+    home.storage.set = async (...args) => {
+      await home.reload()
+      await set(...args)
+    }
+    const reply = (await home.call("open", ada)) as Summary
+    const { summary } = await home.snapshot(room)
+    expect([reply, summary].map((draft) => draft?.editors.map((editor) => editor.name))).toEqual([["Ada"], ["Ada"]])
+  } finally {
+    await home.stop()
+  }
+})
+
 test("a delayed or lost save acknowledgement never broadcasts an old edit to a newcomer", async () => {
   for (const lost of [false, true]) {
     await using d = await session()

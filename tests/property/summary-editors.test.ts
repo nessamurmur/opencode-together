@@ -30,7 +30,11 @@ test("summary events and snapshots list each live editor once across joins, leav
       },
     }
     const drafts = summaryDrafts(
-      { storage } as unknown as Plugin.Context,
+      {
+        storage,
+        location: { directory: room },
+        session: { get: async () => ({ location: { directory: room } }) },
+      } as unknown as Plugin.Context,
       presence,
       () => now,
       async (event) => {

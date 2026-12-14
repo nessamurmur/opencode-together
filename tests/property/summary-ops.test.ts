@@ -19,8 +19,8 @@ const point = gs.sampledFrom(["a", "🦊", "e\u0301", "\u0301", "日", "🦊🦊
 const insert = (text: string, start = 0) => ({ start, remove: 0, insert: text })
 
 async function session(count: number, stored?: StorageEntry["value"]) {
-  const server = await startRoom(0, async () => {})
   const room = freshRoom()
+  const server = await startRoom(0, async () => {}, room)
   if (stored) server.storage.data.set(`summary/${room}/`, stored)
   const seats: Seat[] = []
   for (let i = 0; i < count; i++) {
