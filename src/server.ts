@@ -35,12 +35,13 @@ shared[DRAFTS] ??= new WeakMap()
 const drafts = shared[DRAFTS]
 
 export type Options = {
+  readonly summaryLog?: (room: RoomKey) => boolean
   readonly now?: () => number
   readonly sweepMs?: number
   readonly chatSweepMs?: number
 }
 
-export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_600_000 }: Options = {}) {
+export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chatSweepMs = 3_600_000 }: Options = {}) {
   return Plugin.define({
     id: "together",
     async setup(ctx) {
@@ -73,12 +74,24 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
       }
 
       const upgrade = "Upgrade Together to send a version and a range edit."
-      const summaries = summaryDrafts(ctx, presence, now, (event) => registration.events.emit("summary", event))
+      const summaries = summaryDrafts(
+        ctx,
+        presence,
+        now,
+        (event) => registration.events.emit("summary", event),
+        summaryLog,
+      )
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
         room,
         messages: await history(room),
         ...(await summaries.snapshot(room)),
+      })
+
+      const logged = (input: unknown) => (input as { protocol?: string }).protocol === "v2"
+      const snapshotLog = async (room: RoomKey) => ({
+        messages: await history(room),
+        ...(await summaries.snapshotLog(room)),
       })
 
       const announce = (room: RoomKey) => summaries.prune(room, (event) => registration.events.emit("presence", event))
@@ -94,11 +107,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
         ...(await (await import("./bots/server.ts")).setupBots(ctx, post, canPrompt)),
         join: async (input) => {
           const { room, name } = input as { room: RoomKey; name?: string }
+          if (logged(input)) await summaries.activate(room)
           const seat = join(presence, room, name, now())
           const seats = presence.get(room)
           if (seats?.size === 1) drafts.delete(seats)
           await announce(room)
-          return { ...(await snapshot(room)), memberID: seat.member.memberID, secret: seat.secret } satisfies Joined
+          const credentials = { memberID: seat.member.memberID, secret: seat.secret }
+          if (logged(input)) return { ...(await snapshotLog(room)), ...credentials }
+          return { ...(await snapshot(room)), ...credentials } satisfies Joined
         },
         leave: async (input) => {
           const credentials = input as Credentials
@@ -147,6 +163,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
             ? error(result, "Check the ranges and base version. Identified edits require a valid sequence number")
             : result
         },
+        outcome: async (input, { error }) => {
+          const result = await summaries.query("outcome", input)
+          return typeof result === "string" ? error(result, "Check the seat and request key") : result
+        },
+        resolve: async (input, { error }) => {
+          const result = await summaries.query("resolve", input)
+          return typeof result === "string" ? error(result, "Check the seat and original request") : result
+        },
         send: async (input, { error }) => {
           const result = await summaries.act("send", input)
           if (result === "not_member") return error(result, "Not in this room; join again")
@@ -158,14 +182,14 @@ export function createPlugin({ now = Date.now, sweepMs = 1_000, chatSweepMs = 3_
           if (memberID !== undefined || secret !== undefined) {
             const seat = memberID && secret && authenticate(presence, { room, memberID, secret }, now())
             if (!seat) return error("not_member", "Not in this room; join again")
-            const result = await snapshot(room)
+            const result = logged(input) ? await snapshotLog(room) : await snapshot(room)
             if (!result.members.includes(seat.member)) return error("not_member", "Not in this room; join again")
             // The bot RPC only needs permission to prompt. Keep the seat secret in the room client.
             const botKey = botKeys.get(seat) ?? randomUUID()
             botKeys.set(seat, botKey)
             return { ...result, botGrant: { room, memberID, botKey } }
           }
-          return snapshot(room)
+          return logged(input) ? snapshotLog(room) : snapshot(room)
         },
       })
 
