@@ -2733,6 +2733,83 @@ function verifiedCounts() {
     return true;
   };
 }
+function residual(length, batches) {
+  let pieces = [{ start: 0, length }];
+  for (const batch of batches) {
+    const next = [];
+    let index = 0;
+    let base = 0;
+    let position = 0;
+    const advance = (end, keep) => {
+      while (position < end && index < pieces.length) {
+        const piece = pieces[index];
+        const from = position - base;
+        const to = Math.min(piece.length, end - base);
+        if (keep)
+          next.push(typeof piece === "string" ? piece.slice(from, to) : { start: piece.start + from, length: to - from });
+        position = base + to;
+        if (to === piece.length) {
+          base = position;
+          index++;
+        }
+      }
+    };
+    for (const { start, remove, insert } of batch) {
+      advance(start, true);
+      advance(start + remove, false);
+      const last = next.at(-1);
+      if (typeof last === "string")
+        next[next.length - 1] = last + insert;
+      else if (insert)
+        next.push(insert);
+    }
+    advance(Infinity, true);
+    pieces = next;
+  }
+  const edits = [];
+  let start = 0;
+  let insert = "";
+  for (const piece of [...pieces, { start: length, length: 0 }]) {
+    if (typeof piece === "string") {
+      insert += piece;
+      continue;
+    }
+    if (insert || piece.start > start)
+      edits.push({ start, remove: piece.start - start, insert });
+    start = piece.start + piece.length;
+    insert = "";
+  }
+  return edits;
+}
+function splitBatches(edits) {
+  const batches = [[]];
+  let batch = batches[0];
+  let remaining = 65536;
+  let shift = 0;
+  let delta = 0;
+  for (const edit of edits) {
+    const points = [...edit.insert];
+    let remove = edit.remove;
+    let offset = 0;
+    do {
+      if (!remaining) {
+        shift += delta;
+        delta = 0;
+        remaining = 65536;
+        batch = [];
+        batches.push(batch);
+      }
+      const insert = points.slice(offset, offset + remaining).join("");
+      batch.push({ start: edit.start + shift + edit.remove - remove, remove, insert });
+      delta += insert.length - remove;
+      remove = 0;
+      const used = Math.min(remaining, points.length - offset);
+      offset += used;
+      remaining -= used;
+    } while (offset < points.length);
+  }
+  return batches;
+}
 function followSummary(credentials, transport) {
   const seat = summarySeat(credentials);
   const { room, protocol } = seat;
@@ -2748,6 +2825,9 @@ function followSummary(credentials, transport) {
   let unsubscribe;
   let nextSeq = 0;
   let waiting;
+  let gap = false;
+  let visible;
+  let local = [];
   let outcome;
   function writable() {
     if (waiting || !nat(nextSeq) || phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy)
@@ -2755,19 +2835,47 @@ function followSummary(credentials, transport) {
     if (current.members.some((m) => m.memberID === seat.memberID))
       return { ...current.cursor };
   }
+  function type(diff) {
+    const batch = Array.isArray(diff) ? diff : [diff];
+    if (phase === "disposed" || visible === undefined || !ranges(batch) || !batch.length)
+      return false;
+    const next = applyRanges(visible, batch);
+    if (next === undefined)
+      return false;
+    visible = next;
+    local.push(structuredClone(batch));
+    for (const listener of listeners)
+      listener();
+    return true;
+  }
   function update(diff) {
     const at = writable();
-    const changes = Array.isArray(diff) ? diff : [diff];
-    if (!at || !current?.summary || !ranges(changes) || !changes.length || applyRanges(current.summary.text, changes) === undefined)
+    if (!at || !current?.summary)
       return false;
+    const base = current.summary.text;
+    const edits = residual(base.length, local);
+    const changes = diff === undefined ? edits : Array.isArray(diff) ? diff : [diff];
+    if (!changes.length)
+      return false;
+    if (diff !== undefined) {
+      if (!ranges(changes) || applyRanges(base, changes) === undefined)
+        return false;
+      if (edits.length && (edits.length !== changes.length || edits.some(({ start, remove, insert }, i) => start !== changes[i].start || remove !== changes[i].remove || insert !== changes[i].insert)))
+        return false;
+    }
+    const batches = diff === undefined ? splitBatches(edits) : [structuredClone(changes)];
     const client = bindSummary(seat, async (method, input) => {
       const value = await transport.call(method, input).catch((error) => error);
       if (waiting === work && value && typeof value === "object" && "type" in value && value.type === "not_member")
         dispose();
       return value;
     });
-    const pending = client.dispatch(at, nextSeq++, changes);
-    const work = { pending };
+    const pending = client.dispatch(at, nextSeq++, batches[0]);
+    if (!edits.length) {
+      local = batches;
+      visible = applyRanges(base, batches[0]);
+    }
+    const work = { pending, covered: local.length, tail: batches.slice(1) };
     waiting = work;
     outcome = "pending";
     let delay = 250;
@@ -2804,6 +2912,8 @@ function followSummary(credentials, transport) {
     }
     const check = after(1e4, resolve);
     pending.reply.then(check, check);
+    for (const listener of listeners)
+      listener();
     return true;
   }
   function replay(work, records, head) {
@@ -2890,6 +3000,32 @@ function followSummary(credentials, transport) {
     }
     return true;
   }
+  function rebaseLocal(records) {
+    let base = current?.summary?.text ?? "";
+    let batches = local;
+    for (const r of records) {
+      if (!batches.length)
+        break;
+      if (r.kind !== "edit" && r.kind !== "noop")
+        continue;
+      const next = applyRanges(base, r.ranges);
+      if (next === undefined)
+        return;
+      if (waiting && r.protocol === "v2" && r.requestID === waiting.pending.request.requestID) {
+        const { request } = waiting.pending;
+        if (request.method !== "update" || applyRanges(base, request.diff) !== next)
+          return;
+        batches = [...waiting.tail, ...batches.slice(waiting.covered)];
+      } else if (r.kind === "edit") {
+        const merged = transformSummary(base, r.ranges, batches);
+        if (!merged)
+          return;
+        batches = merged.local;
+      }
+      base = next;
+    }
+    return batches;
+  }
   async function read(method) {
     if (phase === "disposed")
       return;
@@ -2915,12 +3051,15 @@ function followSummary(credentials, transport) {
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
     const records = "records" in next ? next.records : [];
-    if (waiting && !records.length && cursor.offset !== current?.cursor.offset) {
+    const canRebase = records.length > 0 && cursor.draftID === current?.cursor.draftID;
+    if (!canRebase && !waiting && current?.summary && !residual(current.summary.text.length, local).length)
+      local = [];
+    if (local.length && cursor.offset !== current?.cursor.offset && !canRebase) {
       if (method !== "catchUp")
         return catchUp();
       retry(method);
-      if (!waiting.gap) {
-        waiting.gap = true;
+      if (!gap) {
+        gap = true;
         for (const listener of listeners)
           listener();
       }
@@ -2929,16 +3068,23 @@ function followSummary(credentials, transport) {
     const decision = waiting && replay(waiting, records, cursor);
     if (decision === false)
       return retry("catchUp");
+    const batches = rebaseLocal(records);
+    if (!batches)
+      return retry("catchUp");
     if (!remember([floor, ...records, cursor]))
       return retry(method);
+    if (!summary || closed(cursor)) {
+      return method === "open" ? retry(method) : open();
+    }
     if (decision) {
       waiting?.cancel?.();
       waiting = undefined;
       outcome = decision;
     }
-    if (!summary || closed(cursor)) {
-      return method === "open" ? retry(method) : open();
-    }
+    gap = false;
+    const edits = residual(summary.text.length, batches);
+    local = waiting || edits.length ? batches : [];
+    visible = applyRanges(summary.text, edits);
     if (cursor.draftID !== current?.cursor.draftID)
       nextSeq = 0;
     if ("nextSeq" in next)
@@ -3016,9 +3162,11 @@ function followSummary(credentials, transport) {
     state: () => structuredClone(current),
     verify,
     writable,
+    type,
+    text: () => visible,
     update,
     outcome: () => outcome,
-    gap: () => waiting?.gap === true,
+    gap: () => gap,
     subscribe(listener) {
       if (phase !== "disposed")
         listeners.add(listener);

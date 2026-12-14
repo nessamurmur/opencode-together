@@ -1393,3 +1393,303 @@ test("outcome waits for the seat sequence on a reconnect before the first open r
   expect(Reflect.get(wire.calls[0].input, "seq")).toBe(5)
   client.dispose()
 })
+
+test("residual keeps Y replacing P whether refusal or peer replay arrives first (seed 84123)", () =>
+  new hegel.Hegel(async (tc) => {
+    const prefix = tc.draw(gs.sampledFrom(["X", "🐾", "XX"]), "peer")
+    const pending = tc.draw(gs.sampledFrom(["P", "🦊"]), "pending")
+    const follow = tc.draw(gs.booleans(), "desktop") ? desktopFollow : followSummary
+    for (const refusalFirst of [true, false]) {
+      await using d = await replayRoom()
+      const ada = await d.enter("Ada")
+      const bo = await d.enter("Bo")
+      const empty = await d.open(bo)
+      await d.call("update", d.edit(bo, empty.cursor, 0, "dog"))
+      const start = await d.open(ada)
+      const wire = link()
+      const client = follow(ada, wire)
+      await respond(wire, start)
+      expect(client.update({ start: 0, remove: 3, insert: pending })).toBe(true)
+      const [sent] = wire.calls.splice(0, 1)
+      const replace = { start: 0, remove: pending.length, insert: "Y" }
+      expect(client.type(replace)).toBe(true)
+      replace.insert = "changed"
+      expect(client.text()).toBe("Y")
+      await d.call("update", d.edit(bo, start.cursor, 0, prefix, 2))
+      const refusal = await d.call("update", sent.input)
+      expect(refusal).toMatchObject({ kind: "condition" })
+      async function reply() {
+        sent.reply.resolve(refusal)
+        await Bun.sleep(0)
+      }
+      if (refusalFirst) {
+        await reply()
+        await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+        expect(client.update()).toBe(false)
+      } else client.rebase()
+      const replay = await d.since(ada, start.cursor)
+      await answer(wire, "catchUp", replay)
+      expect(client.text()).toBe(`${prefix}Y`)
+      expect(client.state()?.summary?.text).toBe(`${prefix}dog`)
+      expect(wire.calls).toHaveLength(0)
+      expect(client.update()).toBe(true)
+      if (!refusalFirst) await reply()
+      expect(client.update()).toBe(false)
+      expect(wire.calls).toHaveLength(1)
+      expect(wire.calls[0].input).toMatchObject({
+        seq: 1,
+        version: replay.cursor.version,
+        expectedVersion: replay.cursor.version,
+        diff: [{ start: prefix.length, remove: 3, insert: "Y" }],
+      })
+      await answer(wire, "update", await d.call("update", wire.calls[0].input))
+      await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+      await answer(wire, "catchUp", await d.since(ada, replay.cursor))
+      expect(client.state()?.summary?.text).toBe(`${prefix}Y`)
+      expect(client.text()).toBe(`${prefix}Y`)
+      expect(client.update()).toBe(false)
+      client.dispose()
+    }
+  })
+    .settings({ seed: 84123 })
+    .run())
+
+test("residual retires a no-op at zero and advances once for equal-text replacement", async () => {
+  for (const follow of [followSummary, desktopFollow]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const start = await d.open(ada)
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, start)
+    async function commit() {
+      const before = client.state()
+      if (!before) throw new Error("Missing base")
+      await answer(wire, "update", await d.call("update", wire.calls[0].input))
+      await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+      expect(client.writable()).toBeUndefined()
+      await answer(wire, "catchUp", await d.since(ada, before.cursor))
+      return client.writable()
+    }
+    expect(client.update({ ...a, insert: "" })).toBe(true)
+    expect(client.type(a)).toBe(true)
+    expect(await commit()).toEqual({ ...start.cursor, offset: start.cursor.offset + 1 })
+    expect(client.outcome()).toBe("noop")
+    expect(client.text()).toBe("A")
+    expect(client.update()).toBe(true)
+    const first = await commit()
+    expect(first?.count).toBe(1)
+    expect(client.type({ ...a, remove: 1 })).toBe(true)
+    expect(client.update()).toBe(true)
+    expect(client.type(b)).toBe(true)
+    const second = await commit()
+    expect(second).toMatchObject({ count: 2, order: start.cursor.order + 2, offset: start.cursor.offset + 3 })
+    expect(second?.version).not.toBe(first?.version)
+    expect(client.state()?.summary?.text).toBe("A")
+    expect(client.text()).toBe("AB")
+    expect(client.update()).toBe(true)
+    expect(wire.calls[0].input).toMatchObject({ seq: 3, diff: [b] })
+    expect((await commit())?.count).toBe(3)
+    expect(client.state()?.summary?.text).toBe("AB")
+    expect(client.update()).toBe(false)
+    client.dispose()
+  }
+})
+
+test("residual preserves both peer insertions and drops a deletion already made by a peer", async () => {
+  for (const erased of [true, false]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    const empty = await d.open(bo)
+    await d.call("update", d.edit(bo, empty.cursor, 0, "dog"))
+    const start = await d.open(ada)
+    const wire = link()
+    const client = followSummary(ada, wire)
+    await respond(wire, start)
+    const erase = { start: 0, remove: 3, insert: "" }
+    expect(client.update(erase)).toBe(true)
+    const [lost] = wire.calls.splice(0, 1)
+    lost.reply.reject(new Error("503"))
+    await Bun.sleep(0)
+    await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+    const fence = await d.since(ada, start.cursor)
+    await answer(wire, "catchUp", fence)
+    expect(client.outcome()).toBe("fence")
+    expect(client.text()).toBe("")
+    const diff = erased
+      ? [erase]
+      : [
+          { ...a, insert: "X" },
+          { ...b, start: 3, insert: "Y" },
+        ]
+    await d.call("update", { ...d.edit(bo, fence.cursor, 0, "", 2), diff })
+    wire.reconnect()
+    await answer(wire, "snapshot", await d.snapshot(ada))
+    expect(client.update()).toBe(false)
+    await answer(wire, "catchUp", await d.since(ada, fence.cursor))
+    expect(client.text()).toBe(erased ? "" : "XY")
+    expect(client.update()).toBe(!erased)
+    if (!erased) {
+      expect(wire.calls[0].input).toMatchObject({ seq: 1, diff: [{ ...erase, start: 1 }] })
+      await d.call("update", wire.calls[0].input)
+      expect((await d.snapshot(ada)).summary?.text).toBe("XY")
+    }
+    client.dispose()
+  }
+})
+
+test("residual splits reviewed typing at the code point limit and shifts the rest by UTF-16 units", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const empty = await d.open(bo)
+  await d.call("update", d.edit(bo, empty.cursor, 0, "dog"))
+  const start = await d.open(ada)
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, start)
+  const chunk = "🐾".repeat(65_536)
+  expect(client.type({ start: 0, remove: 1, insert: chunk })).toBe(true)
+  expect(client.type({ start: 1, remove: 0, insert: "bad" })).toBe(false)
+  expect(client.type({ start: chunk.length, remove: 0, insert: chunk })).toBe(true)
+  expect(client.type({ start: 2 * chunk.length + 1, remove: 1, insert: "Y" })).toBe(true)
+  const expected = `${chunk}${chunk}oY`
+  for (const [seq, edit] of [
+    { start: 0, remove: 1, insert: chunk },
+    { start: chunk.length, remove: 0, insert: chunk },
+    { start: 2 * chunk.length + 1, remove: 1, insert: "Y" },
+  ].entries()) {
+    const before = client.state()
+    if (!before) throw new Error("Missing base")
+    expect(client.text()).toBe(expected)
+    expect(client.update()).toBe(true)
+    expect(wire.calls[0].input).toMatchObject({ seq, diff: [edit] })
+    await answer(wire, "update", await d.call("update", wire.calls[0].input))
+    await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+    await answer(wire, "catchUp", await d.since(ada, before.cursor))
+  }
+  expect(client.update()).toBe(false)
+  expect(client.state()?.summary?.text).toBe(expected)
+  client.dispose()
+})
+
+test("residual keeps a peer space between adjacent replacements after refusal", async () => {
+  for (const follow of [followSummary, desktopFollow]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    await d.call("update", d.edit(bo, (await d.open(bo)).cursor, 0, "ab"))
+    const start = await d.open(ada)
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, start)
+    expect(client.type({ ...a, remove: 1 })).toBe(true)
+    expect(client.type({ ...b, remove: 1 })).toBe(true)
+    expect(client.update()).toBe(true)
+    await d.call("update", d.edit(bo, start.cursor, 1, " ", 2))
+    await answer(wire, "update", await d.call("update", wire.calls[0].input))
+    await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+    await answer(wire, "catchUp", await d.since(ada, start.cursor))
+    expect(client.text()).toBe("A B")
+    expect(client.update()).toBe(true)
+    await d.call("update", wire.calls[0].input)
+    expect((await d.snapshot(ada)).summary?.text).toBe("A B")
+    client.dispose()
+  }
+})
+
+test("residual accepts a long run of individual keystrokes before review", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, await d.open(ada))
+  for (let start = 0; start < 10_000; start++) {
+    expect(client.type({ ...a, start })).toBe(true)
+    expect(client.text()?.length).toBe(start + 1)
+  }
+  expect(wire.calls).toHaveLength(0)
+  expect(client.update()).toBe(true)
+  expect(wire.calls[0].input).toMatchObject({ diff: [{ ...a, insert: "A".repeat(10_000) }] })
+  client.dispose()
+})
+
+for (const scenario of ["cancelled typing", "peer deletion", "unsaved typing"]) {
+  test(`residual rollover after ${scenario}`, async () => {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    const empty = await d.open(bo)
+    if (scenario === "peer deletion") await d.call("update", d.edit(bo, empty.cursor, 0, "dog"))
+    const start = await d.open(ada)
+    const wire = link()
+    const client = followSummary(ada, wire)
+    await answer(wire, "open", start)
+    if (scenario === "peer deletion") {
+      const erase = { start: 0, remove: 3, insert: "" }
+      expect(client.update(erase)).toBe(true)
+      wire.calls.shift()?.reply.reject(new Error("503"))
+      await Bun.sleep(0)
+      await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+      const fence = await d.since(ada, start.cursor)
+      await answer(wire, "catchUp", fence)
+      expect(client.outcome()).toBe("fence")
+      await d.call("update", { ...d.edit(bo, fence.cursor, 0, "", 2), diff: [erase] })
+      client.rebase()
+      await answer(wire, "catchUp", await d.since(ada, fence.cursor))
+      expect(client.update()).toBe(false)
+    } else {
+      expect(client.type(a)).toBe(true)
+      if (scenario === "cancelled typing") expect(client.type({ start: 0, remove: 1, insert: "" })).toBe(true)
+    }
+
+    const before = await d.snapshot(ada)
+    await d.call("update", d.edit(bo, before.cursor, 0, "B", 3))
+    const replay = await d.since(ada, before.cursor)
+    if (replay.kind !== "replay") throw new Error("Missing peer edit")
+    const [edit] = replay.records
+    const { order, offset, version, draftID } = edit
+    const { fingerprint, request } = bindSummary(bo, async () => undefined).dispatch(replay.cursor, 4)
+    const freeze = {
+      ...edit,
+      kind: "freeze",
+      method: "send",
+      offset: offset + 1,
+      previousVersion: version,
+      base: null,
+      ranges: [],
+      delta: null,
+      sendID: `msg_${draftID}`,
+      seq: 4,
+      requestID: request.requestID,
+      fingerprint,
+    }
+    const attempt = { ...freeze, kind: "attempt", offset: offset + 2, result: null }
+    const close = { ...attempt, kind: "close", offset: offset + 3, result: "delivered", freeze }
+    const cursor = { ...empty.cursor, order, offset: offset + 4, draftID: "draft-2" }
+    const opened = await d.since(bo, bo.cursor)
+    if (opened.kind !== "replay") throw new Error("Missing draft creation")
+    const create = {
+      ...opened.records[0],
+      order,
+      offset: cursor.offset,
+      draftID: cursor.draftID,
+      previousDraftID: draftID,
+      previousVersion: version,
+    }
+    client.rebase()
+    await answer(wire, "catchUp", {
+      ...replay,
+      cursor,
+      summary: { ...empty.summary, draftID: cursor.draftID },
+      records: [edit, freeze, attempt, close, create],
+    })
+    const blocked = scenario === "unsaved typing"
+    expect(client.gap()).toBe(blocked)
+    expect(client.state()?.cursor).toEqual(blocked ? before.cursor : cursor)
+    expect(client.writable()).toEqual(blocked ? undefined : cursor)
+    expect(client.text()).toBe(blocked ? "A" : "")
+    client.dispose()
+  })
+}
