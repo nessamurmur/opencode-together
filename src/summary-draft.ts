@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
 import type {
@@ -11,9 +12,13 @@ import type {
   Summary,
   SummaryAck,
   SummaryCatchUp,
+  SummaryCursor,
   SummaryEvent,
+  SummaryKey,
+  SummaryRead,
+  SummaryReplay,
 } from "./rpc.ts"
-import { decodeSummaryRequestID } from "./rpc.ts"
+import { decodeSummaryRequestID, summaryRequestID } from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 import { type Generation, type RetryState, type RoomRecord, summaryStorage } from "./summary-storage.ts"
@@ -56,6 +61,38 @@ export type DecisionRequest = DraftRequest & {
 
 type CommitRequest = Credentials & (DecisionRequest | { method: "open"; protocol: "v1" | "v2" })
 
+function cursor({ streamID, offset, order, draftID, version, count, send }: Generation["head"]): SummaryCursor {
+  return { streamID, offset, order, draftID, version, count, sendStatus: send?.status ?? null }
+}
+
+function replay(read: SummaryRead, records: RoomRecord[], after: SummaryCursor): SummaryReplay {
+  const { floor, cursor, members } = read
+  const snapshot = (reason: Extract<SummaryReplay, { kind: "snapshot" }>["reason"]) =>
+    ({ ...read, kind: "snapshot", reason }) as const
+  if (!members.length) return snapshot("empty")
+  if (after?.streamID !== cursor.streamID) return snapshot("foreign_stream")
+  if (!Number.isSafeInteger(after.offset)) return snapshot("mismatch")
+  if (after.offset < floor.offset) return snapshot("expired")
+  if (after.offset > cursor.offset) return snapshot("future")
+  // Storage already folded and verified every step. Each record carries the state just after it.
+  const index = after.offset - floor.offset
+  const base = index ? records[index - 1] : floor
+  let status: RoomRecord["result"] = null
+  if ("sendStatus" in base) status = base.sendStatus
+  else if (base.kind === "freeze") status = "frozen"
+  else if (base.kind === "attempt") status = "attempted"
+  else if (base.kind === "close") status = base.result
+  if (
+    base.order !== after.order ||
+    base.draftID !== after.draftID ||
+    base.version !== after.version ||
+    base.count !== after.count ||
+    status !== after.sendStatus
+  )
+    return snapshot("mismatch")
+  return { ...read, kind: "replay", records: records.slice(index) }
+}
+
 function createRecord({ room, head }: Generation, writer: Member, lifetime: string, protocol: "v1" | "v2"): RoomRecord {
   return {
     room,
@@ -90,7 +127,81 @@ function proof(record: RoomRecord, method: DecisionRequest["method"]) {
   return { room, protocol, count, streamID, offset, order, method, kind, fingerprint, result, sendID }
 }
 
-type DecisionReply = Reply & { proof?: ReturnType<typeof proof> }
+type DecisionReply = Reply & { proof?: ReturnType<typeof proof>; sendStatus?: SendStatus }
+
+type DecisionState = Pick<Generation, "room" | "head"> & {
+  suffix: (RoomRecord & { freeze?: RoomRecord })[]
+  retry: Evidence
+}
+type SendStatus = NonNullable<Generation["head"]["send"]>["status"]
+type SendPin = { freeze: RoomRecord; status: SendStatus }
+type Evidence = RetryState & { pin?: SendPin }
+type Original = Extract<DecisionRequest, { protocol: "v2" }>
+type Inquiry = { key: SummaryKey | string } | { request: Original }
+
+function identity(key: SummaryKey | string) {
+  if (typeof key === "string") {
+    const tuple = decodeSummaryRequestID(key)
+    if (tuple) return { ...tuple, requestID: key }
+    return
+  }
+  if (key?.protocol !== "v2") return
+  const { draftID, memberID, seq } = key
+  try {
+    const requestID = summaryRequestID(draftID, memberID, seq)
+    if ("requestID" in key && requestID !== key.requestID) return
+    return { draftID, memberID, seq, requestID }
+  } catch {
+    return
+  }
+}
+
+function lookup({ room, head, suffix, retry }: DecisionState, key: NonNullable<ReturnType<typeof identity>>) {
+  const { draftID, memberID, seq, requestID } = key
+  const matches = (r: RoomRecord) => r.protocol === "v2" && r.requestID === requestID
+  const record = suffix.find((r) => matches(r) && r.kind !== "attempt" && r.kind !== "close")
+  const saved =
+    draftID === head.draftID
+      ? (retry.recent as DecisionReply[]).find(
+          (r) => r.proof?.protocol === "v2" && r.memberID === memberID && r.seq === seq,
+        )
+      : undefined
+  const send = head.send && "freeze" in head.send ? head.send : retry.pin
+  const pin = send && matches(send.freeze) ? send : undefined
+  const close = suffix.findLast((r) => r.kind === "close" && r.freeze && matches(r.freeze))
+  const freeze = pin?.freeze ?? close?.freeze
+  const original = record ?? freeze
+  const status = close?.result === "delivered" || close?.result === "delivery_unknown" ? close.result : pin?.status
+  const delivery = status ? { sendStatus: status } : {}
+
+  if (
+    (record && freeze && !isDeepStrictEqual(record, freeze)) ||
+    (pin && close && (pin.status !== close.result || !isDeepStrictEqual(pin.freeze, close.freeze)))
+  )
+    throw new Error("Conflicting Send proof")
+  if (original && (original.draftID !== draftID || original.seat !== memberID || original.seq !== seq))
+    throw new Error("Conflicting summary identity")
+  if (saved?.proof) {
+    const version = saved.logLength ? head.log[saved.logLength - 1].version : ""
+    const expected = original && proof(original, original.base === null ? "send" : "update")
+    if (
+      saved.requestID !== requestID ||
+      saved.hash !== saved.proof.fingerprint ||
+      saved.proof.room !== room ||
+      saved.proof.count !== saved.logLength ||
+      (saved.sendStatus && saved.sendStatus !== status) ||
+      (original && (original.version !== version || !isDeepStrictEqual(saved.proof, expected)))
+    )
+      throw new Error("Conflicting summary proof")
+    if (!record) {
+      const historical = { ...saved.proof, draftID, seat: memberID, seq, requestID, version, ...delivery }
+      return { saved, outcome: { status: "historical", proof: historical } as const }
+    }
+  }
+  if (record) return { saved, outcome: { status: "record", proof: { ...record, ...delivery } } as const }
+  if (freeze) return { outcome: { status: "historical", proof: { ...freeze, ...delivery } } as const }
+  return { outcome: { status: "unknown" } as const }
+}
 
 function decisionHash(request: DecisionRequest) {
   const { protocol, room, method, draftID, memberID, seq, expectedVersion } = request
@@ -114,7 +225,7 @@ function decisionReply(draftID: string, { view }: SharedText, reply: DecisionRep
 // The caller holds the room queue and supplies the authenticated seat. Only a fresh
 // decision returns a record and retry state to append in the same generation.
 export function stageDecision(
-  state: Pick<Generation, "room" | "head" | "suffix" | "retry">,
+  state: DecisionState,
   seat: Seat,
   lifetime: string,
   request: DecisionRequest,
@@ -123,7 +234,7 @@ export function stageDecision(
 ) {
   const { head, retry } = state
   const { protocol, room, method, draftID, memberID, seq, requestID, expectedVersion } = request
-  if (room !== state.room || memberID !== seat.member.memberID) return "invalid_update" as const
+  if (room !== state.room || (mode === "submit" && memberID !== seat.member.memberID)) return "invalid_update" as const
   if (method !== "update" && method !== "send") return "invalid_update" as const
   if (protocol === "v2") {
     const key = decodeSummaryRequestID(requestID)
@@ -144,23 +255,19 @@ export function stageDecision(
   const recent = retry.recent as DecisionReply[]
   const ceiling = protocol === "v1" ? "highest" : "highestV2"
   if (seq !== undefined) {
-    if (draftID === head.draftID) {
-      const saved = recent.find(
-        (r) => (r.proof?.protocol ?? "v1") === protocol && r.memberID === memberID && r.seq === seq,
-      )
-      if (saved) {
-        if (saved.hash !== id) return "request_id_conflict" as const
-        const original = new SharedText(head.log.slice(0, saved.logLength))
-        return { reply: decisionReply(draftID, original, saved, true) }
-      }
+    const prior = protocol === "v2" ? lookup(state, request) : undefined
+    if (prior && prior.outcome.status !== "unknown" && prior.outcome.proof.fingerprint !== hash)
+      return "request_id_conflict" as const
+    const saved =
+      protocol === "v1" && draftID === head.draftID
+        ? recent.find((r) => !r.proof && r.memberID === memberID && r.seq === seq)
+        : prior?.saved
+    if (saved) {
+      if (saved.hash !== id) return "request_id_conflict" as const
+      const original = new SharedText(head.log.slice(0, saved.logLength))
+      return { reply: decisionReply(draftID, original, saved, true) }
     }
-    if (protocol === "v2") {
-      const prior = state.suffix.find((r) => r.protocol === "v2" && r.requestID === requestID)
-      if (prior) {
-        if (prior.fingerprint !== hash) return "request_id_conflict" as const
-        return { historical: prior }
-      }
-    }
+    if (prior && prior.outcome.status !== "unknown") return { historical: prior.outcome.proof }
     if (draftID === head.draftID && seq <= (retry[ceiling]?.[memberID] ?? -1)) return "request_expired" as const
   }
   if (draftID !== head.draftID || head.send || head.version === null) return "draft_sent" as const
@@ -240,16 +347,14 @@ export function stageDecision(
     ...(protocol === "v2" && { proof: proof(record, method) }),
   }
   const next = [...recent, saved].slice(-MAX_REPLIES)
-  return {
-    record,
-    retry: {
-      ...retry,
-      [ceiling]: { ...retry[ceiling], [memberID]: seq },
-      recent: next,
-      horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
-    } satisfies RetryState,
-    reply: decisionReply(draftID, doc, saved, false),
+  const updated: Evidence = {
+    ...retry,
+    [ceiling]: { ...retry[ceiling], [memberID]: seq },
+    recent: next,
+    horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
   }
+  if (record.kind === "freeze") delete updated.pin
+  return { record, retry: updated, reply: decisionReply(draftID, doc, saved, false) }
 }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -260,10 +365,11 @@ type Rooms = {
   implementation: typeof SharedText
   live: WeakMap<Map<string, Seat>, Draft>
   liveV2?: WeakMap<Map<string, Seat>, unknown>
-  legacy?: { drain?: Promise<void> }
+  legacy?: { drain?: Promise<void>; activating?: boolean }
   positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
   owners?: Map<RoomKey, string>
+  imports?: Map<RoomKey, Promise<Generation>>
   setups?: Map<string, Home>
   sweeps?: Map<string, (room: RoomKey) => Promise<void>>
 }
@@ -275,9 +381,14 @@ rooms.editors ??= new Map()
 rooms.positions ??= new Map()
 rooms.empty ??= new WeakMap()
 rooms.owners ??= new Map()
+rooms.imports ??= new Map()
 rooms.setups ??= new Map()
 rooms.sweeps ??= new Map()
-const { queue, live, editors, positions, empty, owners, setups, sweeps } = rooms
+const { queue, live, editors, positions, empty, owners, imports, setups, sweeps } = rooms
+
+function releaseOwner(room: RoomKey, presence: Presence) {
+  if (!queue.has(room) && !presence.has(room) && !imports.has(room)) owners.delete(room)
+}
 
 function legacyGeneration() {
   rooms.legacy ??= {}
@@ -291,12 +402,20 @@ export function drainLegacySummaries(presence: Presence) {
   generation.drain ??= Promise.all(queue.values()).then(() => {
     // Older modules hold this very WeakMap, even after their positions disappear.
     for (const seats of presence.values()) live.delete(seats)
+    rooms.legacy = {}
+    // An in-place import can resume compatible homes. Old closures stay on the stopped generation.
+    if (generation.activating) {
+      for (const home of setups.values()) {
+        if (home.generation === generation) home.generation = rooms.legacy
+        else home.stop()
+      }
+      return
+    }
     positions.clear()
     editors.clear()
     owners.clear()
     setups.clear()
     sweeps.clear()
-    rooms.legacy = {}
   })
   return generation.drain
 }
@@ -324,6 +443,7 @@ function createHome(
   presence: Presence,
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
+  summaryLog?: (room: RoomKey) => boolean,
 ) {
   const { directory } = ctx.location
   // The server registers its event sink after creating the draft handlers.
@@ -409,6 +529,7 @@ function createHome(
 
   // The room queue holds this check through the last write, including the receipt.
   async function load(room: RoomKey) {
+    if (summaryLog?.(room)) throw new Error("Summary migration requires the new protocol")
     const seats = presence.get(room)
     const position = positions.get(room)
     try {
@@ -505,6 +626,57 @@ function createHome(
 
   const storage = (room: RoomKey) => summaryStorage(ctx.storage, room, directory)
 
+  function requireLog(room: RoomKey) {
+    if (!summaryLog?.(room)) throw new Error("Summary log disabled")
+  }
+
+  function importRoom(room: RoomKey) {
+    // Migration releases our queue tail while the other rooms drain. The setup can change in that gap.
+    async function verifyHome() {
+      if (!installed() || (await home.locate(room)) !== directory || !installed())
+        throw new HomeError("Summary home changed")
+      requireLog(room)
+    }
+    const guarded = summaryStorage(
+      {
+        async get(key) {
+          await verifyHome()
+          return ctx.storage.get(key)
+        },
+        async set(key, value) {
+          await verifyHome()
+          return ctx.storage.set(key, value)
+        },
+      },
+      room,
+      directory,
+    )
+    home.generation.activating = true
+    editors.delete(room)
+    const pending = guarded.migrate(randomUUID(), presence).finally(() => {
+      imports.delete(room)
+      releaseOwner(room, presence)
+    })
+    imports.set(room, pending)
+    return { pending }
+  }
+
+  async function activate(room: RoomKey) {
+    requireLog(room)
+    const pending = imports.get(room)
+    if (pending) return { pending }
+    const source = (await ctx.storage.get(current(room))) as { log?: { streamID?: string } } | undefined
+    if (!installed()) throw replaced
+    if (source !== undefined) {
+      if (source?.log?.streamID && "format" in source.log && "sourceDigest" in source.log) return
+      return importRoom(room)
+    }
+    const prefix = `summary-v2/${encodeURIComponent(room)}/`
+    const staged = await ctx.storage.scan({ prefix, limit: 1 })
+    if (!installed()) throw replaced
+    if (!staged.entries.length) await storage(room).initialize(randomUUID())
+  }
+
   async function begin(room: RoomKey) {
     const transaction = await storage(room).begin()
     if (!installed()) throw replaced
@@ -514,9 +686,26 @@ function createHome(
     return transaction
   }
 
-  async function commit(request: CommitRequest, seat: Seat) {
-    const { room } = request
-    const { current, commit: persist } = await begin(room)
+  async function append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
+    if (!records.some((r) => r.kind === "close")) return storage(room).append(records, retry)
+    const { current, commit } = await begin(room)
+    const { send } = current.head
+    let freeze = send && "freeze" in send ? send.freeze : undefined
+    let recent = retry.recent as DecisionReply[]
+    const linked = records.map((record) => {
+      if (record.kind === "freeze") freeze = record
+      if (record.kind !== "close" || !freeze) return record
+      const { result, sendID } = record
+      if (result !== "delivered" && result !== "delivery_unknown") throw new Error("Invalid Send status")
+      recent = recent.map((r) => (r.proof?.sendID === sendID ? { ...r, sendStatus: result } : r))
+      return { ...record, freeze }
+    })
+    const next = { ...retry, recent }
+    return linked.length === 1 ? commit(linked[0], next) : storage(room).append(linked, next)
+  }
+
+  function admission(room: RoomKey, seat: Seat, transaction: Awaited<ReturnType<typeof begin>>) {
+    const { current, commit: persist } = transaction
     if (!installed()) throw replaced
     const { members, lifetime } = stamp(room).at
     if (!installed()) throw replaced
@@ -534,17 +723,90 @@ function createHome(
       }
     }
 
-    let { head } = current
+    return { current, members, lifetime, position, saveRecord }
+  }
+
+  async function inspect(room: RoomKey, seat: Seat, input: Inquiry) {
+    const request = "request" in input ? input.request : undefined
+    const key = identity("key" in input ? input.key : input.request)
+    if (!key) return "invalid_update" as const
+    if (
+      request &&
+      (request.room !== room ||
+        request.requestID !== key.requestID ||
+        (request.method !== "update" && request.method !== "send"))
+    )
+      return "invalid_update" as const
+    const tx = admission(room, seat, await begin(room))
+    if (typeof tx === "string") return tx
+    const { current, members, lifetime, saveRecord } = tx
+    const { outcome } = lookup(current, key)
+    if (!request) return outcome
+    const hash = decisionHash(request)
+    if (!hash) return "invalid_update" as const
+    if (outcome.status !== "unknown")
+      return outcome.proof.fingerprint === hash ? outcome : ("request_id_conflict" as const)
+    const { streamID, offset, order, draftID, send } = current.head
+    if (draftID !== key.draftID || send || key.seq <= (current.retry.highestV2?.[key.memberID] ?? -1))
+      return { status: "unknown", admission: "impossible", barrier: { streamID, offset, order } } as const
+    if (members.some((m) => m !== seat.member && m.memberID === key.memberID)) return "invalid_update" as const
+    const staged = stageDecision(current, seat, lifetime, request, [], "fence")
+    if (typeof staged === "string" || !staged.record) throw new Error("Expected a fresh fence")
+    await saveRecord(staged.record, staged.retry)
+    if (!installed()) throw replaced
+    if (!stamp(room).at.members.includes(seat.member)) return "not_member" as const
+    return { status: "record", proof: staged.record } as const
+  }
+
+  function read({ room, head, checkpoint }: Generation): SummaryRead {
+    const { lifetime, members } = stamp(room).at
+    if (!installed()) throw replaced
+    const open = positions.get(room)?.open
+    const editors = open?.draftID === head.draftID ? members.filter((m) => open.editors.has(m)) : []
+    const summary = head.draftID ? { draftID: head.draftID, ...new SharedText(head.log).view, editors } : null
+    return { protocol: "v2", room, lifetime, members, summary, cursor: cursor(head), floor: cursor(checkpoint) }
+  }
+
+  async function logged(method: Method, request: Request & { after?: SummaryCursor }, seat: Seat) {
+    const { room } = request
+    requireLog(room)
+    if (method === "send") return "draft_sent" as const
+    if (method === "catchUp") {
+      const { current } = await begin(room)
+      const state = read(current)
+      if (state.members.length && !state.members.includes(seat.member)) return "not_member" as const
+      if (!state.members.length && !state.summary) return "draft_sent" as const
+      if (!request.after) throw new Error("Missing replay cursor")
+      return replay(state, current.suffix, request.after)
+    }
+    const result = await commit({ ...request, method, protocol: "v2" } as CommitRequest, seat)
+    if (typeof result === "string") return result
+    if ("read" in result) return result.read
+    if (result.historical) return result
+    if (!installed()) throw replaced
+    if (!stamp(room).at.members.includes(seat.member)) return "not_member" as const
+    return result.reply
+  }
+
+  async function commit(request: CommitRequest, seat: Seat) {
+    const { room } = request
+    const tx = admission(room, seat, await begin(room))
+    if (typeof tx === "string") return tx
+    const { current, members, lifetime, position, saveRecord } = tx
+    let state = current
+    const { head } = current
     const { send } = head
     if (
       request.method === "open" &&
       (!head.draftID || send?.status === "delivered" || send?.status === "delivery_unknown")
     ) {
       const record = createRecord(current, seat.member, lifetime, request.protocol)
-      const saved = await saveRecord(record, { highest: {}, recent: [], horizon: 0 })
-      head = saved.head
+      const retry: Evidence = { highest: {}, recent: [], horizon: 0 }
+      if (send && "freeze" in send) retry.pin = { freeze: send.freeze, status: send.status }
+      state = await saveRecord(record, retry)
+      if (!installed()) throw replaced
     }
-    const { draftID } = head
+    const { draftID } = state.head
     if (!draftID) return "draft_sent" as const
     if (position.open?.draftID !== draftID) {
       const editors = new WeakSet<Member>()
@@ -559,8 +821,11 @@ function createHome(
     const active = (member: Member) => opened.has(member)
     if (request.method === "open") {
       opened.add(seat.member)
-      const editors = roster(presence, room, now()).filter(active)
-      return { reply: { draftID, ...new SharedText(head.log).view, editors } }
+      const snapshot = read(state)
+      if (!snapshot.summary || !snapshot.members.includes(seat.member)) return "not_member" as const
+      const last = state.retry.highestV2?.[seat.member.memberID] ?? -1
+      const nextSeq = last === Number.MAX_SAFE_INTEGER ? null : last + 1
+      return { reply: snapshot.summary, record: undefined, read: { ...snapshot, nextSeq } }
     }
 
     const staged = stageDecision(current, seat, lifetime, request, members.filter(active))
@@ -605,6 +870,7 @@ function createHome(
     const position = positions.get(room)
     if (notify) await notify({ room, ...at })
     if (!installed() || positions.get(room) !== position) return
+    if (summaryLog?.(room)) return
     const ids = editors.get(room)
     if (!ids) return
     const members = active(room, at.members)
@@ -632,13 +898,23 @@ function createHome(
       }
     },
     directory,
+    generation: legacyGeneration(),
     installed,
+    activate,
+    requireLog,
+    logged,
+    async snapshotLog(room: RoomKey) {
+      requireLog(room)
+      return read((await begin(room)).current)
+    },
     ready,
     act,
     prune,
     stamp,
     storage,
+    append,
     commit,
+    inspect,
     async recover(room: RoomKey) {
       return (await begin(room)).current
     },
@@ -674,16 +950,17 @@ export function summaryDrafts(
   presence: Presence,
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
+  summaryLog?: (room: RoomKey) => boolean,
 ) {
   const generation = legacyGeneration()
   if (generation.drain) throw new Error("Summary service stopped")
-  const setup = createHome(ctx, presence, now, emit)
+  const setup = createHome(ctx, presence, now, emit, summaryLog)
   const { directory } = setup
   setups.get(directory)?.stop()
   setups.set(directory, setup)
 
   async function route<T>(room: RoomKey, run: (home: Home) => Promise<T>, caller: string = directory) {
-    if (generation.drain) throw new Error("Summary service stopped")
+    if (setup.generation.drain) throw new Error("Summary service stopped")
     try {
       return await serial(room, async () => {
         for (;;) {
@@ -706,16 +983,47 @@ export function summaryDrafts(
         }
       })
     } finally {
-      if (!queue.has(room) && !presence.has(room)) owners.delete(room)
+      releaseOwner(room, presence)
     }
   }
 
+  async function activate(room: RoomKey) {
+    const activation = await route(room, (home) => home.activate(room))
+    if (activation) await activation.pending
+  }
+
+  async function inspect(caller: Credentials, input: Inquiry, logged = false) {
+    const seat = authenticate(presence, caller, now())
+    if (!seat) return "not_member" as const
+    if (!setup.installed()) throw new Error("Summary service stopped")
+    const { room } = caller
+    const query = structuredClone(input)
+    return route(room, (home) => {
+      if (logged) home.requireLog(room)
+      return home.inspect(room, seat, query)
+    })
+  }
+
   return {
+    activate,
+    snapshotLog: (room: RoomKey) => route(room, (home) => home.snapshotLog(room)),
+    query(method: "resolve" | "outcome", input: unknown) {
+      const caller = input as Credentials & { protocol: string; key: SummaryKey | string; request: Original }
+      if (caller.protocol !== "v2") return "invalid_update" as const
+      return inspect(caller, method === "resolve" ? { request: caller.request } : { key: caller.key }, true)
+    },
+    outcome: (caller: Credentials, key: SummaryKey | string) => inspect(caller, { key }),
+    resolve: (caller: Credentials, request: Original) => inspect(caller, { request }),
     async act(method: Method, input: unknown) {
       const request = input as Request
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
       if (!setup.installed()) throw new Error("Summary service stopped")
+      if ("protocol" in request && request.protocol === "v2") {
+        const copy = structuredClone(request)
+        if (method === "open") await activate(request.room)
+        return route(request.room, (home) => home.logged(method, copy, seat))
+      }
       return route(request.room, (home) => home.act(method, request, seat))
     },
     async commit(input: CommitRequest) {
@@ -732,7 +1040,7 @@ export function summaryDrafts(
       return route(room, (home) => home.recover(room))
     },
     append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
-      return route(room, (home) => home.storage(room).append(records, retry))
+      return route(room, (home) => home.append(room, records, retry))
     },
     async migrate(room: RoomKey, streamID: string) {
       // Start the drain under the queue, then release our own tail before waiting for it.
@@ -744,21 +1052,21 @@ export function summaryDrafts(
     stop: setup.stop,
     async prune(room: RoomKey, notify?: Notify) {
       if (setup.forwarding(room)) return setup.prune(room, notify)
-      if (generation.drain) return
+      if (setup.generation.drain) return
       const owner = owners.get(room)
       if (owner) setups.get(owner)?.stamp(room)
       return route(room, (home) => (notify && home !== setup ? home.forward(room) : home.prune(room, notify)))
     },
     own(announce: (room: RoomKey) => Promise<void>) {
       setup.ready?.resolve()
-      if (generation.drain || !setup.installed()) return
+      if (!setup.installed()) return
       sweeps.set(directory, announce)
     },
     sweep(room: RoomKey) {
-      if (generation.drain || !setup.installed()) return
+      if (setup.generation.drain || !setup.installed()) return
       const owner = owners.get(room)
       if (owner && !setups.has(owner)) {
-        if (!queue.has(room) && !presence.has(room)) owners.delete(room)
+        releaseOwner(room, presence)
         return
       }
       if (owner) setups.get(owner)?.stamp(room)

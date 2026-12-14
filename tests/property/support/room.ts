@@ -45,6 +45,11 @@ export async function startRoom(
   prompt?: (request: { text: string }) => Promise<void>,
   directory = "/project",
   entry = createPlugin,
+  options: {
+    summaryLog?: (room: string) => boolean
+    directoryFor?: (room: string) => string
+    registering?: () => Promise<void>
+  } = {},
 ) {
   const clock = { now }
   const storage = fakeStorage()
@@ -56,6 +61,7 @@ export async function startRoom(
     storage,
     rpc: {
       register: async (_definition: unknown, registered: Record<string, Handler>) => {
+        if (options.registering) await options.registering()
         handlers = registered
         return {
           dispose: async () => {},
@@ -69,14 +75,22 @@ export async function startRoom(
     get(target, property) {
       if (registering && property === "tool") return { transform: async () => {} }
       if (property === "session")
-        return { get: async () => ({ location: target.location }), hook: async () => {}, prompt }
+        return {
+          get: async ({ sessionID }: { sessionID: string }) => ({
+            location: { directory: options.directoryFor?.(sessionID) ?? directory },
+          }),
+          hook: async () => {},
+          prompt,
+        }
       if (!(property in target)) touched.push(String(property))
       return Reflect.get(target, property)
     },
   })
   // A sweep interval this long never fires, so only the test moves time.
   const setup = (entry: typeof createPlugin) =>
-    entry({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+    entry({ summaryLog: options.summaryLog, now: () => clock.now, sweepMs: 3_600_000 }).setup(
+      ctx as unknown as Plugin.Context,
+    )
   let stop = await setup(entry)
   registering = false
   const context = {

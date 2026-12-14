@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { Summary, SummaryCatchUp, SummaryEvent } from "../src/rpc.ts"
 import { SharedText } from "../src/shared-text.ts"
 import { commitRoom } from "../tests/property/support/isolated-room.ts"
+import { replayRoom } from "../tests/property/support/replay-room.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 async function session() {
@@ -152,7 +153,7 @@ test("retrying an uncommitted edit emits one operation and replaying it emits no
   expect(await d.since("")).toMatchObject({ ops })
 })
 
-test("lost save proof: one durable A before retry and AB after restart", async () => {
+test("commit keeps one durable A before retry and AB after restart", async () => {
   using d = await commitRoom()
   const { room, storage, draftID, ada, bo, commit } = d
   expect(await d.open(bo)).toMatchObject({ reply: { draftID, version: "", text: "" } })
@@ -209,7 +210,7 @@ test("lost save proof: one durable A before retry and AB after restart", async (
   expect(d.other.io).toEqual([])
 })
 
-test("lost save proof control: throwing before the save advances nothing", async () => {
+test("legacy control: throwing before the save advances nothing", async () => {
   await using d = await session()
   const bo = await d.join(d.room, "Bo")
   const empty = (await d.call("open", bo)) as Summary
@@ -229,4 +230,114 @@ test("lost save proof control: throwing before the save advances nothing", async
   expect(d.summaries().filter(({ op }) => op)).toHaveLength(0)
   expect(await d.update()).toMatchObject({ text: "A", replayed: false })
   await d.leave(bo)
+})
+
+test("lost save proof: one A before retry, both keys agree and AB survives restart through RPCs", async () => {
+  await using d = await replayRoom()
+  const { room, storage, enter, edit, call } = d
+  const ada = await enter("Ada")
+  const bo = await enter("Bo")
+  const opened = await d.open(ada)
+  const { cursor: after } = await d.open(bo)
+  expect(after).toEqual(opened.cursor)
+  expect(opened.nextSeq).toBe(0)
+  const a = edit(ada, after, 0, "A")
+  const key = { protocol: "v2", memberID: ada.memberID, seq: a.seq, draftID: a.draftID }
+  const { set } = storage
+  storage.set = async (k, value) => {
+    await set(k, value)
+    throw new Error("lost acknowledgement")
+  }
+  await expect(call("update", a)).rejects.toThrow("lost acknowledgement")
+  storage.set = set
+
+  const bytes = d.bytes()
+  expect(bytes).not.toContain(ada.secret)
+  const saved = await d.snapshot(bo)
+  expect(saved).toMatchObject({
+    lifetime: opened.lifetime,
+    cursor: { ...after, offset: after.offset + 1, order: after.order + 1, count: 1, version: saved.cursor.version },
+    members: [{ name: "Ada" }, { name: "Bo" }],
+    summary: { text: "A", version: saved.cursor.version, editors: [{ name: "Ada" }, { name: "Bo" }] },
+  })
+  expect(typeof saved.cursor.version).toBe("string")
+  expect(saved.cursor.version).not.toBe(after.version)
+  const replay = await d.since(bo, after)
+  expect(replay).toMatchObject({
+    kind: "replay",
+    cursor: saved.cursor,
+    records: [
+      {
+        kind: "edit",
+        lifetime: opened.lifetime,
+        seat: ada.memberID,
+        requestID: a.requestID,
+        previousVersion: "",
+        version: saved.cursor.version,
+        ranges: [a.diff],
+        order: saved.cursor.order,
+      },
+    ],
+  })
+  if (replay.kind !== "replay") throw new Error(replay.reason)
+  expect(replay.records).toHaveLength(1)
+  const [first] = replay.records
+  async function lookups(seat: typeof bo) {
+    for (const id of [key, a.requestID])
+      expect(await call("outcome", { ...seat, key: id })).toEqual({ status: "record", proof: first })
+  }
+  await lookups(bo)
+  expect(await call("update", a)).toMatchObject({ text: "A", version: saved.cursor.version, replayed: true })
+  expect(await d.since(bo, after)).toEqual(replay)
+  expect(d.bytes()).toBe(bytes)
+  expect((await d.open(ada)).nextSeq).toBe(a.seq + 1)
+  const b = edit(bo, saved.cursor, 1, "B")
+  expect(await call("update", b)).toMatchObject({ text: "AB", replayed: false })
+
+  await d.leave(ada)
+  await d.leave(bo)
+  await d.reload()
+  const cy = await enter("Cy")
+  const final = await d.snapshot(cy)
+  expect(cy.cursor).toEqual(final.cursor)
+  expect(final.lifetime).not.toBe(saved.lifetime)
+  expect(final).toMatchObject({
+    room,
+    cursor: { count: 2, order: after.order + 2, offset: after.offset + 2 },
+    summary: { text: "AB", editors: [] },
+  })
+  const again = await d.since(cy, after)
+  if (again.kind !== "replay") throw new Error(again.reason)
+  expect(again.records).toEqual([
+    first,
+    expect.objectContaining({
+      kind: "edit",
+      previousVersion: first.version,
+      version: final.cursor.version,
+      seat: bo.memberID,
+      ranges: [b.diff],
+    }),
+  ])
+  await lookups(cy)
+})
+
+test("lost save proof control: throwing before the RPC save advances nothing", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const { cursor } = await d.open(ada)
+  const a = d.edit(ada, cursor, 0, "A")
+  const before = await d.snapshot(bo)
+  const bytes = d.bytes()
+  const { set } = d.storage
+  d.storage.set = async () => {
+    throw new Error("save failed")
+  }
+  await expect(d.call("update", a)).rejects.toThrow("save failed")
+  d.storage.set = set
+  expect(await d.snapshot(bo)).toEqual(before)
+  expect(await d.since(bo, cursor)).toMatchObject({ kind: "replay", records: [] })
+  expect(await d.call("outcome", { ...bo, key: a.requestID })).toEqual({ status: "unknown" })
+  expect(d.bytes()).toBe(bytes)
+  expect(await d.call("update", a)).toMatchObject({ text: "A", replayed: false })
 })

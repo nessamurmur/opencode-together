@@ -144,6 +144,7 @@ export default withHost({
   },
 })
 
+export { bindSummary, decodeSummary, followSummary, transformSummary } from "../summary-ot.ts"
 export {
   createRoom,
   desktopLayout,

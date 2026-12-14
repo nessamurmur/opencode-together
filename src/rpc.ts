@@ -5,10 +5,13 @@
 // Call each method with the session's own location (`session.location`), not the
 // client's working directory.
 import { Rpc } from "@opencode/plugin"
+import type { Checkpoint, RoomRecord } from "./summary-storage.ts"
 
 export type RoomKey = string
 
 export type DraftRequest = { draftID: string; expectedVersion?: string }
+
+export type SummaryKey = { protocol: "v2"; draftID: string; memberID: string; seq: number }
 
 export function summaryRequestID(draftID: string, memberID: string, seq: number): string {
   if (typeof draftID !== "string" || !draftID || typeof memberID !== "string" || !memberID)
@@ -84,6 +87,26 @@ export type Summary = {
   readonly sentBy?: Member
 }
 
+export type SummaryCursor = Pick<Checkpoint, "streamID" | "offset" | "order" | "draftID" | "version" | "count"> & {
+  sendStatus: NonNullable<Checkpoint["send"]>["status"] | null
+}
+
+export type SummaryRead = {
+  protocol: "v2"
+  room: RoomKey
+  lifetime: string
+  members: Member[]
+  summary: Summary | null
+  cursor: SummaryCursor
+  floor: SummaryCursor
+}
+
+export type SummaryReplay = SummaryRead &
+  (
+    | { kind: "replay"; records: RoomRecord[] }
+    | { kind: "snapshot"; reason: "expired" | "future" | "foreign_stream" | "mismatch" | "empty" }
+  )
+
 export type SummaryAck = Summary & {
   readonly memberID: string
   readonly seq: number
@@ -138,10 +161,11 @@ const room = { type: "string", minLength: 1, maxLength: 128 } as const
 const input = <const P extends Record<string, unknown>>(properties: P) =>
   ({ type: "object", properties, required: Object.keys(properties) }) as const
 const seat = { room, memberID: string, secret: string } as const
+const logged = { ...seat, protocol: string }
 const chunk = { type: "string", maxLength: 65_536 } as const
 const offset = { type: "number" } as const
 const draft = { ...seat, draftID: string }
-const conditionalDraft = { ...draft, expectedVersion: string }
+const conditionalDraft = { ...draft, protocol: string, expectedVersion: string }
 const range = input({ start: offset, remove: offset, insert: chunk })
 const change = { version: string, diff: range }
 const draftChange = {
@@ -166,11 +190,16 @@ const notMember = { not_member: noData } as const
 const draftErrors = { ...notMember, draft_sent: noData }
 const editErrors = { invalid_update: noData, version_mismatch: noData }
 
+const lookupErrors = { ...notMember, invalid_update: noData, request_id_conflict: noData }
+
 export const Together = Rpc.define({
   id: "together",
   methods: {
     ...(await import("./bots/rpc.ts")).botMethods,
-    join: { input: { type: "object", properties: { room, name: string }, required: ["room"] }, output: object },
+    join: {
+      input: { type: "object", properties: { room, name: string, protocol: string }, required: ["room"] },
+      output: object,
+    },
     leave: { input: input(seat), output: object },
     beat: { input: input(seat), output: object, errors: notMember },
     say: { input: input({ ...seat, text: string }), output: object, errors: { ...notMember, invalid_text: noData } },
@@ -179,11 +208,25 @@ export const Together = Rpc.define({
       output: object,
       errors: { ...notMember, ...editErrors },
     },
-    open: { input: input(seat), output: object, errors: notMember },
-    catchUp: { input: input({ ...draft, version: string }), output: object, errors: draftErrors },
+    open: { input: { ...input(seat), properties: logged }, output: object, errors: notMember },
+    catchUp: {
+      input: {
+        ...input(seat),
+        anyOf: [input({ ...draft, version: string }), input({ protocol: string, after: object })],
+      },
+      output: object,
+      errors: draftErrors,
+    },
+    outcome: {
+      input: input({ ...logged, key: { anyOf: [string, object] } }),
+      output: object,
+      errors: lookupErrors,
+    },
+    resolve: { input: input({ ...logged, request: object }), output: object, errors: lookupErrors },
     update: {
       input: {
         ...input(draft),
+        properties: { ...draft, protocol: string },
         anyOf: [legacy, { properties: draftChange, required: Object.keys(change) }],
       },
       output: object,
@@ -200,7 +243,7 @@ export const Together = Rpc.define({
       output: object,
       errors: { ...draftErrors, empty_draft: noData },
     },
-    snapshot: { input: { type: "object", properties: seat, required: ["room"] }, output: object, errors: notMember },
+    snapshot: { input: { type: "object", properties: logged, required: ["room"] }, output: object, errors: notMember },
   },
   events: {
     presence: { schema: object },
