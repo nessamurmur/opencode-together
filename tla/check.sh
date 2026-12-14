@@ -13,10 +13,10 @@ set -euo pipefail
 TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
-SPEC_RUNS=9
-COUNTEREXAMPLES=33
+SPEC_RUNS=11
+COUNTEREXAMPLES=43
 # Each config the real model must pass.
-SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg)
+SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg RetryEvidence21.cfg RetryEvidence12.cfg)
 # Each mutant config and the rule TLC must report violated with it.
 MUTANTS=(
   "RoomMutant.cfg NoExpiredMemberShown"
@@ -52,6 +52,16 @@ MUTANTS=(
   "EditLogMutantCorruptFloor.cfg CheckpointFloor"
   "EditLogMutantPresenceVersion.cfg CheckpointFloor"
   "EditLogMutantDuplicateDelta.cfg Complete"
+  "RetryEvidenceMutantDecideTwice.cfg UniqueDecision"
+  "RetryEvidenceMutantWrongIdentity.cfg IdentityBinding"
+  "RetryEvidenceMutantAliasSeat.cfg NoSeatAlias"
+  "RetryEvidenceMutantFailedSaveRefusal.cfg NoFalseRefusal"
+  "RetryEvidenceMutantHorizonRefusal.cfg NoFalseRefusal"
+  "RetryEvidenceMutantFalseNegativeSuffix.cfg LookupAgreement"
+  "RetryEvidenceMutantFalseNegativeReply.cfg LookupAgreement"
+  "RetryEvidenceMutantAdmitAfterFence.cfg FenceIrreversible"
+  "RetryEvidenceMutantFenceOverSuccess.cfg FenceIrreversible"
+  "RetryEvidenceMutantReloadDropsCeiling.cfg ReloadPreservesEvidence"
 )
 
 if [ "${#SPECS[@]}" -ne "$SPEC_RUNS" ] || [ "${#MUTANTS[@]}" -ne "$COUNTEREXAMPLES" ]; then
@@ -96,6 +106,7 @@ check_spec() {
   for cfg in "${SPECS[@]}"; do
     module=${cfg%.cfg}.tla
     if [[ $cfg == Room* ]]; then module=Room.tla; fi
+    if [[ $cfg == RetryEvidence* ]]; then module=RetryEvidence.tla; fi
     echo "== $module with $cfg"
     tlc "$module" "$cfg" || {
       echo "FAIL: TLC found a room rule broken with $cfg. The trace above is the shortest path to it." >&2
@@ -124,11 +135,12 @@ check_mutant() {
       exit 1
     fi
   done
+  echo "OK: $COUNTEREXAMPLES mutants caught."
 }
 
 case "${1:-all}" in
   spec) check_spec ;;
   mutant) check_mutant ;;
-  all) check_spec && check_mutant ;;
+  all) check_spec && check_mutant && echo "Totals: $SPEC_RUNS model runs passed, $COUNTEREXAMPLES mutants caught." ;;
   *) echo "usage: $0 [spec|mutant|all]" >&2; exit 2 ;;
 esac
