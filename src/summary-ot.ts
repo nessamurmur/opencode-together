@@ -521,7 +521,9 @@ function residual(length: number, batches: TextDiff[][]) {
     for (const { start, remove, insert } of batch) {
       advance(start, true)
       advance(start + remove, false)
-      if (insert) next.push(insert)
+      const last = next.at(-1)
+      if (typeof last === "string") next[next.length - 1] = last + insert
+      else if (insert) next.push(insert)
     }
     advance(Infinity, true)
     pieces = next
@@ -571,7 +573,13 @@ function splitBatches(edits: TextDiff[]) {
   return batches
 }
 
-type Waiting = { pending: Pending; result?: Value<Methods["resolve"]>; cancel?: () => void }
+type Waiting = {
+  pending: Pending
+  covered: number
+  tail: TextDiff[][]
+  result?: Value<Methods["resolve"]>
+  cancel?: () => void
+}
 
 export function followSummary(credentials: Credentials, transport: Transport) {
   const seat = summarySeat(credentials)
@@ -589,7 +597,7 @@ export function followSummary(credentials: Credentials, transport: Transport) {
   let nextSeq = 0
   let waiting: Waiting | undefined
   let gap = false
-  // While waiting, the first batch is the optimistic effect of the frozen request.
+  let visible: string | undefined
   let local: TextDiff[][] = []
   let outcome: "pending" | "excluded" | Proof["kind"] | undefined
 
@@ -606,28 +614,13 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     if (current.members.some((m) => m.memberID === seat.memberID)) return { ...current.cursor }
   }
 
-  function text() {
-    let visible = current?.summary?.text
-    for (const batch of local) {
-      if (visible === undefined) return
-      visible = applyRanges(visible, batch)
-    }
-    return visible
-  }
-
   function type(diff: Diff) {
-    const visible = text()
     const batch = Array.isArray(diff) ? diff : [diff]
-    if (
-      phase === "disposed" ||
-      visible === undefined ||
-      !ranges(batch) ||
-      !batch.length ||
-      applyRanges(visible, batch) === undefined
-    )
-      return false
+    if (phase === "disposed" || visible === undefined || !ranges(batch) || !batch.length) return false
+    const next = applyRanges(visible, batch)
+    if (next === undefined) return false
+    visible = next
     local.push(structuredClone(batch))
-    if (!waiting && current?.summary && !residual(current.summary.text.length, local).length) local = []
     for (const listener of listeners) listener()
     return true
   }
@@ -660,9 +653,13 @@ export function followSummary(credentials: Credentials, transport: Transport) {
       return value
     })
     const pending = client.dispatch(at, nextSeq++, batches[0])
-    const work: Waiting = { pending }
+    // A refused request still needs the original boundaries between adjacent replacements.
+    if (!edits.length) {
+      local = batches
+      visible = applyRanges(base, batches[0])
+    }
+    const work: Waiting = { pending, covered: local.length, tail: batches.slice(1) }
     waiting = work
-    local = batches
     outcome = "pending"
     let delay = 250
     let alarm: () => void
@@ -789,9 +786,10 @@ export function followSummary(credentials: Credentials, transport: Transport) {
       if (r.kind !== "edit" && r.kind !== "noop") continue
       const next = applyRanges(base, r.ranges)
       if (next === undefined) return
-      if (r.protocol === "v2" && r.requestID === waiting?.pending.request.requestID) {
-        if (applyRanges(base, batches[0]) !== next) return
-        batches = batches.slice(1)
+      if (waiting && r.protocol === "v2" && r.requestID === waiting.pending.request.requestID) {
+        const { request } = waiting.pending
+        if (request.method !== "update" || applyRanges(base, request.diff) !== next) return
+        batches = [...waiting.tail, ...batches.slice(waiting.covered)]
       } else if (r.kind === "edit") {
         const merged = transformSummary(base, r.ranges, batches)
         if (!merged) return
@@ -822,6 +820,8 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     if (!next || (current && !advances(current, next))) return retry(method)
     const { lifetime, members, summary, cursor, floor } = next
     const records = "records" in next ? next.records : []
+    if (!waiting && current?.summary && !records.length && !residual(current.summary.text.length, local).length)
+      local = []
     if (
       local.length &&
       cursor.offset !== current?.cursor.offset &&
@@ -849,7 +849,8 @@ export function followSummary(credentials: Credentials, transport: Transport) {
       outcome = decision
     }
     gap = false
-    local = waiting || residual(summary.text.length, batches).length ? batches : []
+    local = batches
+    visible = applyRanges(summary.text, residual(summary.text.length, local))
     if (cursor.draftID !== current?.cursor.draftID) nextSeq = 0
     if ("nextSeq" in next) nextSeq = Math.max(nextSeq, next.nextSeq ?? Infinity)
     for (const r of records) {
@@ -919,7 +920,7 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     verify,
     writable,
     type,
-    text,
+    text: () => visible,
     update,
     outcome: () => outcome,
     gap: () => gap,

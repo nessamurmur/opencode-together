@@ -2757,7 +2757,10 @@ function residual(length, batches) {
     for (const { start, remove, insert } of batch) {
       advance(start, true);
       advance(start + remove, false);
-      if (insert)
+      const last = next.at(-1);
+      if (typeof last === "string")
+        next[next.length - 1] = last + insert;
+      else if (insert)
         next.push(insert);
     }
     advance(Infinity, true);
@@ -2823,6 +2826,7 @@ function followSummary(credentials, transport) {
   let nextSeq = 0;
   let waiting;
   let gap = false;
+  let visible;
   let local = [];
   let outcome;
   function writable() {
@@ -2831,23 +2835,15 @@ function followSummary(credentials, transport) {
     if (current.members.some((m) => m.memberID === seat.memberID))
       return { ...current.cursor };
   }
-  function text() {
-    let visible = current?.summary?.text;
-    for (const batch of local) {
-      if (visible === undefined)
-        return;
-      visible = applyRanges(visible, batch);
-    }
-    return visible;
-  }
   function type(diff) {
-    const visible = text();
     const batch = Array.isArray(diff) ? diff : [diff];
-    if (phase === "disposed" || visible === undefined || !ranges(batch) || !batch.length || applyRanges(visible, batch) === undefined)
+    if (phase === "disposed" || visible === undefined || !ranges(batch) || !batch.length)
       return false;
+    const next = applyRanges(visible, batch);
+    if (next === undefined)
+      return false;
+    visible = next;
     local.push(structuredClone(batch));
-    if (!waiting && current?.summary && !residual(current.summary.text.length, local).length)
-      local = [];
     for (const listener of listeners)
       listener();
     return true;
@@ -2875,9 +2871,12 @@ function followSummary(credentials, transport) {
       return value;
     });
     const pending = client.dispatch(at, nextSeq++, batches[0]);
-    const work = { pending };
+    if (!edits.length) {
+      local = batches;
+      visible = applyRanges(base, batches[0]);
+    }
+    const work = { pending, covered: local.length, tail: batches.slice(1) };
     waiting = work;
-    local = batches;
     outcome = "pending";
     let delay = 250;
     let alarm;
@@ -3012,10 +3011,11 @@ function followSummary(credentials, transport) {
       const next = applyRanges(base, r.ranges);
       if (next === undefined)
         return;
-      if (r.protocol === "v2" && r.requestID === waiting?.pending.request.requestID) {
-        if (applyRanges(base, batches[0]) !== next)
+      if (waiting && r.protocol === "v2" && r.requestID === waiting.pending.request.requestID) {
+        const { request } = waiting.pending;
+        if (request.method !== "update" || applyRanges(base, request.diff) !== next)
           return;
-        batches = batches.slice(1);
+        batches = [...waiting.tail, ...batches.slice(waiting.covered)];
       } else if (r.kind === "edit") {
         const merged = transformSummary(base, r.ranges, batches);
         if (!merged)
@@ -3051,6 +3051,8 @@ function followSummary(credentials, transport) {
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
     const records = "records" in next ? next.records : [];
+    if (!waiting && current?.summary && !records.length && !residual(current.summary.text.length, local).length)
+      local = [];
     if (local.length && cursor.offset !== current?.cursor.offset && (!records.length || cursor.draftID !== current?.cursor.draftID)) {
       if (method !== "catchUp")
         return catchUp();
@@ -3079,7 +3081,8 @@ function followSummary(credentials, transport) {
       outcome = decision;
     }
     gap = false;
-    local = waiting || residual(summary.text.length, batches).length ? batches : [];
+    local = batches;
+    visible = applyRanges(summary.text, residual(summary.text.length, local));
     if (cursor.draftID !== current?.cursor.draftID)
       nextSeq = 0;
     if ("nextSeq" in next)
@@ -3158,7 +3161,7 @@ function followSummary(credentials, transport) {
     verify,
     writable,
     type,
-    text,
+    text: () => visible,
     update,
     outcome: () => outcome,
     gap: () => gap,

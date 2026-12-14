@@ -1573,3 +1573,44 @@ test("residual splits reviewed typing at the code point limit and shifts the res
   expect(client.state()?.summary?.text).toBe(expected)
   client.dispose()
 })
+
+test("residual keeps a peer space between adjacent replacements after refusal", async () => {
+  for (const follow of [followSummary, desktopFollow]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    await d.call("update", d.edit(bo, (await d.open(bo)).cursor, 0, "ab"))
+    const start = await d.open(ada)
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, start)
+    expect(client.type({ ...a, remove: 1 })).toBe(true)
+    expect(client.type({ ...b, remove: 1 })).toBe(true)
+    expect(client.update()).toBe(true)
+    await d.call("update", d.edit(bo, start.cursor, 1, " ", 2))
+    await answer(wire, "update", await d.call("update", wire.calls[0].input))
+    await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+    await answer(wire, "catchUp", await d.since(ada, start.cursor))
+    expect(client.text()).toBe("A B")
+    expect(client.update()).toBe(true)
+    await d.call("update", wire.calls[0].input)
+    expect((await d.snapshot(ada)).summary?.text).toBe("A B")
+    client.dispose()
+  }
+})
+
+test("residual accepts a long run of individual keystrokes before review", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const wire = link()
+  const client = followSummary(ada, wire)
+  await respond(wire, await d.open(ada))
+  for (let start = 0; start < 10_000; start++) {
+    expect(client.type({ ...a, start })).toBe(true)
+    expect(client.text()?.length).toBe(start + 1)
+  }
+  expect(wire.calls).toHaveLength(0)
+  expect(client.update()).toBe(true)
+  expect(wire.calls[0].input).toMatchObject({ diff: [{ ...a, insert: "A".repeat(10_000) }] })
+  client.dispose()
+})
