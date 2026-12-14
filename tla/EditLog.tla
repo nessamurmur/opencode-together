@@ -7,11 +7,14 @@ EXTENDS Naturals, FiniteSets, Sequences
 \* hand-edited storage are out of scope.
 CONSTANTS MaxEdits, MaxOps, Capacity
 
+\* log is what storage holds after the floor; view is the server's memory.
+\* uncertain is TRUE after a save whose acknowledgement was lost, until the
+\* server reloads from storage.
 VARIABLES log, view, floor, checkpointVersion, checkpointOrder,
-          checkpointDeltas, savedDeltas, ops, restarted
+          checkpointDeltas, savedDeltas, ops, uncertain
 
 vars == <<log, view, floor, checkpointVersion, checkpointOrder,
-          checkpointDeltas, savedDeltas, ops, restarted>>
+          checkpointDeltas, savedDeltas, ops, uncertain>>
 
 Record ==
   [kind   : {"edit", "presence"},
@@ -22,26 +25,23 @@ Record ==
    prevVersion: Nat]
 
 \* Default helpers that mutant modules override.
-PersistLog(currentView, currentLog) == currentView
 RecordOrder(currentOrder, kind) == IF kind = "edit" THEN currentOrder + 1 ELSE currentOrder
-RestartView(currentLog) == currentLog
+RecordVersion(prev, kind) == IF kind = "edit" THEN prev + 1 ELSE prev
+Admit(d, committed) == d \notin committed
+RestartView(currentLog, currentView, lostAck) == currentLog
 CheckpointOrderAt(order) == order
 
-LogDeltas(seq) == {seq[i].delta : i \in {j \in 1..Len(seq) : seq[j].kind = "edit"}}
+IsEdit(r) == IF r.kind = "edit" THEN 1 ELSE 0
+EditIndices(seq) == {i \in 1..Len(seq) : seq[i].kind = "edit"}
+LogDeltas(seq) == {seq[i].delta : i \in EditIndices(seq)}
+EditCount(seq) == Cardinality(EditIndices(seq))
 
 LastVersion(seq) == IF Len(seq) = 0 THEN checkpointVersion ELSE seq[Len(seq)].version
 LastOrder(seq)  == IF Len(seq) = 0 THEN checkpointOrder  ELSE seq[Len(seq)].order
-EditCount(seq)  == Cardinality({i \in 1..Len(seq) : seq[i].kind = "edit"})
 
-HeadCursor ==
-  [offset  |-> floor + Len(view),
-   version |-> LastVersion(view),
-   order   |-> LastOrder(view)]
+Cursor(seq) == [offset |-> floor + Len(seq), version |-> LastVersion(seq), order |-> LastOrder(seq)]
 
-DurableHeadCursor ==
-  [offset  |-> floor + Len(log),
-   version |-> LastVersion(log),
-   order   |-> LastOrder(log)]
+Committed == LogDeltas(view) \cup checkpointDeltas
 
 TypeOK ==
   /\ log \in Seq(Record)
@@ -52,7 +52,7 @@ TypeOK ==
   /\ checkpointDeltas \in SUBSET (1..MaxEdits)
   /\ savedDeltas \in SUBSET (1..MaxEdits)
   /\ ops \in Nat
-  /\ restarted \in BOOLEAN
+  /\ uncertain \in BOOLEAN
   /\ \A i \in 1..Len(log)  : log[i].offset  = floor + i
   /\ \A i \in 1..Len(view) : view[i].offset = floor + i
 
@@ -65,85 +65,80 @@ Init ==
   /\ checkpointDeltas = {}
   /\ savedDeltas = {}
   /\ ops = 0
-  /\ restarted = FALSE
+  /\ uncertain = FALSE
 
-\* Append an edit record. Edits advance offset, order, version and carry a
-\* unique delta. The set of committed deltas is the union of deltas in the
-\* current view and those already folded into the checkpoint.
+\* Append a record to memory. Every record takes the next offset; order and
+\* version advance only for edits. Delta 0 marks a non-edit.
+Append1(kind, d) ==
+  LET prev == LastVersion(view)
+  IN view' = Append(view, [kind        |-> kind,
+                           offset      |-> floor + Len(view) + 1,
+                           order       |-> RecordOrder(LastOrder(view), kind),
+                           delta       |-> d,
+                           version     |-> RecordVersion(prev, kind),
+                           prevVersion |-> prev])
+
+\* A client sends edit d. A fresh delta is appended. A retry of a delta the
+\* server already holds, in memory or in the checkpoint, is answered from the
+\* log and appends nothing. While a save is uncertain the server decides
+\* nothing until it reloads.
 Edit ==
+  /\ ~uncertain
   /\ ops < MaxOps
-  /\ Cardinality(LogDeltas(view) \cup checkpointDeltas) < MaxEdits
-  /\ \E d \in 1..MaxEdits \ (LogDeltas(view) \cup checkpointDeltas) :
-       LET prev == LastVersion(view)
-           o    == RecordOrder(LastOrder(view), "edit")
-           rec  == [kind        |-> "edit",
-                    offset      |-> floor + Len(view) + 1,
-                    order       |-> o,
-                    delta       |-> d,
-                    version     |-> prev + 1,
-                    prevVersion |-> prev]
-       IN view' = Append(view, rec)
-  /\ UNCHANGED <<log, floor, checkpointVersion, checkpointOrder,
-                 checkpointDeltas, savedDeltas, restarted>>
+  /\ \E d \in 1..MaxEdits :
+       IF Admit(d, Committed) THEN Append1("edit", d) ELSE UNCHANGED view
   /\ ops' = ops + 1
+  /\ UNCHANGED <<log, floor, checkpointVersion, checkpointOrder,
+                 checkpointDeltas, savedDeltas, uncertain>>
 
-\* A non-edit record advances offset only. Presence, no-ops and fences are
-\* modelled uniformly: they consume an offset but do not change version or
-\* order in the correct model.
+\* A non-edit record: presence, no-ops and fences are modelled uniformly.
 Presence ==
+  /\ ~uncertain
   /\ ops < MaxOps
-  /\ LET prev == LastVersion(view)
-         o    == RecordOrder(LastOrder(view), "presence")
-         rec  == [kind        |-> "presence",
-                  offset      |-> floor + Len(view) + 1,
-                  order       |-> o,
-                  delta       |-> 0,
-                  version     |-> prev,
-                  prevVersion |-> prev]
-     IN view' = Append(view, rec)
-  /\ UNCHANGED <<log, floor, checkpointVersion, checkpointOrder,
-                 checkpointDeltas, savedDeltas, restarted>>
+  /\ Append1("presence", 0)
   /\ ops' = ops + 1
+  /\ UNCHANGED <<log, floor, checkpointVersion, checkpointOrder,
+                 checkpointDeltas, savedDeltas, uncertain>>
 
-\* Atomically persist the in-memory log to durable storage. The correct
-\* model always keeps the saved generation; a lost acknowledgement must not
-\* roll it back. The set of saved deltas is the set of edit deltas that have
-\* been accepted by a save, regardless of whether the server heard the ack.
+\* Storage atomically commits the in-memory log. Either the server hears the
+\* acknowledgement, or it is lost: storage still holds the new generation but
+\* the server keeps its pre-save view (the last generation it knows was saved)
+\* and must reload before it decides anything else.
 Save ==
+  /\ ~uncertain
   /\ view # log
-  /\ log' = PersistLog(view, log)
+  /\ log' = view
   /\ savedDeltas' = savedDeltas \cup LogDeltas(view)
-  /\ UNCHANGED <<view, floor, checkpointVersion, checkpointOrder,
-                 checkpointDeltas, restarted>>
-  /\ ops' = ops
+  /\ \/ UNCHANGED <<view, uncertain>>
+     \/ /\ view' = log
+        /\ uncertain' = TRUE
+  /\ UNCHANGED <<floor, checkpointVersion, checkpointOrder, checkpointDeltas, ops>>
 
 \* Fold the oldest records into a checkpoint and advance the floor. The
-\* checkpoint stores the exact state after the floor offset. Only a fully
-\* saved log is checkpointed so an unsaved edit can never be evicted.
+\* checkpoint stores the draft state after the floor: one version and one
+\* order step per folded edit. Only a fully saved log is checkpointed.
 Checkpoint ==
+  /\ ~uncertain
   /\ Len(view) > Capacity
   /\ log = view
   /\ LET drop    == Len(view) - Capacity
          folded  == SubSeq(view, 1, drop)
          kept    == SubSeq(view, drop + 1, Len(view))
-         edits   == EditCount(folded)
      IN /\ floor' = floor + drop
-        /\ checkpointVersion' = checkpointVersion + edits
-        /\ checkpointOrder'  = CheckpointOrderAt(checkpointOrder + edits)
+        /\ checkpointVersion' = checkpointVersion + EditCount(folded)
+        /\ checkpointOrder'  = CheckpointOrderAt(checkpointOrder + EditCount(folded))
         /\ checkpointDeltas' = checkpointDeltas \cup LogDeltas(folded)
         /\ view' = kept
         /\ log'  = kept
-  /\ UNCHANGED <<savedDeltas, restarted>>
-  /\ ops' = ops
+  /\ UNCHANGED <<savedDeltas, ops, uncertain>>
 
-\* Restart resets the in-memory view from durable storage. The durable floor,
+\* A crash or reload resets memory from storage. The durable floor,
 \* checkpoint and log are read back as one atomic generation.
 Restart ==
-  /\ view' = RestartView(log)
-  /\ restarted' = TRUE
+  /\ view' = RestartView(log, view, uncertain)
+  /\ uncertain' = FALSE
   /\ UNCHANGED <<log, floor, checkpointVersion, checkpointOrder,
-                 checkpointDeltas, savedDeltas>>
-  /\ ops' = ops
+                 checkpointDeltas, savedDeltas, ops>>
 
 Next ==
   \/ Edit
@@ -154,10 +149,13 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Complete: every delta that has been accepted by a save is present exactly
-\* once in the durable state, either in the current suffix or folded into the
-\* checkpoint. Deltas are unique, so presence is also uniqueness.
-Complete == savedDeltas \subseteq (LogDeltas(log) \cup checkpointDeltas)
+\* Complete: every delta accepted by a save is in durable storage exactly
+\* once: in the suffix or the checkpoint, never twice in the suffix and never
+\* in both.
+Complete ==
+  /\ savedDeltas \subseteq LogDeltas(log) \cup checkpointDeltas
+  /\ \A i, j \in EditIndices(log) : log[i].delta = log[j].delta => i = j
+  /\ LogDeltas(log) \cap checkpointDeltas = {}
 
 \* Gapless: order equals the edit prefix count. Each record's order is the
 \* number of edits up to and including that record, starting from the
@@ -166,24 +164,30 @@ Gapless ==
   \A i \in 1..Len(view) :
     view[i].order = checkpointOrder + Cardinality({j \in 1..i : view[j].kind = "edit"})
 
-\* Checkpoint floor equivalence: the checkpoint state matches the fold of the
-\* records that were evicted at the floor. With one version per edit, both the
-\* checkpoint version and order equal the number of folded edit deltas.
+\* Checkpoint floor equality: replay starts from the checkpoint and reads the
+\* first record after the floor, so that record must chain onto the
+\* checkpoint's version and order, in storage and in memory.
 CheckpointFloor ==
-  /\ checkpointVersion = Cardinality(checkpointDeltas)
-  /\ checkpointOrder   = Cardinality(checkpointDeltas)
+  \A seq \in {log, view} :
+    Len(seq) > 0 =>
+      /\ seq[1].prevVersion = checkpointVersion
+      /\ seq[1].order = checkpointOrder + IsEdit(seq[1])
 
-\* Checkpoint head equivalence: the in-memory head must not regress below the
-\* durable head read back from storage. The view may run ahead before a save,
-\* but it must never fall behind after a restart.
+\* Checkpoint head equality: folding the suffix forward from the checkpoint
+\* gives the head's version and order, in storage and in memory. Once the
+\* server knows its saves landed, its head never falls behind storage's.
 CheckpointHead ==
-  /\ HeadCursor.offset  >= DurableHeadCursor.offset
-  /\ HeadCursor.version >= DurableHeadCursor.version
-  /\ HeadCursor.order   >= DurableHeadCursor.order
+  /\ \A seq \in {log, view} :
+       /\ LastVersion(seq) = checkpointVersion + EditCount(seq)
+       /\ LastOrder(seq) = checkpointOrder + EditCount(seq)
+  /\ ~uncertain =>
+       /\ Cursor(view).offset  >= Cursor(log).offset
+       /\ Cursor(view).version >= Cursor(log).version
+       /\ Cursor(view).order   >= Cursor(log).order
 
-\* Restart preserves every saved edit: a delta that has been accepted by a save
-\* must still be reachable after a restart, either in the in-memory suffix or
-\* in the checkpoint. This is the lost-ack case: save succeeds, acknowledgement
-\* is lost, then the server restarts and A is still there.
-RestartPreservesA == savedDeltas \subseteq (LogDeltas(view) \cup checkpointDeltas)
+\* Restart preserves every saved edit: once the server has reloaded after a
+\* lost acknowledgement, each delta a save accepted is in its memory or the
+\* checkpoint. This is the lost-ack case: save succeeds, acknowledgement is
+\* lost, the server restarts and A is still there.
+RestartPreservesA == ~uncertain => savedDeltas \subseteq Committed
 =============================================================================
