@@ -2552,21 +2552,97 @@ function schedule(ms, run) {
   const timer = setTimeout(run, ms);
   return () => clearTimeout(timer);
 }
+function afterRecord({ streamID, offset, order, draftID, version, count, kind, result }) {
+  let sendStatus = null;
+  if (kind === "freeze")
+    sendStatus = "frozen";
+  if (kind === "attempt")
+    sendStatus = "attempted";
+  if (kind === "close" && (result === "delivered" || result === "delivery_unknown"))
+    sendStatus = result;
+  return { streamID, offset, order, draftID, version, count, sendStatus };
+}
+function sameCursor(a, b) {
+  return a.streamID === b.streamID && a.offset === b.offset && a.order === b.order && a.draftID === b.draftID && a.version === b.version && a.count === b.count && a.sendStatus === b.sendStatus;
+}
+function closed(at) {
+  return at.sendStatus === "delivered" || at.sendStatus === "delivery_unknown";
+}
+function follows(at, r) {
+  if (r.offset !== at.offset + 1 || r.previousVersion !== at.version)
+    return false;
+  const edits = r.kind === "edit" ? 1 : 0;
+  if (r.order !== at.order + edits)
+    return false;
+  if (r.kind === "create")
+    return (!at.draftID || closed(at)) && r.previousDraftID === at.draftID && r.draftID !== at.draftID;
+  if (r.draftID !== at.draftID || r.count !== at.count + edits)
+    return false;
+  if (r.kind === "attempt")
+    return at.sendStatus === "frozen";
+  if (r.kind === "close")
+    return at.sendStatus === "attempted";
+  return at.sendStatus === null;
+}
+function catchesUp(current, next) {
+  let at = current.cursor;
+  if (next.kind === "snapshot") {
+    if (!next.members.length)
+      return next.reason === "empty";
+    return next.reason === (at.offset < next.floor.offset ? "expired" : "mismatch");
+  }
+  if (at.offset < next.floor.offset || !next.members.length)
+    return false;
+  let text = current.summary?.text ?? "";
+  for (const record of next.records) {
+    if (!follows(at, record))
+      return false;
+    at = afterRecord(record);
+    if (record.kind === "create")
+      text = "";
+    if (record.kind !== "edit")
+      continue;
+    let end = 0;
+    let result = "";
+    for (const { start, remove, insert } of record.ranges) {
+      if (start + remove > text.length)
+        return false;
+      if ((text.codePointAt(start - 1) ?? 0) > 65535 || (text.codePointAt(start + remove - 1) ?? 0) > 65535)
+        return false;
+      result += text.slice(end, start) + insert;
+      end = start + remove;
+    }
+    text = result + text.slice(end);
+  }
+  return sameCursor(at, next.cursor) && text === next.summary?.text;
+}
 function advances(current, next) {
   const a = current.cursor;
   const b = next.cursor;
   if (a.streamID !== b.streamID || b.offset < a.offset || b.order < a.order)
     return false;
-  if (b.order - a.order > b.offset - a.offset || next.floor.offset < current.floor.offset)
+  const edits = b.order - a.order;
+  if (edits > b.offset - a.offset || next.floor.offset < current.floor.offset)
     return false;
-  if (a.offset !== b.offset)
-    return a.draftID !== b.draftID || b.count >= a.count;
-  return a.draftID === b.draftID && a.version === b.version && a.count === b.count && a.sendStatus === b.sendStatus && current.summary?.text === next.summary?.text;
+  if (next.floor.offset === current.floor.offset && !sameCursor(current.floor, next.floor))
+    return false;
+  if (next.floor.offset === a.offset && !sameCursor(a, next.floor))
+    return false;
+  if (a.offset === b.offset && !sameCursor(a, b))
+    return false;
+  if (a.draftID === b.draftID) {
+    if (b.count !== a.count + edits || a.version === b.version !== (edits === 0))
+      return false;
+    if (!edits && current.summary?.text !== next.summary?.text)
+      return false;
+  }
+  return !("kind" in next) || catchesUp(current, next);
 }
 function followSummary(credentials, transport) {
   const seat = summarySeat(credentials);
   const { room, protocol } = seat;
   const listeners = new Set;
+  const hints = new Map;
   let current;
   let phase = "reading";
   let generation = 0;
@@ -2584,7 +2660,13 @@ function followSummary(credentials, transport) {
     return attempt;
   }
   const open = () => void read("open");
-  const rebase = () => void read(current ? "catchUp" : "open");
+  const catchUp = () => void read(current ? "catchUp" : "open");
+  function rebase() {
+    if (phase === "idle")
+      catchUp();
+    else if (phase === "reading")
+      phase = "followUp";
+  }
   function retry(method) {
     arm(backoff, () => void read(method));
     backoff = Math.min(backoff * 2, 5000);
@@ -2613,18 +2695,26 @@ function followSummary(credentials, transport) {
     if (!next || current && !advances(current, next))
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
-    if (!summary || cursor.sendStatus === "delivered" || cursor.sendStatus === "delivery_unknown") {
+    if (!summary || closed(cursor)) {
       return method === "open" ? retry(method) : open();
     }
     current = { room, protocol, lifetime, members, summary, cursor, floor };
     backoff = 250;
-    settled();
+    settled(cursor);
     for (const listener of listeners)
       listener();
   }
-  function settled() {
-    if (phase === "followUp")
-      return rebase();
+  function settled(head) {
+    let again = phase === "followUp";
+    for (const { cursor, readID: seen } of hints.values()) {
+      if (cursor.streamID !== head.streamID || cursor.offset < head.offset || sameCursor(cursor, head))
+        hints.delete(cursor.offset);
+      else if (seen === readID)
+        again = true;
+    }
+    if (again)
+      return catchUp();
+    hints.clear();
     phase = "idle";
     arm(5000, rebase);
   }
@@ -2633,6 +2723,7 @@ function followSummary(credentials, transport) {
       return;
     const active = ++generation;
     unsubscribe?.();
+    hints.clear();
     phase = "reading";
     unsubscribe = transport.subscribe((name, data) => {
       if (active !== generation)
@@ -2641,12 +2732,18 @@ function followSummary(credentials, transport) {
       if (!event)
         return;
       const at = current?.cursor;
-      if (at && "offset" in event && (event.streamID !== at.streamID || event.offset <= at.offset))
+      if (!("offset" in event))
+        return rebase();
+      if (at && (event.streamID !== at.streamID || event.offset < at.offset))
         return;
+      const cursor = afterRecord(event);
+      if (at && sameCursor(cursor, at))
+        return;
+      const previous = hints.get(cursor.offset);
+      if (!previous || !sameCursor(previous.cursor, cursor))
+        hints.set(cursor.offset, { cursor, readID });
       if (phase === "idle")
-        rebase();
-      else
-        phase = "followUp";
+        catchUp();
     });
     read(method);
   }
@@ -2659,12 +2756,19 @@ function followSummary(credentials, transport) {
     cancel?.();
     unsubscribe?.();
     disconnect();
+    hints.clear();
     listeners.clear();
   }
   const disconnect = transport.connected(() => watch("snapshot"));
   watch("open");
   return {
     state: () => structuredClone(current),
+    writable() {
+      if (phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy)
+        return;
+      if (current.members.some((m) => m.memberID === seat.memberID))
+        return { ...current.cursor };
+    },
     subscribe(listener) {
       if (phase !== "disposed")
         listeners.add(listener);

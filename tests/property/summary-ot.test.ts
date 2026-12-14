@@ -550,3 +550,193 @@ test("transport times out lost reads, backs off and stops on loss of membership"
   client.rebase()
   expect(wire.calls).toHaveLength(4)
 })
+
+async function respond(wire: ReturnType<typeof link>, value: unknown) {
+  const [call] = wire.calls.splice(0, 1)
+  call.reply.resolve(value)
+  await call.reply.promise
+}
+
+test("follower rejects a replay that skips A even when the reply shows AB", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const start = await d.open(bo)
+  await d.call("update", d.edit(ada, start.cursor, 0, "A"))
+  const a = await d.snapshot(bo)
+  await d.call("update", d.edit(ada, a.cursor, 1, "B", 2))
+  const ab = await d.since(bo, start.cursor)
+  if (ab.kind !== "replay") throw new Error(ab.reason)
+  const [first, second] = ab.records
+  const wire = link()
+  const client = followSummary(bo, wire)
+  await respond(wire, start)
+  client.rebase()
+  for (const records of [
+    [second],
+    [],
+    [first, first],
+    [first, { ...second, order: first.order }],
+    [first, { ...second, previousVersion: "other" }],
+    [first, { ...second, count: first.count, result: { committedVersion: first.count } }],
+    [first, { ...second, ranges: [{ start: 1, remove: 0, insert: "C" }] }],
+  ]) {
+    const broken = { ...ab, records }
+    expect(decodeSummary("catchUp", d.room, broken)).toBeDefined()
+    await respond(wire, broken)
+    expect(client.state()?.summary?.text).toBe("")
+    expect(client.writable()).toBeUndefined()
+    wire.tick()
+    expect(wire.calls[0]).toMatchObject({ method: "catchUp", input: { after: start.cursor } })
+  }
+  await respond(wire, ab)
+  expect(client.state()?.summary?.text).toBe("AB")
+  expect(client.writable()).toEqual(ab.cursor)
+  client.dispose()
+})
+
+test("follower drains B before A and a false offset 1000 through slow reads to AB (seed 91357)", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const start = await d.open(bo)
+  await d.call("update", d.edit(ada, start.cursor, 0, "A"))
+  const a = await d.since(bo, start.cursor)
+  await d.call("update", d.edit(ada, a.cursor, 1, "B", 2))
+  const b = await d.since(bo, a.cursor)
+  if (a.kind !== "replay" || b.kind !== "replay") throw new Error("Missing replay")
+  const [first] = a.records
+  const [second] = b.records
+  const falseTarget = { ...second, offset: 1000 }
+  await new hegel.Hegel(async (tc) => {
+    const duplicates = tc.draw(gs.arrays(gs.sampledFrom([first, second, falseTarget]), { maxSize: 12 }), "duplicates")
+    const before = tc.draw(gs.booleans(), "false target before B")
+    const split = tc.draw(gs.integers({ minValue: 0, maxValue: duplicates.length }), "slow reply")
+    const wire = link()
+    const client = followSummary(bo, wire)
+    const ready: string[] = []
+    client.subscribe(() => {
+      if (client.writable()) ready.push(client.state()?.summary?.text ?? "missing")
+    })
+    await respond(wire, start)
+    expect(client.writable()).toEqual(start.cursor)
+    const receive = wire.events[0]
+    if (before) receive("record", falseTarget)
+    else wire.tick()
+    for (const record of [second, first, falseTarget, ...duplicates.slice(0, split)]) receive("record", record)
+    expect(wire.calls).toHaveLength(1)
+    expect(client.writable()).toBeUndefined()
+    await respond(wire, a)
+    expect(client.state()?.summary?.text).toBe("A")
+    expect(client.writable()).toBeUndefined()
+    expect(wire.calls).toHaveLength(1)
+    expect(wire.calls[0]).toMatchObject({ method: "catchUp", input: { after: a.cursor } })
+    for (const record of duplicates.slice(split)) receive("record", record)
+    await respond(wire, b)
+    expect(client.state()?.summary?.text).toBe("AB")
+    expect(ready).toEqual(["", "AB"])
+    expect(client.writable()).toEqual(b.cursor)
+    receive("record", first)
+    receive("record", second)
+    expect(wire.calls).toHaveLength(0)
+    client.dispose()
+    expect(client.writable()).toBeUndefined()
+  })
+    .settings({ seed: 91357 })
+    .run()
+})
+
+test("follower coalesces repeated rebases and discards a false target after one fresh check", async () => {
+  await using d = await replayRoom()
+  const bo = await d.enter("Bo")
+  const start = await d.open(bo)
+  const wire = link()
+  const client = followSummary(bo, wire)
+  await respond(wire, start)
+  await d.call("update", d.edit(bo, start.cursor, 0, "A"))
+  const a = await d.since(bo, start.cursor)
+  if (a.kind !== "replay") throw new Error(a.reason)
+  client.rebase()
+  client.rebase()
+  client.rebase()
+  expect(wire.calls).toHaveLength(1)
+  await respond(wire, a)
+  expect(client.state()?.summary?.text).toBe("A")
+  expect(client.writable()).toBeUndefined()
+  const head = await d.since(bo, a.cursor)
+  await respond(wire, head)
+  expect(client.writable()).toEqual(a.cursor)
+  wire.events[0]("record", { ...a.records[0], offset: 1000 })
+  expect(client.writable()).toBeUndefined()
+  expect(wire.calls).toHaveLength(1)
+  await respond(wire, head)
+  expect(wire.calls).toHaveLength(0)
+  expect(client.writable()).toEqual(a.cursor)
+  client.dispose()
+})
+
+test("follower refetches a changed version at the same cursor and accepts only the unchanged head", async () => {
+  await using d = await replayRoom()
+  const bo = await d.enter("Bo")
+  const start = await d.open(bo)
+  await d.call("update", d.edit(bo, start.cursor, 0, "A"))
+  const a = await d.since(bo, start.cursor)
+  if (a.kind !== "replay") throw new Error(a.reason)
+  const [edit] = a.records
+  const head = await d.since(bo, a.cursor)
+  const version = "different"
+  for (const follow of [followSummary, desktopFollow]) {
+    const wire = link()
+    const client = follow(bo, wire)
+    await respond(wire, start)
+    wire.events[0]("record", edit)
+    await respond(wire, a)
+    expect(client.writable()).toEqual(a.cursor)
+    wire.events[0]("record", { ...edit, version, delta: { ...edit.delta, version } })
+    expect(wire.calls[0]).toMatchObject({ method: "catchUp", input: { after: a.cursor } })
+    expect(client.writable()).toBeUndefined()
+    const changed = { ...head, cursor: { ...head.cursor, version }, summary: { ...head.summary, version } }
+    expect(decodeSummary("catchUp", d.room, changed)).toBeDefined()
+    await respond(wire, changed)
+    expect(client.state()?.cursor).toEqual(a.cursor)
+    expect(client.writable()).toBeUndefined()
+    wire.tick()
+    await respond(wire, head)
+    expect(client.writable()).toEqual(a.cursor)
+    client.dispose()
+  }
+})
+
+test("follower replays across reload and takes an expired snapshot after the next reload", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const wire = link()
+  const client = followSummary(bo, wire)
+  const start = await d.open(bo)
+  await respond(wire, start)
+  await d.call("update", d.edit(ada, start.cursor, 0, "A"))
+  await d.reload()
+  async function catchUp(kind: "replay" | "snapshot") {
+    client.rebase()
+    const [{ method, input }] = wire.calls
+    const result = await d.call(method, input)
+    expect(result).toMatchObject(kind === "snapshot" ? { kind, reason: "expired" } : { kind })
+    await respond(wire, result)
+    const state = client.state()
+    if (!state) throw new Error("Missing state")
+    expect(client.writable()).toEqual(state.cursor)
+    return state
+  }
+  const a = await catchUp("replay")
+  expect(a.lifetime).not.toBe(start.lifetime)
+  expect(a.summary?.text).toBe("A")
+  for (let seq = 2; seq <= 257; seq++) await d.call("update", d.edit(ada, a.cursor, 1, "", seq))
+  await d.call("update", d.edit(ada, a.cursor, 1, "B", 258))
+  await d.reload()
+  const ab = await catchUp("snapshot")
+  expect(ab.lifetime).not.toBe(a.lifetime)
+  expect(ab.summary?.text).toBe("AB")
+  expect(ab.floor.offset).toBe(a.cursor.offset + 1)
+  client.dispose()
+})
