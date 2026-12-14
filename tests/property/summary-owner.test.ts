@@ -368,3 +368,25 @@ test("import drains the legacy queue and startup reads only the verified home", 
   await expect(caller.snapshot(room)).rejects.toThrow(/migration/)
   expect(other.io).toEqual([])
 })
+
+test("a stopped setup cannot unregister home or publish from a stale callback", async () => {
+  using r = isolatedRoom()
+  const { room, home, other } = r
+  const seat = r.join()
+  await home.drafts.act("open", seat)
+  const next = home.start()
+  home.drafts.stop()
+  let calls = 0
+  home.drafts.own(async () => {
+    calls++
+  })
+  home.events.length = 0
+  await home.drafts.sweep(room)
+  await expect(home.drafts.act("open", seat)).rejects.toThrow(/stopped/)
+  expect(home.events).toEqual([])
+  await other.drafts.sweep(room)
+  expect(calls).toBe(0)
+  expect(home.events).toMatchObject([{ members: [{ name: "Ada" }], order: 1 }])
+  expect(await next.snapshot(room)).toMatchObject({ members: [{ name: "Ada" }], order: 1 })
+  expect(other.events).toEqual([])
+})

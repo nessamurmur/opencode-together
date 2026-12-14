@@ -201,6 +201,7 @@ function createHome(
     try {
       const prefix = `summary-v2/${encodeURIComponent(room)}/`
       const staged = await ctx.storage.scan({ prefix, limit: 1 })
+      if (!installed()) return
       if (staged.entries[0]?.key?.startsWith(prefix)) throw new Error("Summary migration in progress")
       const key = current(room)
       const value =
@@ -396,17 +397,18 @@ export function summaryDrafts(
   setups.get(directory)?.stop()
   setups.set(directory, setup)
 
-  async function route<T>(room: RoomKey, run: (home: Home) => Promise<T>) {
+  async function route<T>(room: RoomKey, run: (home: Home) => Promise<T>, caller: string = directory) {
     if (generation.drain) throw new Error("Summary service stopped")
     try {
       return await serial(room, async () => {
         for (;;) {
-          const location = await setup.locate(room)
+          const source = setups.get(caller) ?? setup
+          const location = await source.locate(room)
           const owner = owners.get(room)
           if (owner !== undefined && owner !== location) throw new Error("Summary location mismatch")
           const home = setups.get(location)
           if (!home) throw new Error("Summary home unavailable")
-          if (home !== setup && (await home.locate(room)) !== location) throw new Error("Summary location mismatch")
+          if (home !== source && (await home.locate(room)) !== location) throw new Error("Summary location mismatch")
           await home.ready?.promise
           if (!home.installed()) continue
           owners.set(room, location)
@@ -427,6 +429,7 @@ export function summaryDrafts(
       const request = input as Request
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
+      if (!setup.installed()) throw new Error("Summary service stopped")
       return route(request.room, (home) => home.act(method, request, seat))
     },
     initialize(room: RoomKey, streamID: string) {
@@ -454,18 +457,19 @@ export function summaryDrafts(
       return route(room, (home) => (notify && home !== setup ? home.forward(room) : home.prune(room, notify)))
     },
     own(announce: (room: RoomKey) => Promise<void>) {
+      setup.ready?.resolve()
       if (generation.drain || !setup.installed()) return
       sweeps.set(directory, announce)
-      setup.ready?.resolve()
     },
     sweep(room: RoomKey) {
       if (generation.drain || !setup.installed()) return
       const owner = owners.get(room)
-      if (!owner || !setups.has(owner)) {
+      if (owner && !setups.has(owner)) {
         if (!queue.has(room) && !presence.has(room)) owners.delete(room)
         return
       }
-      return sweeps.get(owner)?.(room)
+      if (owner) setups.get(owner)?.stamp(room)
+      return route(room, (home) => home.forward(room), owner)
     },
     snapshot(room: RoomKey) {
       return route(room, (home) => home.snapshot(room))

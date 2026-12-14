@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
 import { OpenCode } from "@opencode/client"
 import { retryUnavailable } from "../src/client.ts"
 import {
@@ -20,6 +21,35 @@ async function connected(client: ReturnType<typeof OpenCode.make>) {
 }
 
 if (Bun.which("opencode")) {
+  test("OpenCode routes a second project's join, edit and replay to the session home", async () => {
+    await using server = botChatServer()
+    const { client, project } = await server.start()
+    const { id: room, location } = await client.session.create({ location: { directory: project } })
+    const directory = `${project}-other`
+    await mkdir(directory)
+    const other = { location: { directory } }
+    const rpc = client.rpc(Together)
+    const ada = (await retryUnavailable(() => rpc.join({ room }, { location }))) as Joined
+    const { draftID } = (await rpc.open({ room, memberID: ada.memberID, secret: ada.secret }, { location })) as Summary
+    const bo = (await retryUnavailable(() => rpc.join({ room }, other))) as Joined
+    expect(bo.summary?.draftID).toBe(draftID)
+    const edit = {
+      room,
+      memberID: bo.memberID,
+      secret: bo.secret,
+      draftID,
+      version: "",
+      seq: 1,
+      diff: { start: 0, remove: 0, insert: "A" },
+    }
+    const ack = (await rpc.update(edit, other)) as SummaryAck
+    expect(ack).toMatchObject({ text: "A", replayed: false })
+    expect(await rpc.update(edit, { location })).toEqual({ ...ack, replayed: true })
+    const { client: restarted } = await server.start()
+    const snapshot = await retryUnavailable(() => restarted.rpc(Together).snapshot({ room }, { location }))
+    expect(snapshot).toMatchObject({ summary: { draftID, text: "A" } })
+  }, 30_000)
+
   test("OpenCode replays A after a lost reply and HTTP 503, then returns a snapshot after restart", async () => {
     await using server = botChatServer()
     const { client, project, baseUrl, env } = await server.start()
