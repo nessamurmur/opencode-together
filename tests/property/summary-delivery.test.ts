@@ -527,5 +527,6 @@ test("commit creates one successor after close and recovers its opener after a l
     version: "",
     count: 0,
   })
-  expect(saved.retry).toEqual({ highest: {}, recent: [], horizon: 0 })
+  const reset = { highest: {}, recent: [], horizon: 0, pin: { freeze, status: "delivered" } }
+  expect(saved.retry).toEqual(reset)
 })
