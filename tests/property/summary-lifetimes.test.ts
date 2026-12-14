@@ -29,7 +29,11 @@ test("catch-up replays only this room lifetime across delayed saves and seat cha
     }
     const start = () =>
       summaryDrafts(
-        { storage } as unknown as Plugin.Context,
+        {
+          storage,
+          location: { directory: room },
+          session: { get: async () => ({ location: { directory: room } }) },
+        } as unknown as Plugin.Context,
         presence,
         () => now,
         async () => {},
@@ -141,7 +145,11 @@ test.each(["update", "catchUp"] as const)("%s waiting for the draft rejects old 
     },
   }
   const drafts = summaryDrafts(
-    { storage } as unknown as Plugin.Context,
+    {
+      storage,
+      location: { directory: room },
+      session: { get: async () => ({ location: { directory: room } }) },
+    } as unknown as Plugin.Context,
     presence,
     () => now,
     async () => {},
