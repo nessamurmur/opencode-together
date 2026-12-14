@@ -814,6 +814,38 @@ test("counts keep no-op proof at zero and four through unchanged reads and rejec
   }
 })
 
+test("counts reject a changed no-op before the first proof from a retired draft", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const start = await d.open(ada)
+  for (let seq = 1; seq <= 4; seq++) {
+    const { cursor } = await d.snapshot(ada)
+    await d.call("update", d.edit(ada, cursor, 0, "A", seq))
+  }
+  const { cursor } = await d.snapshot(ada)
+  const requests = bindSummary(ada, d.call)
+  const pending = requests.dispatch(cursor, 5, { start: 0, remove: 0, insert: "" })
+  await pending.reply
+  const real = await requests.outcome(pending)
+  if (real?.status !== "record") throw new Error("Missing no-op")
+  expect(real.proof).toMatchObject({ kind: "noop", count: 4 })
+  const changed = { ...real, proof: { ...real.proof, count: 2, result: { committedVersion: 2 } } }
+  expect(decodeSummary("outcome", d.room, changed)).toBeDefined()
+  const replacement = {
+    ...start,
+    cursor: { ...start.cursor, draftID: "next", order: 4, offset: 10 },
+    summary: { ...start.summary, draftID: "next" },
+  }
+  for (const follow of [followSummary, desktopFollow]) {
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, replacement)
+    expect([client.verify(pending, changed), client.verify(pending, real)]).toEqual([false, true])
+    expect(client.writable()).toEqual(replacement.cursor)
+    client.dispose()
+  }
+})
+
 test("counts retain late proof after draft retirement without moving the follower", async () => {
   await using d = await replayRoom()
   const ada = await d.enter("Ada")
@@ -845,6 +877,9 @@ test("counts retain late proof after draft retirement without moving the followe
     expect(client.verify(pending, { status: "unknown" })).toBe(false)
     const jump = { ...proof, offset: 3, order: 2, count: 2, result: { committedVersion: 2 } }
     expect(client.verify(pending, { ...saved, proof: jump })).toBe(false)
+    const future = { ...proof, kind: "condition", offset: 20, order: 10, count: 10, result: { committedVersion: null } }
+    expect(client.verify(pending, { ...saved, proof: future })).toBe(false)
+    expect(client.verify(pending, { ...saved, proof: { ...proof, offset: 20 } })).toBe(false)
     expect(client.verify(pending, saved)).toBe(true)
     expect(client.verify(pending, other)).toBe(false)
     expect(client.verify(pending, late)).toBe(true)
@@ -857,8 +892,7 @@ test("counts retain late proof after draft retirement without moving the followe
   }
 })
 
-test("counts preserve bounds across skipped versions and reordered decisions (seed 39182)", async () => {
-  await using d = await replayRoom()
+async function skippedVersions(d: Awaited<ReturnType<typeof replayRoom>>) {
   const ada = await d.enter("Ada")
   const bo = await d.enter("Bo")
   const start = await d.open(ada)
@@ -878,6 +912,47 @@ test("counts preserve bounds across skipped versions and reordered decisions (se
   const history: Awaited<ReturnType<typeof missed>>[] = []
   for (let count = 2; count <= 6; count++) history.push(await missed(count))
   const head = await d.snapshot(ada)
+  return { ada, bo, base, history, head }
+}
+
+test("counts reject impossible order across a snapshot jump and allow the next real edits", async () => {
+  await using d = await replayRoom()
+  const { ada, bo, base, history, head } = await skippedVersions(d)
+  expect(base.cursor).toMatchObject({ offset: 2, order: 1, count: 1 })
+  expect(head.cursor).toMatchObject({ offset: 12, order: 6, count: 6 })
+  const { pending, decision } = history[0]
+  const proof = { ...decision.proof, offset: 11, order: 8, count: 8, previousVersion: "future", version: "future" }
+  const changed = { ...decision, proof }
+  expect(decodeSummary("outcome", d.room, changed)).toBeDefined()
+  for (const seq of [7, 8]) {
+    const { cursor } = await d.snapshot(bo)
+    await d.call("update", d.edit(bo, cursor, 0, "C", seq))
+  }
+  const next = await d.snapshot(ada)
+  expect(next.cursor.count).toBe(8)
+  for (const follow of [followSummary, desktopFollow]) {
+    const wire = link()
+    const client = follow(ada, wire)
+    await respond(wire, base)
+    wire.reconnect()
+    await respond(wire, head)
+    expect(client.writable()).toEqual(head.cursor)
+    const accepted = client.verify(pending, changed)
+    wire.reconnect()
+    await respond(wire, next)
+    expect([accepted, client.state()?.cursor.count, client.writable()?.count]).toEqual([false, 8, 8])
+    for (const offset of [13, 15]) {
+      const misplaced = { ...decision, proof: { ...decision.proof, offset } }
+      expect(client.verify(pending, misplaced)).toBe(false)
+    }
+    expect(client.verify(pending, decision)).toBe(true)
+    client.dispose()
+  }
+})
+
+test("counts preserve bounds across skipped versions and reordered decisions (seed 39182)", async () => {
+  await using d = await replayRoom()
+  const { ada, base, history, head } = await skippedVersions(d)
   await new hegel.Hegel(async (tc) => {
     const order = tc.draw(gs.permutations([0, 1, 2, 3, 4]), "proof order")
     const imported = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }), "prior edits")
@@ -890,16 +965,22 @@ test("counts preserve bounds across skipped versions and reordered decisions (se
     const cursor = { ...head.cursor, count: imported + 6 }
     await respond(wire, { ...head, floor, cursor })
     expect(client.writable()).toEqual(cursor)
+    const shifted = history.map(({ pending, decision }) => ({
+      pending: { ...pending, cursor: initial.cursor },
+      decision,
+    }))
     for (const i of order) {
-      const { pending, decision } = history[i]
+      const { pending, decision } = shifted[i]
       const count = imported + i + 2
       const proof = { ...decision.proof, count }
+      const wrongCursor = { ...pending, cursor: { ...pending.cursor, count: imported } }
+      expect(client.verify(wrongCursor, { ...decision, proof })).toBe(false)
       const wrong = { ...proof, count: count - 1 }
       expect(client.verify(pending, { ...decision, proof: wrong })).toBe(false)
       expect(client.verify(pending, { ...decision, proof })).toBe(true)
       expect(client.verify(pending, { ...decision, proof: { ...proof, count: count + 1 } })).toBe(false)
     }
-    const { pending, decision } = history[2]
+    const { pending, decision } = shifted[2]
     const changed = { ...decision.proof, count: imported + 2, order: 2 }
     expect(client.verify(pending, { ...decision, proof: changed })).toBe(false)
     expect(client.verify(pending, { ...decision, proof: { ...changed, version: base.cursor.version } })).toBe(false)
