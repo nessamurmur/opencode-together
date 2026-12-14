@@ -2774,12 +2774,22 @@ function followSummary(credentials, transport) {
     if (!value || value.status === "unknown")
       return false;
     const { proof } = value;
-    if (proof.streamID !== current?.cursor.streamID || !belongs(pending, proof))
+    const head = current?.cursor;
+    if (!head || proof.streamID !== head.streamID || !belongs(pending, proof))
+      return false;
+    const ahead = proof.offset > head.offset;
+    const orderGap = ahead ? proof.order - head.order : head.order - proof.order;
+    const offsetGap = Math.abs(proof.offset - head.offset);
+    if (orderGap < 0 || orderGap > offsetGap)
+      return false;
+    if (ahead && (proof.kind === "edit" ? orderGap === 0 : orderGap === offsetGap))
+      return false;
+    if (proof.draftID !== head.draftID && (ahead || orderGap === offsetGap || orderGap < head.count))
       return false;
     const { cursor, request } = pending;
     const edits = proof.order - cursor.order;
     const offsets = proof.offset - cursor.offset;
-    if (edits < 0 || edits > proof.count || edits > offsets)
+    if (edits < 0 || edits > offsets)
       return false;
     if (proof.kind === "edit") {
       if (edits !== 1 || "previousVersion" in proof && proof.previousVersion !== request.expectedVersion)
@@ -2792,7 +2802,7 @@ function followSummary(credentials, transport) {
       if (proof.kind === "condition" && edits === 0)
         return false;
     }
-    return remember([{ ...cursor, count: proof.count - edits }, proof]);
+    return remember([cursor, proof]);
   }
   async function read(method) {
     if (phase === "disposed")
