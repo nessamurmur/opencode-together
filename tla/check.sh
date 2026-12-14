@@ -14,7 +14,7 @@ TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
 SPEC_RUNS=12
-COUNTEREXAMPLES=72
+COUNTEREXAMPLES=77
 # Each config the real model must pass.
 SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg RetryEvidence21.cfg RetryEvidence12.cfg SendDelivery.cfg)
 # Each mutant config and the rule TLC must report violated with it.
@@ -74,6 +74,7 @@ MUTANTS=(
   "SendDeliveryMutantDropRetainedText.cfg ImmutableFreeze"
   "SendDeliveryMutantStaleFreeze.cfg ImmutableFreeze"
   "SendDeliveryMutantUnreviewedFreeze.cfg ImmutableFreeze"
+  "SendDeliveryMutantAbsentReview.cfg ImmutableFreeze"
   "SendDeliveryMutantRepromptCancel.cfg AtMostOnePrompt"
   "SendDeliveryMutantRepromptCrash.cfg AtMostOnePrompt"
   "SendDeliveryMutantRepromptLostClose.cfg AtMostOnePrompt"
@@ -83,12 +84,16 @@ MUTANTS=(
   "SendDeliveryMutantPromptLegacy.cfg ClaimBeforePrompt"
   "SendDeliveryMutantSweepPrompts.cfg ClaimBeforePrompt"
   "SendDeliveryMutantLeaveWaitsPrompt.cfg ClaimBeforePrompt"
+  "SendDeliveryMutantReplacementCaller.cfg ClaimBeforePrompt"
+  "SendDeliveryMutantBlockRoom.cfg ClaimBeforePrompt"
   "SendDeliveryMutantEarlySentBy.cfg DeliveredCloseBeforeSentBy"
   "SendDeliveryMutantUnknownSentBy.cfg DeliveredCloseBeforeSentBy"
+  "SendDeliveryMutantDeliverOnReconcile.cfg DeliveredCloseBeforeSentBy"
   "SendDeliveryMutantDuplicateClose.cfg SingleClosePerFreeze"
   "SendDeliveryMutantReconcileEarly.cfg SingleClosePerFreeze"
   "SendDeliveryMutantReconcileClearsWorker.cfg SingleClosePerFreeze"
   "SendDeliveryMutantReconcileWrongSeat.cfg SingleClosePerFreeze"
+  "SendDeliveryMutantReconcileUnclaimed.cfg SingleClosePerFreeze"
   "SendDeliveryMutantReplaceEarly.cfg NoReplacementBeforeClose"
   "SendDeliveryMutantSkipReview.cfg NoReplacementBeforeClose"
 )

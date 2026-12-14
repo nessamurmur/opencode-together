@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 12 passing runs, then 72 mutants that must fail
+tla/check.sh          # everything: 12 passing runs, then 77 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. One run and 21 mutants check Send delivery through cancellation. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. One run and 26 mutants check Send delivery through cancellation. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -49,7 +49,7 @@ The retry model uses two seats, two drafts and up to four requests. Each seat ca
 | `RetryEvidence21.cfg` | 2 / 1                 | 350,219         | 17    |
 | `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
 
-The Send delivery model (`tla/SendDelivery.tla`) uses two drafts, two seats and up to two edits per draft. With two workers and a 2 GB heap, `SendDelivery.cfg` explores 228,101 distinct states at depth 26 (~7 s). Its 21 mutants stop at their first violation.
+The Send delivery model (`tla/SendDelivery.tla`) uses two drafts, two seats and up to two edits per draft. With two workers and a 2 GB heap, `SendDelivery.cfg` explores 315,317 distinct states at depth 27 (~10 s). Its 26 mutants stop at their first violation.
 
 If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -90,11 +90,11 @@ Two constants switch parts of the model on, so each config pays only for what it
 
 ### Send delivery
 
-- `ImmutableFreeze` checks that a frozen draft records the independently tracked committed version and explicit member review, keeps sender, version, text, message ID and request proof unchanged, blocks edits after freeze and retains the frozen text on `delivery_unknown`.
-- `AtMostOnePrompt` checks at most one prompt call and one historical acceptance per draft across crash, cancel, revert, lost close acknowledgement and prompt error, and that historical acceptance is never erased on cancel or revert.
-- `ClaimBeforePrompt` checks that only the worker observing its own durable claim may prompt (including across recovery), never on a legacy missing receipt, and that reads, sweeps and leave remain enabled while prompting without calling prompt.
-- `DeliveredCloseBeforeSentBy` checks that a `delivered` close persists against the freeze before publishing `sentBy`, and `delivery_unknown` never publishes `sentBy`.
-- `SingleClosePerFreeze` checks at most one close write per freeze, receipt retry checking storage for close first, and explicit retirement only after the worker drains by a current member recorded as reconciler.
+- `ImmutableFreeze` requires a current member to review the edited version before freezing it. It checks the frozen sender, version, text, message ID and proof against the recorded freeze. An unknown close retains the text. Imported legacy freezes have no review history.
+- `AtMostOnePrompt` bounds calls and acceptances to one per draft. Cancel and revert preserve historical acceptance.
+- `ClaimBeforePrompt` compares the caller with the worker that observed the claim acknowledgement. While prompting, `Next` must allow a read, a sweep and each member's leave without changing the worker or the call counts.
+- `DeliveredCloseBeforeSentBy` requires confirmed acceptance for a delivered close and a delivered close for `sentBy`. Reconciliation always closes as `delivery_unknown`, even if the message exists.
+- `SingleClosePerFreeze` allows one close write per freeze. A current member can reconcile an unresolved claim or missing legacy receipt only after the worker drains.
 - `NoReplacementBeforeClose` checks that draft 2 is created only after draft 1 closes, starts blank with draft 1 as predecessor and requires fresh edit and explicit review before a new Send.
 
 ## Read a failure
