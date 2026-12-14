@@ -3051,9 +3051,10 @@ function followSummary(credentials, transport) {
       return retry(method);
     const { lifetime, members, summary, cursor, floor } = next;
     const records = "records" in next ? next.records : [];
-    if (!waiting && current?.summary && !records.length && !residual(current.summary.text.length, local).length)
+    const canRebase = records.length > 0 && cursor.draftID === current?.cursor.draftID;
+    if (!canRebase && !waiting && current?.summary && !residual(current.summary.text.length, local).length)
       local = [];
-    if (local.length && cursor.offset !== current?.cursor.offset && (!records.length || cursor.draftID !== current?.cursor.draftID)) {
+    if (local.length && cursor.offset !== current?.cursor.offset && !canRebase) {
       if (method !== "catchUp")
         return catchUp();
       retry(method);
@@ -3081,8 +3082,9 @@ function followSummary(credentials, transport) {
       outcome = decision;
     }
     gap = false;
-    local = batches;
-    visible = applyRanges(summary.text, residual(summary.text.length, local));
+    const edits = residual(summary.text.length, batches);
+    local = waiting || edits.length ? batches : [];
+    visible = applyRanges(summary.text, edits);
     if (cursor.draftID !== current?.cursor.draftID)
       nextSeq = 0;
     if ("nextSeq" in next)

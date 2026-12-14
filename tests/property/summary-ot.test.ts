@@ -1614,3 +1614,82 @@ test("residual accepts a long run of individual keystrokes before review", async
   expect(wire.calls[0].input).toMatchObject({ diff: [{ ...a, insert: "A".repeat(10_000) }] })
   client.dispose()
 })
+
+for (const scenario of ["cancelled typing", "peer deletion", "unsaved typing"]) {
+  test(`residual rollover after ${scenario}`, async () => {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    const empty = await d.open(bo)
+    if (scenario === "peer deletion") await d.call("update", d.edit(bo, empty.cursor, 0, "dog"))
+    const start = await d.open(ada)
+    const wire = link()
+    const client = followSummary(ada, wire)
+    await answer(wire, "open", start)
+    if (scenario === "peer deletion") {
+      const erase = { start: 0, remove: 3, insert: "" }
+      expect(client.update(erase)).toBe(true)
+      wire.calls.shift()?.reply.reject(new Error("503"))
+      await Bun.sleep(0)
+      await answer(wire, "resolve", await d.call("resolve", wire.calls[0].input))
+      const fence = await d.since(ada, start.cursor)
+      await answer(wire, "catchUp", fence)
+      expect(client.outcome()).toBe("fence")
+      await d.call("update", { ...d.edit(bo, fence.cursor, 0, "", 2), diff: [erase] })
+      client.rebase()
+      await answer(wire, "catchUp", await d.since(ada, fence.cursor))
+      expect(client.update()).toBe(false)
+    } else {
+      expect(client.type(a)).toBe(true)
+      if (scenario === "cancelled typing") expect(client.type({ start: 0, remove: 1, insert: "" })).toBe(true)
+    }
+
+    const before = await d.snapshot(ada)
+    await d.call("update", d.edit(bo, before.cursor, 0, "B", 3))
+    const replay = await d.since(ada, before.cursor)
+    if (replay.kind !== "replay") throw new Error("Missing peer edit")
+    const [edit] = replay.records
+    const { order, offset, version, draftID } = edit
+    const { fingerprint, request } = bindSummary(bo, async () => undefined).dispatch(replay.cursor, 4)
+    const freeze = {
+      ...edit,
+      kind: "freeze",
+      method: "send",
+      offset: offset + 1,
+      previousVersion: version,
+      base: null,
+      ranges: [],
+      delta: null,
+      sendID: `msg_${draftID}`,
+      seq: 4,
+      requestID: request.requestID,
+      fingerprint,
+    }
+    const attempt = { ...freeze, kind: "attempt", offset: offset + 2, result: null }
+    const close = { ...attempt, kind: "close", offset: offset + 3, result: "delivered", freeze }
+    const cursor = { ...empty.cursor, order, offset: offset + 4, draftID: "draft-2" }
+    const opened = await d.since(bo, bo.cursor)
+    if (opened.kind !== "replay") throw new Error("Missing draft creation")
+    const create = {
+      ...opened.records[0],
+      order,
+      offset: cursor.offset,
+      draftID: cursor.draftID,
+      previousDraftID: draftID,
+      previousVersion: version,
+    }
+    client.rebase()
+    await answer(wire, "catchUp", {
+      ...replay,
+      cursor,
+      summary: { ...empty.summary, draftID: cursor.draftID },
+      records: [edit, freeze, attempt, close, create],
+    })
+    const blocked = scenario === "unsaved typing"
+    expect(client.gap()).toBe(blocked)
+    expect(client.state()?.cursor).toEqual(blocked ? before.cursor : cursor)
+    expect(client.writable()).toEqual(blocked ? undefined : cursor)
+    expect(client.text()).toBe(blocked ? "A" : "")
+    client.dispose()
+  })
+}
