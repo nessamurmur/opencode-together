@@ -5,6 +5,7 @@ import "@opentui/solid/preload"
 import { PALETTE } from "../src/palette.ts"
 import type { Summary as Snapshot } from "../src/rpc.ts"
 import type { Seat } from "../src/tui/seat.ts"
+import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 import { CODING, fakeClient, LOCATION } from "../tests/property/support/summary.ts"
 
 const { testRender } = await import("@opentui/solid")
@@ -98,6 +99,7 @@ function room(competingSummary?: string, uncertain = false) {
     })
   return {
     render,
+    seat,
     summary,
     fake,
     commands,
@@ -185,4 +187,39 @@ test("an unconfirmed Send shows copyable text without an editor or a delivery cl
   expect(frame).not.toContain("Sent by")
   expect(r.field()).toBeUndefined()
   expect(r.errors).toEqual([])
+})
+
+test("a missed Send locks the editor on resync after opt-in", async () => {
+  const id = freshRoom()
+  let enabled = false
+  const server = await startRoom(0, async () => {}, "home", undefined, { summaryLog: () => enabled })
+  try {
+    const reader = await server.join(id, "Ada")
+    const sender = await server.join(id, "Bo")
+    const { draftID, version } = (await server.call("open", reader)) as Snapshot
+    const diff = { start: 0, remove: 0, insert: "Hello" }
+    const initial = (await server.call("update", { ...sender, draftID, version, diff })) as Snapshot
+    const r = room()
+    Object.assign(r.seat, { open: async () => initial, snapshot: () => server.snapshot(id) })
+    await using screen = await testRender(r.render, { width: 56, height: 12 })
+    await screen.flush()
+    expect(r.field()).toBeDefined()
+    expect(await server.call("send", { ...sender, draftID })).toMatchObject({ sentBy: { name: "Bo" } })
+    enabled = true
+    await server.reload()
+    r.summary.resync()
+    await screen.flush()
+    const frame = screen.captureCharFrame()
+    expect(frame).toContain("Sent by Bo")
+    expect(frame).toContain("Hello")
+    expect(r.field()).toBeUndefined()
+    const delivered = { draftID, text: "Hello", logged: true, sentBy: { memberID: sender.memberID } }
+    expect((await server.snapshot(id)).summary).toMatchObject(delivered)
+    expect(await server.call("catchUp", { ...reader, draftID, version })).toMatchObject({ summary: delivered })
+    expect(r.errors).toEqual([])
+    await server.leave(reader)
+    await server.leave(sender)
+  } finally {
+    await server.stop()
+  }
 })

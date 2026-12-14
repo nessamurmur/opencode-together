@@ -372,3 +372,44 @@ for (const type of ["rpc.invalid_input", "invalid_update"]) {
     expect(state.note).toBeUndefined()
   })
 }
+
+test("a logged draft moves late typing after draft_sent without retrying the old edit", async () => {
+  const initial = { logged: true, draftID: "one", version: "v1", text: "Hello", update: "", editors: [] } as const
+  let latest: DraftState["summary"] = { ...initial, draftID: "two", version: "", text: "" }
+  const writes: string[] = []
+  const errors: unknown[] = []
+  let state: DraftState = { summary: initial, text: initial.text }
+  const draft = createDraft(
+    {
+      memberID: "ada",
+      async update(id, { diff }) {
+        writes.push(id)
+        if (id === initial.draftID) throw { type: "draft_sent" }
+        latest = { ...latest, text: diff.insert }
+        return latest
+      },
+      async snapshot() {
+        return { lifetime: "one", order: 1, room: "room", members: [], messages: [], summary: latest }
+      },
+      async open() {
+        return latest
+      },
+      async send() {
+        throw new Error("Send should be disabled")
+      },
+    },
+    initial,
+    (next) => {
+      state = next
+    },
+    (error) => errors.push(error),
+  )
+  draft.change("Hello!")
+  await Bun.sleep(0)
+  draft.retryOrRefresh()
+  await draft.stop()
+  expect(writes).toEqual(["one", "two"])
+  expect(state.summary.text).toBe("!")
+  expect(state.note ?? "").not.toContain("Save unconfirmed")
+  expect(errors).toEqual([])
+})
