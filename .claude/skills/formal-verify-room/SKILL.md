@@ -44,10 +44,10 @@ Each run prints `Model checking completed. No error has been found.`, each mutan
 
 The retry model uses two seats, two drafts and up to four requests. Each seat can use sequence numbers 1 through 3. With two workers and a 2 GB heap, expect these results.
 
-| Config | Record / reply limits | Distinct states | Depth |
-| --- | --- | --- | --- |
-| `RetryEvidence21.cfg` | 2 / 1 | 341,951 | 17 |
-| `RetryEvidence12.cfg` | 1 / 2 | 353,387 | 17 |
+| Config                | Record / reply limits | Distinct states | Depth |
+| --------------------- | --------------------- | --------------- | ----- |
+| `RetryEvidence21.cfg` | 2 / 1                 | 341,951         | 17    |
+| `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
 
 If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -155,7 +155,7 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
 | `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`tla/EditLog.tla`)                                                     |
-| `Submit`, `Resolve`, `Save`, `StorageAck`, `RPC`, `Reload`, `Lifecycle` | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact. |
+| `Submit`, `Resolve`, `RPC`, `Lifecycle`, `Reload`          | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact.                   |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
 Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
