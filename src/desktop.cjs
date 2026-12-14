@@ -755,6 +755,7 @@ var exports_plugin = {};
 __export(exports_plugin, {
   MAX_MESSAGES: () => MAX_MESSAGES,
   createRoom: () => createRoom,
+  decodeSummary: () => decodeSummary,
   default: () => plugin_default,
   desktopLayout: () => desktopLayout,
   mergeMessages: () => mergeMessages,
@@ -2286,6 +2287,186 @@ function summaryRoom(session, option) {
       seat = undefined;
     }
   };
+}
+
+// src/summary-ot.ts
+function shape(fields, valid) {
+  return (v) => {
+    if (!v || typeof v !== "object" || Array.isArray(v))
+      return false;
+    if (Object.keys(v).some((k) => !Object.hasOwn(fields, k)))
+      return false;
+    for (const key in fields)
+      if (!fields[key](Reflect.get(v, key)))
+        return false;
+    return !valid || valid(v);
+  };
+}
+function either(...checks) {
+  return (v) => checks.some((check) => check(v));
+}
+function one(...values) {
+  return (v) => values.some((x) => v === x);
+}
+function list(check) {
+  return (v) => Array.isArray(v) && Array.from(v).every(check);
+}
+var optional = (check) => either(one(undefined), check);
+var nullable = (check) => either(one(null), check);
+var unicode = (v) => typeof v === "string" && v.isWellFormed();
+var id = (v) => unicode(v) && v.length > 0;
+var nat = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+var count = (v) => nat(v) && v <= 4294967295;
+var label = (v) => id(v) && [...v].length <= 128;
+var hex = (v) => id(v) && /^#[0-9a-f]{6}$/i.test(v);
+var colour = shape({ dark: hex, light: hex });
+var member = shape({ memberID: id, name: id, initial: id, icon: id, colour });
+var members = list(member);
+var message = shape({ id, at: nat, from: member, text: unicode, reportTitle: optional(id) });
+var content = { draftID: id, version: unicode, text: unicode, update: id };
+var draft = { ...content, editors: members, sentBy: optional(member) };
+var summary = shape(draft);
+var range = shape({ start: nat, remove: nat, insert: unicode });
+function ranges(v) {
+  if (!list(range)(v))
+    return false;
+  let end = 0;
+  let size = 0;
+  for (const { start, remove, insert } of v) {
+    if (start < end)
+      return false;
+    end = start + remove;
+    size += [...insert].length;
+    if (!nat(end) || size > 65536)
+      return false;
+  }
+  return true;
+}
+var legacy = { seq: optional(nat), requestID: optional(label) };
+var op = shape({ writer: member, ...legacy, previousVersion: unicode, version: id, ranges }, (v) => v.requestID === undefined || v.seq !== undefined);
+var status = one("frozen", "attempted", "delivered", "delivery_unknown");
+var position = { streamID: id, offset: nat, order: nat };
+var cursor = shape({ ...position, draftID: nullable(id), version: nullable(unicode), count, sendStatus: nullable(status) }, (v) => v.order <= v.offset && (v.draftID === null ? v.version === null && !v.count && !v.sendStatus : v.version !== null));
+var committedVersion = nullable(count);
+var result = either(shape({ committedVersion }), one("invalid_update", "empty_draft", "stale_base", "fenced"));
+var v2 = one("v2");
+var ack = { ...draft, memberID: id, seq: nat, replayed: one(true, false), committedVersion };
+var delta = shape({ version: id, update: id, request: optional(id) });
+var decision = one("edit", "noop", "reject", "condition", "fence", "freeze");
+function canonical(v, seat) {
+  return v.seq !== null && v.requestID === JSON.stringify(["v2", v.draftID, seat, v.seq]);
+}
+var action = { method: one("update", "send"), kind: decision, fingerprint: id, result };
+var delivery = { sendID: nullable(id), sendStatus: optional(status) };
+var state = { draftID: id, version: unicode, count };
+var decisionFields = { ...action, ...delivery, ...state };
+function matches({ kind, result: value, count, method, sendID, sendStatus, draftID }) {
+  if (kind !== "freeze" && (sendID !== null || sendStatus !== undefined))
+    return false;
+  if (kind === "freeze" && (method !== "send" || sendID !== `msg_${draftID}`))
+    return false;
+  if ((kind === "edit" || kind === "noop") && method !== "update")
+    return false;
+  if (kind === "fence")
+    return value === "fenced";
+  if (kind === "reject")
+    return method === "send" ? value === "empty_draft" : value === "invalid_update" || value === "stale_base";
+  return typeof value === "object" && value.committedVersion === (kind === "condition" ? null : count);
+}
+function methods(expected) {
+  const room = one(expected);
+  const live = { room, lifetime: id, order: nat };
+  const read = { room, protocol: v2, lifetime: id, members, summary: nullable(summary), cursor, floor: cursor };
+  const snapshot = { ...read, messages: list(message) };
+  const botGrant = shape({ room, memberID: id, botKey: id });
+  function consistent({ cursor, floor, summary }) {
+    if (floor.streamID !== cursor.streamID || floor.offset > cursor.offset || floor.order > cursor.order)
+      return false;
+    return summary ? summary.draftID === cursor.draftID && summary.version === cursor.version : cursor.draftID === null;
+  }
+  const proof = { ...position, room, protocol: v2, ...decisionFields };
+  const key = { seq: nat, requestID: id };
+  const evidence = { ...proof, ...key, seat: id };
+  const prior = { previousDraftID: nullable(id), previousVersion: nullable(unicode) };
+  const input = { base: nullable(unicode), condition: nullable(unicode), fingerprint: nullable(id) };
+  const author = { lifetime: id, seat: id, writer: member, protocol: one("v1", "v2") };
+  const change = { seq: nullable(nat), requestID: nullable(id), delta: nullable(delta), ranges };
+  const fields = { ...position, room, ...state, ...delivery, ...author, ...prior, ...input, ...change };
+  const recordFields = {
+    ...fields,
+    method: one("open", "update", "send", "resolve"),
+    kind: either(decision, one("create", "attempt", "close")),
+    result: either(result, one(null, "delivered", "delivery_unknown"))
+  };
+  function valid(v) {
+    const { kind, method, seq, requestID, fingerprint, base, delta, version } = v;
+    if (!v.offset || v.order > v.offset)
+      return false;
+    if (kind !== "fence" && v.writer.memberID !== v.seat)
+      return false;
+    if (kind !== "edit" && (delta || v.ranges.length))
+      return false;
+    if (kind === "create") {
+      if (seq !== null || requestID || v.result || fingerprint || base !== null || v.condition !== null)
+        return false;
+      return method === "open" && !v.sendID && !v.sendStatus && !version && !v.count;
+    }
+    if (!fingerprint || v.previousVersion === null || v.previousDraftID !== null)
+      return false;
+    if (v.protocol === "v2") {
+      if (!canonical(v, v.seat))
+        return false;
+    } else if (method !== "update" || requestID && (!label(requestID) || seq === null))
+      return false;
+    if (kind === "edit") {
+      if (delta?.version !== version || version === v.previousVersion || !v.count)
+        return false;
+    } else if (v.previousVersion !== version)
+      return false;
+    if (kind === "fence" !== (method === "resolve") || method === "open")
+      return false;
+    if (method !== "resolve" && method === "send" !== (base === null))
+      return false;
+    if ((kind === "attempt" || kind === "close") && v.sendID !== `msg_${v.draftID}`)
+      return false;
+    if (kind === "attempt")
+      return method === "send" && v.result === null;
+    if (kind === "close")
+      return method === "send" && (v.result === "delivered" || v.result === "delivery_unknown");
+    return result(v.result) && matches({ ...v, kind, method: base === null ? "send" : "update", fingerprint, result: v.result });
+  }
+  const original = shape(recordFields, valid);
+  const record = shape({ ...recordFields, freeze: optional(original) }, (v) => valid(v) && (!v.freeze || v.kind === "close" && v.freeze.kind === "freeze" && v.freeze.sendID === v.sendID));
+  const known = shape(evidence, (v) => canonical(v, v.seat) && matches(v));
+  const full = (v) => original(v) && v.protocol === "v2" && decision(v.kind);
+  const found = either(shape({ status: one("record"), proof: full }), shape({ status: one("historical"), proof: either(known, full) }));
+  function mutation(method) {
+    const reply = shape({ ...ack, ...proof, ...key }, (v) => v.method === method && canonical(v, v.memberID) && matches(v) && v.committedVersion === (typeof v.result === "object" ? v.result.committedVersion : null));
+    return either(reply, shape({ historical: full }, ({ historical: v }) => v.method === method || v.kind === "fence" && v.base === null === (method === "send")));
+  }
+  const reason = one("expired", "future", "foreign_stream", "mismatch", "empty");
+  const replay = shape({ ...read, kind: one("replay"), records: list(record) }, (v) => consistent(v) && v.records.every((r) => r.streamID === v.cursor.streamID));
+  return {
+    join: shape({ ...snapshot, memberID: id, secret: id }, (v) => consistent(v)),
+    snapshot: shape({ ...snapshot, botGrant: optional(botGrant) }, (v) => consistent(v) && (!v.botGrant || v.members.some((m) => m.memberID === v.botGrant?.memberID))),
+    open: shape({ ...read, summary, nextSeq: nullable(nat) }, (v) => consistent(v)),
+    catchUp: either(replay, shape({ ...read, kind: one("snapshot"), reason }, (v) => consistent(v))),
+    presence: shape({ ...live, members }),
+    chat: shape({ room, message }),
+    summary: shape({ ...live, summary, op: optional(op) }, (v) => !v.op || v.op.version === v.summary.version),
+    record,
+    update: either(mutation("update"), shape({ ...ack, requestID: optional(label) })),
+    send: mutation("send"),
+    outcome: either(found, shape({ status: one("unknown") })),
+    resolve: either(found, shape({ status: one("unknown"), admission: one("impossible"), barrier: shape(position) }))
+  };
+}
+function decodeSummary(method, room, value) {
+  if (!label(room))
+    return;
+  const checks = methods(room);
+  if (Object.hasOwn(checks, method) && checks[method](value))
+    return value;
 }
 
 // src/desktop/plugin.js

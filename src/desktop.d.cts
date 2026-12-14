@@ -60,3 +60,5 @@ type Layout = { session: number; chat: number; divider: number }
 export function desktopLayout(width: number, preferred?: number): Layout
 export function roster(members: readonly Member[], me: string, expanded?: boolean): { people: Member[]; more: number }
 export function unread(count: number, mine: boolean, visibleAtBottom: boolean): number
+
+export { decodeSummary } from "./summary-ot.ts"
