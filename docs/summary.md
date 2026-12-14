@@ -2,6 +2,20 @@
 
 Together's `join` method returns the `memberID` and `secret` that `open` accepts with `room`. The draft includes `draftID`, `version`, `text`, `editors`, and a read-only Yjs `update`.
 
+## Opt in to the summary edit log
+
+The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch.
+
+Start the server with `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS` set to a comma-separated list of exact OpenCode session IDs. For example, replace the sample ID in `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS=ses_example opencode serve`. The plugin reads this setting at startup. Joining or reading the room can migrate its existing draft. **Keep the ID in the list on restart.** Removing it blocks access to the migrated room. It does not undo the migration.
+
+In the terminal, open **Summary** and look for **Edit log · Send off**. If you see **Save unconfirmed**, reconnect with the same seat and press Ctrl+R. The editor retries the original typed edit before saving later typing. If your seat changed, copy your edits before leaving. A teammate who missed the edit can press Ctrl+R in their editor to refresh, then continue typing.
+
+Existing clients still use the v1 API. Logged draft replies include `logged: true`. Send returns `send_disabled`. A v1 catch-up can return up to 64 edits from the current draft and lifetime when the log covers the whole interval. Otherwise it returns a snapshot. A lost save acknowledgement can still leave live listeners without an event.
+
+For durable replay, use `protocol: "v2"` on `join` and `open`. Save the returned `cursor` and pass it as `after` to `catchUp` with the same protocol and current seat credentials. A matching cursor at or above the retained floor can replay records across restarts. The room keeps 256 records. Each record advances the offset. Only edits advance the cursor's order. Check for a snapshot response when replay is unavailable.
+
+The storage and replay rules below describe rooms with the log off unless stated otherwise.
+
 ## Session location
 
 Call Together with the session's `location`. The plugin there handles the room's draft reads, edits, summary events and Send, even when another project runs the presence sweep. If that plugin is unavailable, requests fail before accessing draft storage. Joining also fails because the reply contains a snapshot. Open the session at its own location and rejoin.
@@ -33,7 +47,7 @@ The server never prompts again for that draft, even after a restart. Retrying Se
 
 ## Changing server versions
 
-This release keeps the existing storage format. If a newer release has prepared or marked a room for migration, this release refuses to load or change its draft. Joining the room also fails because the join reply includes a snapshot. Restart OpenCode with a release that understands the migration.
+Unlisted rooms keep the existing storage format. If storage shows a migration, the server refuses to load or change the draft without the opt-in. Joining also fails because the join reply includes a snapshot. Restart OpenCode with a compatible release and the room listed.
 
 Stop the whole OpenCode process when switching to or from a release without this check. Reloading the plugin can leave older code with a cached draft. Keep older releases away from rooms with a migration in progress. They can overwrite a prepared draft before the marker exists.
 
