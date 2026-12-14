@@ -37,7 +37,13 @@ type Request = Credentials & DraftRequest & DraftChange
 type Method = "open" | "update" | "send" | "catchUp"
 type Notify = (event: PresenceEvent) => Promise<void>
 type Home = ReturnType<typeof createHome>
-type Position = { seats: Map<string, Seat>; cursor: Cursor; directory: string }
+type Position = {
+  seats: Map<string, Seat>
+  cursor: Cursor
+  directory: string
+  repairFrom?: number
+  open?: { draftID: string; editors: WeakSet<Member> }
+}
 const initialCursor = (): Cursor => ({ lifetime: randomUUID(), order: 0 })
 
 export type DecisionRequest = DraftRequest & {
@@ -47,6 +53,37 @@ export type DecisionRequest = DraftRequest & {
     | ({ protocol: "v1"; method: "update" } & DraftChange)
     | ({ protocol: "v2"; seq: number; requestID: string } & (({ method: "update" } & DraftChange) | { method: "send" }))
   )
+
+type CommitRequest = Credentials & (DecisionRequest | { method: "open"; protocol: "v1" | "v2" })
+
+function createRecord({ room, head }: Generation, writer: Member, lifetime: string, protocol: "v1" | "v2"): RoomRecord {
+  return {
+    room,
+    streamID: head.streamID,
+    offset: head.offset + 1,
+    order: head.order,
+    lifetime,
+    method: "open",
+    kind: "create",
+    draftID: randomUUID(),
+    previousDraftID: head.draftID,
+    writer,
+    seat: writer.memberID,
+    protocol,
+    seq: null,
+    requestID: null,
+    fingerprint: null,
+    base: null,
+    condition: null,
+    previousVersion: head.version,
+    version: "",
+    count: 0,
+    ranges: [],
+    delta: null,
+    sendID: null,
+    result: null,
+  }
+}
 
 function proof(record: RoomRecord, method: DecisionRequest["method"]) {
   const { room, protocol, count, streamID, offset, order, kind, fingerprint, result, sendID } = record
@@ -466,6 +503,71 @@ function createHome(
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
+  const storage = (room: RoomKey) => summaryStorage(ctx.storage, room, directory)
+
+  async function begin(room: RoomKey) {
+    const transaction = await storage(room).begin()
+    if (!installed()) throw replaced
+    const position = positions.get(room)
+    if (position?.repairFrom !== undefined && transaction.current.head.offset < position.repairFrom)
+      delete position.repairFrom
+    return transaction
+  }
+
+  async function commit(request: CommitRequest, seat: Seat) {
+    const { room } = request
+    const { current, commit: persist } = await begin(room)
+    if (!installed()) throw replaced
+    const { members, lifetime } = stamp(room).at
+    if (!installed()) throw replaced
+    const position = positions.get(room)
+    if (!position || !members.includes(seat.member)) return "not_member" as const
+
+    const saveRecord = async (record: RoomRecord, retry: RetryState) => {
+      try {
+        return await persist(record, retry)
+      } catch (error) {
+        live.delete(position.seats)
+        rooms.liveV2?.delete(position.seats)
+        position.repairFrom ??= record.offset
+        throw error
+      }
+    }
+
+    let { head } = current
+    const { send } = head
+    if (
+      request.method === "open" &&
+      (!head.draftID || send?.status === "delivered" || send?.status === "delivery_unknown")
+    ) {
+      const record = createRecord(current, seat.member, lifetime, request.protocol)
+      const saved = await saveRecord(record, { highest: {}, recent: [], horizon: 0 })
+      head = saved.head
+    }
+    const { draftID } = head
+    if (!draftID) return "draft_sent" as const
+    if (position.open?.draftID !== draftID) {
+      const editors = new WeakSet<Member>()
+      const last = current.suffix.at(-1)
+      if (last?.kind === "create" && last.draftID === draftID && last.lifetime === lifetime && last.seat) {
+        const opener = position.seats.get(last.seat)
+        if (opener) editors.add(opener.member)
+      }
+      position.open = { draftID, editors }
+    }
+    const opened = position.open.editors
+    const active = (member: Member) => opened.has(member)
+    if (request.method === "open") {
+      opened.add(seat.member)
+      const editors = roster(presence, room, now()).filter(active)
+      return { reply: { draftID, ...new SharedText(head.log).view, editors } }
+    }
+
+    const staged = stageDecision(current, seat, lifetime, request, members.filter(active))
+    if (typeof staged !== "string" && staged.record) await saveRecord(staged.record, staged.retry)
+    return staged
+  }
+
   async function act(method: Method, request: Request, seat: Seat) {
     const { room, draftID } = request
     if (method === "update" && "update" in request) return "version_mismatch" as const
@@ -535,7 +637,11 @@ function createHome(
     act,
     prune,
     stamp,
-    storage: (room: RoomKey) => summaryStorage(ctx.storage, room, directory),
+    storage,
+    commit,
+    async recover(room: RoomKey) {
+      return (await begin(room)).current
+    },
     async locate(room: RoomKey) {
       return (await ctx.session.get({ sessionID: room })).location.directory
     },
@@ -612,11 +718,18 @@ export function summaryDrafts(
       if (!setup.installed()) throw new Error("Summary service stopped")
       return route(request.room, (home) => home.act(method, request, seat))
     },
+    async commit(input: CommitRequest) {
+      const seat = authenticate(presence, input, now())
+      if (!seat) return "not_member" as const
+      if (!setup.installed()) throw new Error("Summary service stopped")
+      const request = structuredClone(input)
+      return route(request.room, (home) => home.commit(request, seat))
+    },
     initialize(room: RoomKey, streamID: string) {
       return route(room, (home) => home.storage(room).initialize(streamID))
     },
     recover(room: RoomKey) {
-      return route(room, (home) => home.storage(room).read())
+      return route(room, (home) => home.recover(room))
     },
     append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
       return route(room, (home) => home.storage(room).append(records, retry))

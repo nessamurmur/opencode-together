@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { join, type Presence } from "../../../src/presence.ts"
 import type { PresenceEvent, SummaryEvent } from "../../../src/rpc.ts"
+import { summaryRequestID } from "../../../src/rpc.ts"
 import { summaryDrafts } from "../../../src/summary-draft.ts"
 import { fakeStorage, freshRoom } from "./room.ts"
 
@@ -58,4 +59,28 @@ export function isolatedRoom() {
       for (const setup of setups) setup.stop()
     },
   }
+}
+
+export async function commitRoom() {
+  const r = isolatedRoom()
+  const { room, home, other } = r
+  const { storage } = home
+  const { set } = storage
+  storage.set = (key, value) => set(key, JSON.parse(JSON.stringify(value)))
+  const ada = r.join()
+  const bo = r.join("Bo")
+  const { commit } = other.drafts
+  const open = (seat: typeof ada) => commit({ ...seat, protocol: "v2", method: "open" })
+  await other.drafts.initialize(room, "stream")
+  const opened = await open(ada)
+  if (typeof opened === "string" || !opened.reply) throw new Error("Missing draft")
+  const { draftID } = opened.reply
+  function request(seat: typeof ada, seq: number) {
+    return { ...seat, draftID, protocol: "v2", seq, requestID: summaryRequestID(draftID, seat.memberID, seq) } as const
+  }
+  function edit(seat: typeof ada, version: string, start: number, insert: string, seq = 1) {
+    return { ...request(seat, seq), method: "update" as const, version, diff: { start, remove: 0, insert } }
+  }
+  const bytes = () => JSON.stringify([...storage.data])
+  return { ...r, storage, ada, bo, draftID, commit, open, request, edit, bytes }
 }

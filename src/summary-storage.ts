@@ -345,6 +345,24 @@ export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | 
     return slot
   }
 
+  function append(current: Slot, records: RoomRecord[], retry: RetryState) {
+    const all = [...current.suffix, ...records]
+    const evicted = all.slice(0, -WINDOW)
+    return save({
+      schema: 2,
+      room,
+      home,
+      streamID: current.streamID,
+      ...(current.sourceDigest && { sourceDigest: current.sourceDigest }),
+      generation: current.generation + 1,
+      parent: current.checksum,
+      checkpoint: evicted.length ? fold(room, current.checkpoint, evicted) : current.checkpoint,
+      suffix: all.slice(-WINDOW),
+      head: fold(room, current.head, records),
+      retry,
+    })
+  }
+
   return {
     read,
     async migrate(streamID: string, presence: Presence) {
@@ -371,22 +389,15 @@ export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | 
     async append(records: RoomRecord[], retry: RetryState) {
       check(records.length)
       const staged = structuredClone({ records, retry })
+      return append(await read(), staged.records, staged.retry)
+    },
+    // The home queue holds this generation from the read through the decision and save.
+    async begin() {
       const current = await read()
-      const all = [...current.suffix, ...staged.records]
-      const evicted = all.slice(0, -WINDOW)
-      return save({
-        schema: 2,
-        room,
-        home,
-        streamID: current.streamID,
-        ...(current.sourceDigest && { sourceDigest: current.sourceDigest }),
-        generation: current.generation + 1,
-        parent: current.checksum,
-        checkpoint: evicted.length ? fold(room, current.checkpoint, evicted) : current.checkpoint,
-        suffix: all.slice(-WINDOW),
-        head: fold(room, current.head, staged.records),
-        retry: staged.retry,
-      })
+      return {
+        current,
+        commit: (record: RoomRecord, retry: RetryState) => append(current, [record], retry),
+      }
     },
   }
 }

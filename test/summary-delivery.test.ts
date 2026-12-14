@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Summary, SummaryCatchUp, SummaryEvent } from "../src/rpc.ts"
+import { SharedText } from "../src/shared-text.ts"
+import { commitRoom } from "../tests/property/support/isolated-room.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 async function session() {
@@ -150,62 +152,61 @@ test("retrying an uncommitted edit emits one operation and replaying it emits no
   expect(await d.since("")).toMatchObject({ ops })
 })
 
-test.failing("lost save proof", async () => {
-  await using d = await session()
-  const bo = await d.join(d.room, "Bo")
-  const empty = (await d.call("open", bo)) as Summary
-  const before = await d.snapshot(d.room)
-  expect(empty.text).toBe("")
-  const { set } = d.storage
-  d.storage.set = async (key, value) => {
+test("lost save proof: one durable A before retry and AB after restart", async () => {
+  using d = await commitRoom()
+  const { room, storage, draftID, ada, bo, commit } = d
+  expect(await d.open(bo)).toMatchObject({ reply: { draftID, version: "", text: "" } })
+  const before = await d.home.drafts.recover(room)
+  const a = d.edit(ada, "", 0, "A")
+  const { set } = storage
+  storage.set = async (key, value) => {
     await set(key, value)
     throw new Error("lost acknowledgement")
   }
-  await expect(d.update()).rejects.toThrow("lost acknowledgement")
-  d.storage.set = set
+  await expect(commit(a)).rejects.toThrow("lost acknowledgement")
+  storage.set = set
 
-  const saved = await d.snapshot(d.room)
-  const { draftID, version } = empty
-  const caught = (await d.call("catchUp", { ...bo, draftID, version })) as SummaryCatchUp
-  const retry = await d.update()
-  const retried = await d.snapshot(d.room)
-  const a = saved.summary
-  if (!a) throw new Error("Missing saved draft")
-  expect(a.text).toBe("A")
-  expect(a.version).not.toBe(version)
-  expect(retry).toMatchObject({ replayed: true, version: a.version, text: "A" })
-  expect(retried).toEqual(saved)
-  expect([saved.lifetime, caught.lifetime]).toEqual([before.lifetime, before.lifetime])
+  const bytes = d.bytes()
+  expect(bytes).not.toContain(ada.secret)
+  const saved = await d.other.drafts.recover(room)
+  const { version, text } = new SharedText(saved.head.log).view
+  expect(text).toBe("A")
+  expect(saved.head).toMatchObject({ offset: before.head.offset + 1, order: before.head.order + 1, count: 1 })
+  expect(saved.suffix).toEqual([
+    ...before.suffix,
+    expect.objectContaining({
+      kind: "edit",
+      draftID,
+      lifetime: before.suffix[0].lifetime,
+      seat: ada.memberID,
+      requestID: a.requestID,
+      seq: 1,
+      previousVersion: "",
+      version,
+      ranges: [a.diff],
+      delta: saved.head.log[0],
+    }),
+  ])
+  expect(saved.retry).toMatchObject({
+    highestV2: { [ada.memberID]: 1 },
+    recent: [{ requestID: a.requestID, proof: { offset: saved.head.offset, order: saved.head.order } }],
+  })
+  expect(await commit(a)).toMatchObject({ reply: { replayed: true, version, text: "A" } })
+  expect(d.bytes()).toBe(bytes)
 
-  const b = await d.call("update", {
-    ...bo,
-    draftID,
-    version: a.version,
-    seq: 1,
-    diff: { start: 1, remove: 0, insert: "B" },
-  })
-  const last = d.summaries().at(-1)
-  await d.leave(bo)
-  expect(b).toMatchObject({ text: "AB" })
-  expect(last).toMatchObject({
-    lifetime: before.lifetime,
-    order: saved.order + 1,
-    op: { previousVersion: a.version, writer: { memberID: bo.memberID } },
-  })
-
-  const ops = "ops" in caught ? caught.ops : []
-  const next = before.order + 1
-  expect({ orders: [before.order, saved.order, caught.order], replayed: ops.length }).toEqual({
-    orders: [before.order, next, next],
-    replayed: 1,
-  })
-  expect(ops[0]).toMatchObject({
-    writer: { memberID: d.ada.memberID },
-    seq: 1,
-    previousVersion: version,
-    version: a.version,
-    ranges: [{ start: 0, remove: 0, insert: "A" }],
-  })
+  expect(await commit(d.edit(bo, version, 1, "B"))).toMatchObject({ reply: { text: "AB" } })
+  d.home.drafts.stop()
+  d.presence.clear()
+  d.join("Cy")
+  const restarted = d.home.start()
+  const final = await restarted.recover(room)
+  expect(final.suffix).toEqual([
+    ...saved.suffix,
+    expect.objectContaining({ kind: "edit", seat: bo.memberID, previousVersion: version, order: saved.head.order + 1 }),
+  ])
+  expect(new SharedText(final.head.log).view.text).toBe("AB")
+  expect(final.head.count).toBe(2)
+  expect(d.other.io).toEqual([])
 })
 
 test("lost save proof control: throwing before the save advances nothing", async () => {
