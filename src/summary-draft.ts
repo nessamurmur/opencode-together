@@ -228,7 +228,11 @@ function createHome(
     const saving = positions.get(room)
     if (seats) live.delete(seats)
     await ctx.storage.set(current(room), draft.stored)
-    if (draft.stored.sent) await deliver(room, draft.stored.sent)
+    if (opener) editors.set(room, new Set([opener]))
+    if (draft.stored.sent) {
+      editors.delete(room)
+      await deliver(room, draft.stored.sent)
+    }
     // A completed write still belongs to storage when its live audience has changed.
     const members = roster(presence, room, now())
     if (
@@ -239,8 +243,6 @@ function createHome(
       !members.length
     )
       return view(room, draft, members)
-    if (opener) editors.set(room, new Set([opener]))
-    if (draft.stored.sent) editors.delete(room)
     live.set(saving.seats, draft)
     return op === null ? view(room, draft, members) : announce(room, draft, op)
   }
