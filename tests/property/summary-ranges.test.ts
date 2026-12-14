@@ -2,7 +2,14 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
-import { type Summary, type SummaryAck, type TextDiff, Together } from "../../src/rpc.ts"
+import {
+  decodeSummaryRequestID,
+  type Summary,
+  type SummaryAck,
+  summaryRequestID,
+  type TextDiff,
+  Together,
+} from "../../src/rpc.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
@@ -79,6 +86,36 @@ test("10,000 identified no-ops keep one counter and 64 replies for one seat", ()
 
 const point = gs.sampledFrom(["a", "b", "🦊", "e\u0301", "\u0301", "日", "�", "\n"])
 const text = gs.arrays(point, { maxSize: 5 }).map((s) => s.join(""))
+
+test("decision IDs accept only canonical draft, seat and sequence tuples (seed 29381)", () =>
+  new hegel.Hegel((tc) => {
+    const draftID = `draft,"${tc.draw(text)}`
+    const memberID = `seat]${tc.draw(text)}`
+    const seq = tc.draw(gs.integers({ minValue: 0, maxValue: Number.MAX_SAFE_INTEGER }))
+    const id = summaryRequestID(draftID, memberID, seq)
+    expect(id).toBe(JSON.stringify(["v2", draftID, memberID, seq]))
+    expect(decodeSummaryRequestID(id)).toEqual({ draftID, memberID, seq })
+    for (const invalid of [
+      id.slice(1),
+      ` ${id}`,
+      id.replace('"v2"', '"v1"'),
+      id.replace(/\]$/, ",null]"),
+      '["v2","d","m",1.0]',
+      '["v2","d","m","1"]',
+      '["v2",1,"m",1]',
+      '["v2","d","",1]',
+      "null",
+    ]) {
+      expect(decodeSummaryRequestID(invalid)).toBeUndefined()
+    }
+    for (const bad of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity]) {
+      expect(() => summaryRequestID(draftID, memberID, bad)).toThrow()
+      expect(decodeSummaryRequestID(JSON.stringify(["v2", draftID, memberID, bad]))).toBeUndefined()
+    }
+  })
+    .settings({ seed: 29381 })
+    .runSync())
+
 const edit = gs.composite((tc) => {
   const parts = tc.draw(gs.arrays(gs.record({ keep: text, remove: text, insert: text }), { minSize: 2, maxSize: 6 }))
   const tail = tc.draw(text)
