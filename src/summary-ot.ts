@@ -449,9 +449,54 @@ function advances(current: SummaryRead, next: Value<Methods[ReadMethod]>) {
   return !("kind" in next) || catchesUp(current, next)
 }
 
+type CountPoint = Pick<SummaryCursor, "draftID" | "version" | "order" | "count">
+type DraftCounts = {
+  orderMinusCount: number
+  counts: Map<string, number>
+  versions: Map<number, string>
+}
+
+function verifiedCounts() {
+  const drafts = new Map<string, DraftCounts>()
+  return (points: CountPoint[]) => {
+    const batch = new Map<string, DraftCounts>()
+    for (const { draftID, version, order, count } of points) {
+      if (draftID === null || version === null) continue
+      if ((count === 0) !== (version === "")) return false
+      // Imports can start with edits, and replacement drafts keep the room's order.
+      const known = drafts.get(draftID)
+      let added = batch.get(draftID)
+      if (!added) {
+        added = { orderMinusCount: known?.orderMinusCount ?? order - count, counts: new Map(), versions: new Map() }
+        batch.set(draftID, added)
+      }
+      if (added.orderMinusCount !== order - count) return false
+      const priorCount = known?.counts.get(version) ?? added.counts.get(version)
+      const priorVersion = known?.versions.get(count) ?? added.versions.get(count)
+      if (priorCount !== undefined && priorCount !== count) return false
+      if (priorVersion !== undefined && priorVersion !== version) return false
+      added.counts.set(version, count)
+      added.versions.set(count, version)
+    }
+    for (const [id, added] of batch) {
+      const known = drafts.get(id)
+      if (!known) {
+        drafts.set(id, added)
+        continue
+      }
+      for (const [version, count] of added.counts) {
+        known.counts.set(version, count)
+        known.versions.set(count, version)
+      }
+    }
+    return true
+  }
+}
+
 export function followSummary(credentials: Credentials, transport: Transport) {
   const seat = summarySeat(credentials)
   const { room, protocol } = seat
+  const remember = verifiedCounts()
   const listeners = new Set<() => void>()
   const hints = new Map<number, { cursor: SummaryCursor; readID: number }>()
   let current: SummaryRead | undefined
@@ -484,6 +529,26 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     backoff = Math.min(backoff * 2, 5_000)
   }
 
+  function verify(pending: Pending, outcome: unknown) {
+    if (phase === "disposed" || pending.request.room !== room) return false
+    const value = decodeSummary("outcome", room, outcome)
+    if (!value || value.status === "unknown") return false
+    const { proof } = value
+    if (proof.streamID !== current?.cursor.streamID || !belongs(pending, proof)) return false
+    const { cursor, request } = pending
+    const edits = proof.order - cursor.order
+    const offsets = proof.offset - cursor.offset
+    if (edits < 0 || edits > proof.count || edits > offsets) return false
+    if (proof.kind === "edit") {
+      if (edits !== 1 || ("previousVersion" in proof && proof.previousVersion !== request.expectedVersion)) return false
+    } else {
+      if (edits === offsets) return false
+      if ((proof.kind === "noop" || proof.kind === "freeze") && edits !== 0) return false
+      if (proof.kind === "condition" && edits === 0) return false
+    }
+    return remember([{ ...cursor, count: proof.count - edits }, proof])
+  }
+
   async function read(method: ReadMethod) {
     if (phase === "disposed") return
     phase = "reading"
@@ -503,6 +568,8 @@ export function followSummary(credentials: Credentials, transport: Transport) {
     const next = decodeSummary(method, room, value)
     if (!next || (current && !advances(current, next))) return retry(method)
     const { lifetime, members, summary, cursor, floor } = next
+    const records = "records" in next ? next.records : []
+    if (!remember([floor, ...records, cursor])) return retry(method)
     if (!summary || closed(cursor)) {
       return method === "open" ? retry(method) : open()
     }
@@ -564,6 +631,7 @@ export function followSummary(credentials: Credentials, transport: Transport) {
   watch("open")
   return {
     state: () => structuredClone(current),
+    verify,
     writable(): SummaryCursor | undefined {
       if (phase !== "idle" || !current?.summary || current.cursor.sendStatus || current.summary.sentBy) return
       if (current.members.some((m) => m.memberID === seat.memberID)) return { ...current.cursor }
