@@ -13,10 +13,10 @@ set -euo pipefail
 TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
-SPEC_RUNS=8
-COUNTEREXAMPLES=26
+SPEC_RUNS=9
+COUNTEREXAMPLES=33
 # Each config the real model must pass.
-SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg)
+SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg)
 # Each mutant config and the rule TLC must report violated with it.
 MUTANTS=(
   "RoomMutant.cfg NoExpiredMemberShown"
@@ -45,6 +45,13 @@ MUTANTS=(
   "LifetimeOwnerMutantForgetOwner.cfg I9SweepAnnounced"
   "LifetimeQueueMutantForget.cfg I7EmptyAnchored"
   "LifetimeQueueMutantStale.cfg I8NoReuse"
+  "EditLogMutantDropLostAck.cfg RestartPreservesA"
+  "EditLogMutantPresenceOrder.cfg Gapless"
+  "EditLogMutantClearHistory.cfg RestartPreservesA"
+  "EditLogMutantRegressHead.cfg CheckpointHead"
+  "EditLogMutantCorruptFloor.cfg CheckpointFloor"
+  "EditLogMutantPresenceVersion.cfg CheckpointFloor"
+  "EditLogMutantDuplicateDelta.cfg Complete"
 )
 
 if [ "${#SPECS[@]}" -ne "$SPEC_RUNS" ] || [ "${#MUTANTS[@]}" -ne "$COUNTEREXAMPLES" ]; then
