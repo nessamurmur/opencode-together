@@ -16,6 +16,7 @@ export type Draft = {
   readonly draftID?: string
   readonly editors?: string
   readonly note?: string
+  readonly retryOrRefresh?: () => void
   readonly sentBy?: string
   finish: (value?: string) => void
 }
@@ -55,6 +56,9 @@ export function createSummary({
     active = editor
     editor.resync()
     setDraft({
+      get retryOrRefresh() {
+        return state().summary.logged ? editor.retryOrRefresh : undefined
+      },
       get text() {
         return state().text
       },
@@ -108,7 +112,15 @@ export function createSummary({
       await opening.ready
     }
     const target = draft()
-    if (mode === "visit" || owner !== seat() || !target || target.text || writing()) return
+    if (
+      mode === "visit" ||
+      owner !== seat() ||
+      !target ||
+      target.text ||
+      (target.retryOrRefresh && target.note) ||
+      writing()
+    )
+      return
     if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
     const draftID = target.draftID
     setWriting(true)
@@ -128,7 +140,14 @@ export function createSummary({
       if (target !== draft() || target.sentBy || target.text) return
       const latest = (await owner.snapshot()).summary
       if (!latest || latest.draftID !== draftID || latest.sentBy || latest.text) return active?.resync()
-      if (target !== draft() || target.draftID !== draftID || target.sentBy || target.text) return
+      if (
+        target !== draft() ||
+        target.draftID !== draftID ||
+        target.sentBy ||
+        target.text ||
+        (target.retryOrRefresh && target.note)
+      )
+        return
       await owner.update(latest.draftID, {
         version: latest.version,
         expectedVersion: latest.version,
@@ -268,7 +287,11 @@ function SummaryEditor(props: {
         ]}
         onSubmit={() => (editor.plainText ? draft.finish(editor.plainText) : props.summarize())}
       />
-      <text fg={accent(ctx)}>{draft.text && "Enter sends · "}Shift+Enter new line · Esc leaves</text>
+      <text fg={accent(ctx)}>
+        {draft.retryOrRefresh
+          ? "Edit log · Send off · Ctrl+R retry or refresh"
+          : `${draft.text ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`}
+      </text>
     </box>
   )
 }

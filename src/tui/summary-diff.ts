@@ -44,7 +44,7 @@ function draftSent(error: unknown) {
 }
 
 export function createDraft(
-  seat: Pick<Seat, "update" | "send" | "open" | "snapshot">,
+  seat: Pick<Seat, "memberID" | "update" | "send" | "open" | "snapshot">,
   initial: Summary,
   render: (state: DraftState) => void,
   error: (error: unknown) => void,
@@ -54,6 +54,7 @@ export function createDraft(
   let note: string | undefined
   let submitted: string | undefined
   let sent: Summary | undefined
+  let pending: { target: string; memberID: string } | undefined
   let refresh = false
   let busy = false
   let saving: Promise<void> | undefined
@@ -86,8 +87,8 @@ export function createDraft(
     refresh = true
   }
 
-  function flush() {
-    if (!busy && !stopped && !summary.sentBy) saving = save()
+  function flush(retry = false) {
+    if ((!pending || retry) && !busy && !stopped && !summary.sentBy) saving = save()
   }
 
   function review() {
@@ -99,13 +100,25 @@ export function createDraft(
     busy = true
     try {
       while (!stopped && !summary.sentBy) {
-        const target = submitted ?? text
+        const target = pending?.target ?? submitted ?? text
         const { draftID, version } = summary
         try {
           if (sent) {
             await afterSend()
           } else if (target !== summary.text) {
-            const result = await seat.update(draftID, { version, diff: diff(summary.text, target) })
+            if (summary.logged) {
+              if (!seat.memberID || (pending && pending.memberID !== seat.memberID)) {
+                note = "Seat changed. Copy your edits before reopening the room."
+                show()
+                return
+              }
+              pending ??= { target, memberID: seat.memberID }
+            }
+            const result = await seat.update(draftID, { version, diff: diff(summary.text, target) }, pending?.memberID)
+            if (pending) {
+              pending = undefined
+              note = undefined
+            }
             if (submitted !== undefined && target !== result.text) review()
             text = merge(target, result.text, text)
             summary = result
@@ -132,13 +145,17 @@ export function createDraft(
             summary = result
           } else break
         } catch (cause) {
-          if (!draftSent(cause)) throw cause
+          if (pending || !draftSent(cause)) throw cause
           await afterSend()
         }
         show()
       }
     } catch (cause) {
       submitted = undefined
+      if (pending) {
+        note = "Save unconfirmed. Ctrl+R to retry."
+        show()
+      }
       if (!stopped) error(cause)
     } finally {
       busy = false
@@ -156,8 +173,12 @@ export function createDraft(
       show()
       flush()
     },
+    retryOrRefresh() {
+      refresh = true
+      flush(true)
+    },
     send() {
-      if (submitted !== undefined || stopped || summary.sentBy || sent) return
+      if (summary.logged || submitted !== undefined || stopped || summary.sentBy || sent) return
       submitted = text
       resync()
     },

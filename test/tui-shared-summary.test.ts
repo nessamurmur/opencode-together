@@ -265,3 +265,67 @@ test("two generated summaries based on the same empty draft save only the first"
     expect((await bo.seat.snapshot()).summary?.text).toBe("Monday")
   })
 })
+
+test("logged draft waits for an explicit same-seat retry and keeps later typing separate", async () => {
+  const initial = { logged: true, draftID: "one", version: "", text: "", update: "", editors: [] } as const
+  const calls: unknown[] = []
+  const errors: unknown[] = []
+  let latest: DraftState["summary"] = initial
+  let state: DraftState = { summary: initial, text: "" }
+  let memberID = "ada"
+  const draft = createDraft(
+    {
+      get memberID() {
+        return memberID
+      },
+      async update(id, change, member) {
+        calls.push([id, change, member])
+        if (calls.length === 1) throw new Error("lost acknowledgement")
+        latest = { ...initial, version: change.diff.insert, text: latest.text + change.diff.insert }
+        return latest
+      },
+      async snapshot() {
+        return { lifetime: "one", order: 1, room: "room", members: [], messages: [], summary: latest }
+      },
+      async open() {
+        return initial
+      },
+      async send() {
+        throw new Error("Send should be disabled")
+      },
+    },
+    initial,
+    (next) => {
+      state = next
+    },
+    (error) => errors.push(error),
+  )
+  draft.change("A")
+  await Bun.sleep(0)
+  draft.resync()
+  draft.receive(initial)
+  draft.change("AB")
+  draft.send()
+  await Bun.sleep(0)
+  expect(calls).toHaveLength(1)
+  expect(state.note).toContain("retry")
+  memberID = "bo"
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(calls).toHaveLength(1)
+  memberID = "ada"
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(calls).toEqual([
+    ["one", { version: "", diff: { start: 0, remove: 0, insert: "A" } }, "ada"],
+    calls[0],
+    ["one", { version: "A", diff: { start: 1, remove: 0, insert: "B" } }, "ada"],
+  ])
+  expect(state.text).toBe("AB")
+  latest = { ...latest, text: "ABC" }
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(state.text).toBe("ABC")
+  expect(errors).toHaveLength(1)
+  await draft.stop()
+})

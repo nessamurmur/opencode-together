@@ -32,12 +32,17 @@ export type SeatOptions = {
 }
 
 export type Seat = {
+  readonly memberID?: string
   closeSummary?: () => Promise<void>
   readonly apply: (next: Step) => void
   readonly resync: () => Promise<void>
   readonly say: (text: string) => Promise<void>
   readonly open: () => Promise<Summary>
-  readonly update: (draftID: string, change: TextChange & Pick<DraftRequest, "expectedVersion">) => Promise<Summary>
+  readonly update: (
+    draftID: string,
+    change: TextChange & Pick<DraftRequest, "expectedVersion">,
+    memberID?: string,
+  ) => Promise<Summary>
   readonly send: (draftID: string, expectedVersion: string) => Promise<Summary>
   readonly snapshot: () => Promise<Snapshot>
   readonly rename: (name: string | undefined) => Promise<void>
@@ -153,13 +158,21 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
   }
 
   const seat: Seat = {
+    get memberID() {
+      return credentials?.memberID
+    },
     apply: emit,
     resync,
     say: async (text) => {
       await asMember(rpc.say, { text })
     },
     open: () => asMember(rpc.open, {}) as Promise<Summary>,
-    update: (draftID, change) => asMember(rpc.update, { ...change, draftID }) as Promise<Summary>,
+    async update(draftID, change, memberID) {
+      const input = { ...change, draftID }
+      if (!memberID) return asMember(rpc.update, input) as Promise<Summary>
+      if (credentials?.memberID !== memberID || !rpc.update) throw new Error("Your seat changed.")
+      return rpc.update({ ...input, ...credentials }, at) as Promise<Summary>
+    },
     send: (draftID, expectedVersion) => asMember(rpc.send, { draftID, expectedVersion }) as Promise<Summary>,
     snapshot,
     rename,
