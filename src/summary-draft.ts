@@ -1059,7 +1059,7 @@ export function summaryDrafts(
     },
     own(announce: (room: RoomKey) => Promise<void>) {
       setup.ready?.resolve()
-      if (setup.generation.drain || !setup.installed()) return
+      if (!setup.installed()) return
       sweeps.set(directory, announce)
     },
     sweep(room: RoomKey) {

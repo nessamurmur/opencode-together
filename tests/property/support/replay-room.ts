@@ -6,7 +6,7 @@ type Reader = Seat & { protocol: "v2" }
 export async function replayRoom() {
   const room = freshRoom()
   let enabled = true
-  const server = await startRoom(0, undefined, "home", undefined, (id) => enabled && room === id)
+  const server = await startRoom(0, undefined, "home", undefined, { summaryLog: (id) => enabled && room === id })
   const { call, storage } = server
   const seats: Reader[] = []
   return {
