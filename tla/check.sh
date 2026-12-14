@@ -13,10 +13,10 @@ set -euo pipefail
 TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
-SPEC_RUNS=11
-COUNTEREXAMPLES=51
+SPEC_RUNS=12
+COUNTEREXAMPLES=65
 # Each config the real model must pass.
-SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg RetryEvidence21.cfg RetryEvidence12.cfg)
+SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg RetryEvidence21.cfg RetryEvidence12.cfg SendDelivery.cfg)
 # Each mutant config and the rule TLC must report violated with it.
 MUTANTS=(
   "RoomMutant.cfg NoExpiredMemberShown"
@@ -70,6 +70,20 @@ MUTANTS=(
   "RetryEvidenceMutantZeroHorizon.cfg HorizonCorrect"
   "RetryEvidenceMutantDropLostReply.cfg LostReplyDurable"
   "RetryEvidenceMutantWrongResolve.cfg ResolveAgreement"
+  "SendDeliveryMutantChangeVersion.cfg ImmutableFreeze"
+  "SendDeliveryMutantDropRetainedText.cfg ImmutableFreeze"
+  "SendDeliveryMutantRepromptCancel.cfg AtMostOnePrompt"
+  "SendDeliveryMutantRepromptCrash.cfg AtMostOnePrompt"
+  "SendDeliveryMutantRepromptLostClose.cfg AtMostOnePrompt"
+  "SendDeliveryMutantLostClaimAckPrompt.cfg ClaimBeforePrompt"
+  "SendDeliveryMutantPromptLegacy.cfg ClaimBeforePrompt"
+  "SendDeliveryMutantSweepPrompts.cfg ClaimBeforePrompt"
+  "SendDeliveryMutantEarlySentBy.cfg DeliveredCloseBeforeSentBy"
+  "SendDeliveryMutantUnknownSentBy.cfg DeliveredCloseBeforeSentBy"
+  "SendDeliveryMutantDuplicateClose.cfg SingleClosePerFreeze"
+  "SendDeliveryMutantReconcileEarly.cfg SingleClosePerFreeze"
+  "SendDeliveryMutantReplaceEarly.cfg NoReplacementBeforeClose"
+  "SendDeliveryMutantSkipReview.cfg NoReplacementBeforeClose"
 )
 
 if [ "${#SPECS[@]}" -ne "$SPEC_RUNS" ] || [ "${#MUTANTS[@]}" -ne "$COUNTEREXAMPLES" ]; then

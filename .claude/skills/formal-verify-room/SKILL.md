@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 11 passing runs, then 51 mutants that must fail
+tla/check.sh          # everything: 12 passing runs, then 65 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. One run and 14 mutants check Send delivery through cancellation. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -48,6 +48,8 @@ The retry model uses two seats, two drafts and up to four requests. Each seat ca
 | --------------------- | --------------------- | --------------- | ----- |
 | `RetryEvidence21.cfg` | 2 / 1                 | 350,219         | 17    |
 | `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
+
+The Send delivery model (`tla/SendDelivery.tla`) uses two drafts, two seats and up to two edits per draft. With two workers and a 2 GB heap, `SendDelivery.cfg` explores 49,064 distinct states at depth 22 (~1 s). Its 14 mutants stop at their first violation.
 
 If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -85,6 +87,15 @@ Two constants switch parts of the model on, so each config pays only for what it
 - `HorizonCorrect` checks the oldest remaining reply's log length after eviction, monotonicity within a draft and rejection of bases below the horizon. `NoFalseRefusal` catches premature expiry and stale refusals at or above the horizon.
 - `ReloadPreservesEvidence` checks memory and ceilings after recovery. `LostReplyDurable` checks that dropping an RPC reply preserves the stored effect and evidence.
 - `ResolveAgreement` checks proof before fencing and unknown results with a barrier. A miss alone cannot authorize resubmission. Replay must cover the interval from before dispatch through the barrier and exclude the key. `FenceIrreversible` forbids both a fence and a successful edit for the same key.
+
+### Send delivery
+
+- `ImmutableFreeze` checks that a frozen draft keeps its sender, reviewed version, text, message ID and request proof unchanged, blocks edits after freeze and retains the frozen text on `delivery_unknown`.
+- `AtMostOnePrompt` checks at most one prompt call and one historical acceptance per draft across crash, cancel, revert, lost close acknowledgement and prompt error.
+- `ClaimBeforePrompt` checks that only a worker observing its own durable claim may prompt, never on a legacy missing receipt and never from reads, sweeps or leave.
+- `DeliveredCloseBeforeSentBy` checks that a `delivered` close persists against the freeze before publishing `sentBy`, and `delivery_unknown` never publishes `sentBy`.
+- `SingleClosePerFreeze` checks at most one close write per freeze, receipt retry checking storage for close first and explicit retirement waiting for the worker to drain.
+- `NoReplacementBeforeClose` checks that draft 2 is created only after draft 1 closes, links draft 1 as predecessor and requires fresh review before a new Send.
 
 ## Read a failure
 
@@ -156,6 +167,7 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
 | `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`tla/EditLog.tla`)                                                     |
 | `Submit`, `Resolve`, `RPC`, `Lifecycle`, `Reload`          | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact.                   |
+| `Freeze`, `ClaimAttempt`, `StartPrompt`, `Reconcile`       | Send lifecycle through cancel, revert, crash, lost ack, receipt retry, legacy missing receipt and replacement (`tla/SendDelivery.tla`).                          |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
 Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
