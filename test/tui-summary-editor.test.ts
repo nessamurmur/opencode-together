@@ -15,7 +15,7 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const ada = { ...PALETTE[0], memberID: "a", initial: "A", name: "Ada" }
 const bo = { ...PALETTE[1], memberID: "b", initial: "B", name: "Bo" }
 
-function room(competingSummary?: string) {
+function room(competingSummary?: string, uncertain = false) {
   const fake = fakeClient({ reply: "Keep drafts." })
   const errors: string[] = []
   const commands: string[] = []
@@ -38,6 +38,7 @@ function room(competingSummary?: string) {
   let latest: Snapshot = { draftID: "one", text: "", editors: [ada], version: "", update: "" }
   const seat: Partial<Seat> = {
     open: async () => {
+      if (uncertain) throw { type: "send_uncertain" }
       const initial = latest
       latest = { ...latest, editors: [ada, bo] }
       return initial
@@ -170,5 +171,18 @@ test("a competing summary saved after the empty snapshot wins without combining 
   await Bun.sleep(0)
   expect(r.read()).toBe("Bo's summary.")
   expect(r.summary.draft()?.text).toBe("Bo's summary.")
+  expect(r.errors).toEqual([])
+})
+
+test("an unconfirmed Send shows copyable text without an editor or a delivery claim", async () => {
+  const r = room(undefined, true)
+  r.saved("Retained summary")
+  await using screen = await testRender(r.render, { width: 56, height: 12 })
+  await screen.flush()
+  const frame = screen.captureCharFrame()
+  expect(frame).toContain("Earlier Send unconfirmed")
+  expect(frame).toContain("Retained summary")
+  expect(frame).not.toContain("Sent by")
+  expect(r.field()).toBeUndefined()
   expect(r.errors).toEqual([])
 })

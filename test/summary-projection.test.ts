@@ -112,3 +112,44 @@ test("terminal catch-up projects only the edits of the current draft and lifetim
     await server.stop()
   }
 })
+
+test("an imported Send without a receipt keeps its text and refuses a writable open", async () => {
+  const room = freshRoom()
+  let enabled = false
+  let prompts = 0
+  const server = await startRoom(
+    0,
+    async () => {
+      prompts++
+      throw new Error("lost prompt reply")
+    },
+    "home",
+    undefined,
+    { summaryLog: () => enabled },
+  )
+  const { call } = server
+  try {
+    const ada = await server.join(room, "Ada")
+    const { draftID } = (await call("open", ada)) as Summary
+    const edit = { ...ada, draftID, version: "", diff: { start: 0, remove: 0, insert: "A" } }
+    await call("update", edit)
+    await expect(call("send", { ...ada, draftID })).rejects.toThrow("lost prompt reply")
+    await server.leave(ada)
+    enabled = true
+    await server.reload()
+    const bo = await server.join(room, "Bo")
+    const bytes = structuredClone([...server.storage.data])
+    expect(await call("open", bo)).toMatchObject({ type: "send_uncertain" })
+    expect(
+      await call("update", { ...bo, draftID, version: "", diff: { start: 0, remove: 0, insert: "B" } }),
+    ).toMatchObject({ type: "draft_sent" })
+    const snapshot = await server.snapshot(room)
+    expect(snapshot.summary).toMatchObject({ draftID, text: "A", editors: [] })
+    expect(snapshot.summary?.sentBy).toBeUndefined()
+    expect([...server.storage.data]).toEqual(bytes)
+    expect(prompts).toBe(1)
+    await server.leave(bo)
+  } finally {
+    await server.stop()
+  }
+})

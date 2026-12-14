@@ -845,6 +845,8 @@ function createHome(
     let state = current
     const { head } = current
     const { send } = head
+    if (request.method === "open" && request.protocol === "v1" && send?.status === "attempted")
+      return "send_uncertain" as const
     if (
       request.method === "open" &&
       (!head.draftID || send?.status === "delivered" || send?.status === "delivery_unknown")

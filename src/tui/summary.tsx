@@ -18,6 +18,7 @@ export type Draft = {
   readonly note?: string
   readonly retryOrRefresh?: () => void
   readonly sentBy?: string
+  readonly sendUncertain?: boolean
   finish: (value?: string) => void
 }
 
@@ -45,11 +46,27 @@ export function createSummary({
   const report = (error: unknown) => ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
 
   const open = async (owner: Seat, room: RoomKey, memberID: string) => {
-    const initial = await owner.open()
+    const initial = await owner.open().catch(async (cause) => {
+      if (cause?.type !== "send_uncertain") throw cause
+      const summary = (await owner.snapshot()).summary
+      if (!summary) throw cause
+      return { ...summary, sendUncertain: true }
+    })
     if (owner !== seat() || opening?.memberID !== memberID) return
     openedBy = memberID
-    if (draft()?.draftID === initial.draftID) return active?.resync()
+    if (draft()?.draftID === initial.draftID && !("sendUncertain" in initial)) return active?.resync()
     void active?.stop()
+    const close = () => {
+      const route = ctx.ui.router.current()
+      if (route.type === "session" && route.sessionID === room) return
+      active = undefined
+      setDraft(undefined)
+    }
+    if ("sendUncertain" in initial) {
+      active = undefined
+      setDraft({ text: initial.text, draftID: initial.draftID, sendUncertain: true, finish: close })
+      return
+    }
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
     owner.closeSummary = editor.stop
@@ -81,10 +98,7 @@ export function createSummary({
       },
       finish(value) {
         if (value !== undefined) return editor.send()
-        const route = ctx.ui.router.current()
-        if (route.type === "session" && route.sessionID === room) return
-        active = undefined
-        setDraft(undefined)
+        close()
       },
     })
   }
@@ -198,11 +212,15 @@ export function Summary(props: {
     >
       {(draft: Draft) => (
         <Show
-          when={!draft.sentBy}
+          when={!draft.sentBy && !draft.sendUncertain}
           fallback={
             <box gap={1} paddingY={1} flexGrow={1}>
               <text fg={accent(ctx)}>
-                <b>Sent by {draft.sentBy}</b>
+                <b>
+                  {draft.sendUncertain
+                    ? "Earlier Send unconfirmed. Check the session. Read only."
+                    : `Sent by ${draft.sentBy}`}
+                </b>
               </text>
               <scrollbox>
                 <text fg={theme.text.base}>{draft.text}</text>

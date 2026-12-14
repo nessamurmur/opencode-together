@@ -145,6 +145,7 @@ export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chat
         },
         open: async (input, { error }) => {
           const result = await summaries.act("open", input)
+          if (result === "send_uncertain") return error(result, "An earlier Send is unconfirmed. Check the session.")
           return typeof result === "string" ? error("not_member", "Not in this room; join again") : result
         },
         catchUp: async (input, { error }) => {

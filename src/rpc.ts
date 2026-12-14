@@ -209,7 +209,11 @@ export const Together = Rpc.define({
       output: object,
       errors: { ...notMember, ...editErrors },
     },
-    open: { input: { ...input(seat), properties: logged }, output: object, errors: notMember },
+    open: {
+      input: { ...input(seat), properties: logged },
+      output: object,
+      errors: { ...notMember, send_uncertain: noData },
+    },
     catchUp: {
       input: {
         ...input(seat),

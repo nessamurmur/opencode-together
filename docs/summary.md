@@ -4,7 +4,7 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 ## Opt in to the summary edit log
 
-The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch.
+The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch. If an earlier Send has no receipt, v1 `open` returns `send_uncertain`. The terminal shows the saved text read-only. Check the session before copying it elsewhere. There is no automatic resend or replacement.
 
 Start the server with `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS` set to a comma-separated list of exact OpenCode session IDs. For example, replace the sample ID in `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS=ses_example opencode serve`. The plugin reads this setting at startup. Joining or reading the room can migrate its existing draft. **Keep the ID in the list on restart.** Removing it blocks access to the migrated room. It does not undo the migration.
 
