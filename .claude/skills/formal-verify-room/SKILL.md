@@ -40,7 +40,7 @@ Each run prints `Model checking completed. No error has been found.`, each mutan
 | `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
 | `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
 | `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
-| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | a few thousand  | 3–8   | ~1 s  |
+| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | varies          | 3–8   | ~1 s  |
 
 The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
