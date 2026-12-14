@@ -10,6 +10,24 @@ export type RoomKey = string
 
 export type DraftRequest = { draftID: string; expectedVersion?: string }
 
+export function summaryRequestID(draftID: string, memberID: string, seq: number): string {
+  if (typeof draftID !== "string" || !draftID || typeof memberID !== "string" || !memberID)
+    throw new Error("Invalid summary identity")
+  if (!Number.isSafeInteger(seq) || seq < 0) throw new Error("Invalid summary sequence")
+  return JSON.stringify(["v2", draftID, memberID, seq])
+}
+
+export function decodeSummaryRequestID(id: string): { draftID: string; memberID: string; seq: number } | undefined {
+  try {
+    const tuple: unknown = JSON.parse(id)
+    if (!Array.isArray(tuple)) return
+    const [, draftID, memberID, seq] = tuple
+    if (summaryRequestID(draftID, memberID, seq) === id) return { draftID, memberID, seq }
+  } catch {
+    return undefined
+  }
+}
+
 export type TextDiff = { start: number; remove: number; insert: string }
 
 export type DraftChange = {
