@@ -3,6 +3,9 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { expire, type Presence } from "../../src/presence.ts"
 import type { PresenceEvent, Summary, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
+import { SharedText } from "../../src/shared-text.ts"
+import type { Generation } from "../../src/summary-storage.ts"
+import { commitRoom } from "./support/isolated-room.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
 
 const step = gs.record({
@@ -318,4 +321,211 @@ test("queued catch-up returns a snapshot if a newcomer joins and leaves during t
   const idle = await d.snapshot(d.room)
   expect(idle).toMatchObject(facts)
   expect(idle.lifetime).not.toBe(lifetime)
+})
+
+function repairFrom(room: string) {
+  const { positions } = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1"))
+  return positions.get(room)?.repairFrom
+}
+
+for (const [fault, seed] of [
+  ["lost save acknowledgement", 37491],
+  ["pre-save failure", 81073],
+  ["torn save", 16427],
+] as const) {
+  test(`commit after ${fault} reloads before B and keeps each saved edit once (seed ${seed})`, () =>
+    new hegel.Hegel(async (tc) => {
+      using d = await commitRoom()
+      const { room, ada, bo, storage, commit } = d
+      const insert = tc.draw(gs.sampledFrom(["A", "日", "🦊", "e\u0301"]), "A")
+      const b = tc.draw(gs.sampledFrom(["B", "乙", "🌱"]), "B")
+      const a = d.edit(ada, "", 0, insert)
+      const before = d.bytes()
+      const saved = fault === "lost save acknowledgement"
+      const { set, get } = storage
+      let version = ""
+      let reads = 0
+      storage.set = async (key, value) => {
+        if (saved) {
+          await set(key, value)
+          version = (storage.data.get(key) as Generation).head.version ?? ""
+        }
+        if (fault === "torn save") await set(key, { checksum: "incomplete" })
+        storage.get = async () => {
+          reads++
+          throw new Error("unavailable")
+        }
+        throw new Error(fault)
+      }
+      await expect(commit(a)).rejects.toThrow(fault)
+      expect(reads).toBe(0)
+      expect(repairFrom(room)).toBe(2)
+      const after = d.bytes()
+      if (fault === "pre-save failure") expect(after).toBe(before)
+
+      storage.set = set
+      const text = saved ? insert : ""
+      const next = d.edit(bo, version, text.length, b)
+      await expect(commit(next)).rejects.toThrow("unavailable")
+      expect(d.bytes()).toBe(after)
+      const keys: string[] = []
+      storage.get = async (key) => {
+        keys.push(key)
+        return get(key)
+      }
+      expect(await commit(next)).toMatchObject({ reply: { text: text + b, replayed: false } })
+      expect(keys.sort()).toEqual([`summary-v2/${room}/0`, `summary-v2/${room}/1`])
+      expect(repairFrom(room)).toBe(saved ? 2 : undefined)
+      const recovered = await d.home.drafts.recover(room)
+      const ids = saved ? [a.requestID, next.requestID] : [next.requestID]
+      expect(recovered.suffix.slice(1).map((r) => r.requestID)).toEqual(ids)
+      expect(recovered.head).toMatchObject({ offset: ids.length + 1, order: ids.length, count: ids.length })
+      expect(recovered.suffix.at(-1)?.previousVersion).toBe(version)
+      expect(new SharedText(recovered.head.log).view.text).toBe(text + b)
+      expect(recovered.retry.highestV2?.[ada.memberID]).toBe(saved ? 1 : undefined)
+      expect(recovered.retry.recent).toHaveLength(ids.length)
+      if (saved) expect(await commit(a)).toMatchObject({ reply: { text, version, replayed: true } })
+      expect(await commit(next)).toMatchObject({ reply: { text: text + b, replayed: true } })
+      expect(await d.home.drafts.recover(room)).toEqual(recovered)
+      expect(d.other.io).toEqual([])
+    })
+      .settings({ seed })
+      .run())
+}
+
+test("commit holds edits behind a freeze and blocks replacement even after a lost acknowledgement (seed 93571)", () =>
+  new hegel.Hegel(async (tc) => {
+    using d = await commitRoom()
+    const { room, ada, bo, commit, storage, draftID } = d
+    const lost = tc.draw(gs.booleans(), "lost acknowledgement")
+    const reload = tc.draw(gs.booleans(), "replace home")
+    const text = tc.draw(gs.sampledFrom(["A", "🐾", "文"]), "reviewed text")
+    const edited = await commit(d.edit(ada, "", 0, text))
+    if (typeof edited === "string" || !edited.reply) throw new Error("Missing edit")
+    const { version } = edited.reply
+    const send = { ...d.request(ada, 2), method: "send" as const, expectedVersion: version }
+    const { set } = storage
+    const held = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    storage.set = async (key, value) => {
+      held.resolve()
+      await release.promise
+      await set(key, value)
+      if (lost) throw new Error("lost acknowledgement")
+    }
+    const pending = commit(send)
+    try {
+      await Promise.race([
+        held.promise,
+        pending.then(() => {
+          throw new Error("Missing freeze")
+        }),
+      ])
+      const start = d.home.io.length
+      if (reload) d.home.start()
+      const edit = commit(d.edit(bo, version, text.length, "B"))
+      const open = d.open(bo)
+      await Bun.sleep(0)
+      expect(d.home.io).toHaveLength(start)
+      release.resolve()
+      if (lost) await expect(pending).rejects.toThrow("lost acknowledgement")
+      else await pending
+      expect(await edit).toBe("draft_sent")
+      expect(await open).toMatchObject({ reply: { draftID, text, version } })
+    } finally {
+      release.resolve()
+      storage.set = set
+    }
+    const bytes = d.bytes()
+    expect(await commit(send)).toMatchObject({ reply: { replayed: true, kind: "freeze", text, version } })
+    expect(d.bytes()).toBe(bytes)
+    const final = await d.other.drafts.recover(room)
+    expect(final.suffix.map((r) => r.kind)).toEqual(["create", "edit", "freeze"])
+    expect(final.head).toMatchObject({
+      offset: 3,
+      order: 1,
+      count: 1,
+      version,
+      send: {
+        status: "frozen",
+        text,
+        freeze: { requestID: send.requestID, sendID: `msg_${draftID}`, seat: ada.memberID, version },
+      },
+    })
+    expect(d.home.prompts).toEqual([])
+    expect(d.other.io).toEqual([])
+  })
+    .settings({ seed: 93571 })
+    .run())
+
+test("commit keeps the earliest missed offset across decisions and a successful legacy edit", async () => {
+  using d = await commitRoom()
+  const { ada, bo, storage, room, commit, draftID } = d
+  const { set } = storage
+  storage.set = async (key, value) => {
+    await set(key, value)
+    throw new Error("lost acknowledgement")
+  }
+  const noop = d.edit(ada, "", 0, "")
+  const rejected = d.edit(ada, "", 1, "A", 2)
+  await expect(commit(noop)).rejects.toThrow("lost acknowledgement")
+  await expect(commit(rejected)).rejects.toThrow("lost acknowledgement")
+  storage.set = set
+  const condition = { ...d.edit(ada, "", 0, "A", 3), expectedVersion: "other" }
+  await commit(condition)
+  const legacy = {
+    ...bo,
+    draftID,
+    protocol: "v1",
+    method: "update",
+    version: "",
+    diff: { start: 0, remove: 0, insert: "B" },
+  } as const
+  await commit(legacy)
+  const bytes = d.bytes()
+  expect(await commit(noop)).toMatchObject({ reply: { replayed: true, committedVersion: 0 } })
+  expect(await commit(rejected)).toMatchObject({ reply: { replayed: true, result: "invalid_update" } })
+  expect(await commit(condition)).toMatchObject({ reply: { replayed: true, committedVersion: null } })
+  expect(await commit(legacy)).toMatchObject({ reply: { text: "B" } })
+  expect(d.bytes()).toBe(bytes)
+  const saved = await d.home.drafts.recover(room)
+  expect(saved.suffix.map((r) => r.kind)).toEqual(["create", "noop", "reject", "condition", "edit"])
+  expect(saved.head).toMatchObject({ offset: 5, order: 1, count: 1 })
+  expect(repairFrom(room)).toBe(2)
+})
+
+test("commit creates one successor after close and recovers its opener after a lost save reply", async () => {
+  using d = await commitRoom()
+  const { room, ada, bo, commit, storage, draftID } = d
+  await commit(d.edit(ada, "", 0, "A"))
+  await commit({ ...d.request(ada, 2), method: "send" })
+  const { suffix, retry } = await d.home.drafts.recover(room)
+  const freeze = suffix[2]
+  const attempt = { ...freeze, kind: "attempt" as const, offset: 4, result: null }
+  await d.home.drafts.append(room, [attempt], retry)
+  expect(await d.open(bo)).toMatchObject({ reply: { draftID, text: "A" } })
+  await d.home.drafts.append(room, [{ ...attempt, kind: "close", offset: 5, result: "delivered" }], retry)
+  const { set } = storage
+  storage.set = async (key, value) => {
+    await set(key, value)
+    throw new Error("lost acknowledgement")
+  }
+  await expect(d.open(bo)).rejects.toThrow("lost acknowledgement")
+  storage.set = set
+  const bytes = d.bytes()
+  expect(await d.open(ada)).toMatchObject({ reply: { text: "", editors: [{ name: "Ada" }, { name: "Bo" }] } })
+  expect(d.bytes()).toBe(bytes)
+  const saved = await d.home.drafts.recover(room)
+  expect(saved.head.draftID).not.toBe(draftID)
+  expect(saved.suffix.at(-1)).toMatchObject({
+    kind: "create",
+    previousDraftID: draftID,
+    previousVersion: freeze.version,
+    draftID: saved.head.draftID,
+    offset: 6,
+    order: 1,
+    version: "",
+    count: 0,
+  })
+  expect(saved.retry).toEqual({ highest: {}, recent: [], horizon: 0 })
 })
