@@ -734,3 +734,68 @@ test("handler trace checks stored decisions and restart replay (seed 83921)", ()
 
 test("migration trace separates duplicate legacy labels from typed requests after restart (seed 77123)", () =>
   new hegel.Hegel(migrationTrace).settings({ seed: 77123 }).run())
+
+// Mutate observations, never the server's storage. All variants leave the
+// snapshot text at A, including deletion of the second edit.
+const equalText: Step[] = [
+  { actor: 0, action: "append", insert: "A", fault: "lost save" },
+  { actor: 1, action: "replace", insert: "A", fault: "lost reply" },
+]
+
+test("restart trace matches create 1/0, lost save A 2/1, lost reply A over A 3/2, text A", async () => {
+  const { stored, text } = await trace(equalText, true)
+  expect(stored.map((r) => [r.kind, r.offset, r.order])).toEqual([
+    ["create", 1, 0],
+    ["edit", 2, 1],
+    ["edit", 3, 2],
+  ])
+  expect(stored[2].version).not.toBe(stored[1].version)
+  expect(text).toBe("A")
+})
+
+test.each([
+  ["missing", "record 3 missing", (rows: RoomRecord[]) => rows.pop()],
+  ["duplicate", "record 4 unexpected", (rows: RoomRecord[]) => rows.push(rows[2])],
+  ["reordered", "record 2 offset", (rows: RoomRecord[]) => rows.splice(1, 2, rows[2], rows[1])],
+  [
+    "misattributed",
+    "record 3 writer",
+    (rows: RoomRecord[]) => Object.assign(rows[2], { writer: rows[1].writer, seat: rows[1].seat }),
+  ],
+] as const)("equal-text trace %s first mismatch at %s", async (_, mismatch, mutate) => {
+  const { records, stored } = await trace(equalText, false)
+  mutate(stored)
+  expect(() => checkRecords(records, stored)).toThrow(mismatch)
+})
+
+const alterations: RoomRecord = {
+  room: "other",
+  streamID: "other",
+  lifetime: "other",
+  draftID: "other",
+  previousDraftID: "other",
+  offset: 2,
+  order: 1,
+  method: "resolve",
+  kind: "noop",
+  writer: null,
+  seat: null,
+  protocol: "v1",
+  seq: 0,
+  requestID: null,
+  fingerprint: null,
+  base: null,
+  condition: "",
+  previousVersion: "",
+  version: "",
+  count: 1,
+  ranges: [],
+  delta: null,
+  sendID: "other",
+  result: { committedVersion: null },
+}
+test.each(Object.entries(alterations))("equal-text trace first mismatch at record 3 %s", async (field, value) => {
+  const { records, stored } = await trace(equalText, false)
+  Object.assign(stored[2], { [field]: value })
+  expect(() => checkRecords(records, stored)).toThrow(`record 3 ${field} expected`)
+})

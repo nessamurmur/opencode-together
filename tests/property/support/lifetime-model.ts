@@ -191,7 +191,7 @@ export function checkRecords(expected: RoomRecord[], actual: RoomRecord[]) {
   for (let i = 0; i < Math.max(expected.length, actual.length); i++) {
     const want = expected[i]
     const got = actual[i]
-    const at = `offset ${i + 1}`
+    const at = `record ${i + 1}`
     if (!got) throw new Error(`${at} missing`)
     if (!want) throw new Error(`${at} unexpected`)
     for (const field of Object.keys(want) as (keyof RoomRecord)[]) {
@@ -227,10 +227,10 @@ export class EditLog {
         streamID,
         lifetime,
         draftID,
-        writer,
         offset: 1,
         order: 0,
         count: 0,
+        writer,
         version: "",
         method: "open",
         kind: "create",
