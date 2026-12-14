@@ -20,7 +20,7 @@ type Server = Awaited<ReturnType<typeof startRoom>>
 const names = (members: readonly Member[]) => members.map((m) => m.name)
 const positions: Map<string, unknown> = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")).positions
 
-function hold(server: Server, where: "save" | "summary" | "chat") {
+function hold(server: Server, where: "save" | "summary" | "chat" | "summary-v2") {
   const entered = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const { storage } = server
@@ -183,9 +183,11 @@ class Room {
       await this.gate?.waitForPause(leaving)
       expect(this.model.emitPresence()).toBe(true)
     }
+    const life = this.model.life
     await this.queue(leaving, (reply) => {
-      if (delay) this.model.summary()
-      else this.presence()
+      if (delay) {
+        if (life === this.model.life) this.model.summary()
+      } else this.presence()
       expect(reply).toEqual({})
     })
   }
@@ -363,10 +365,11 @@ test.each(["fresh module", "cached entry"])(
     await using r = await start()
     await r.request("edit")
     r.check()
+    const read = hold(r.server, "summary-v2")
     const pending = r.request("edit")
-    // Let the queued request read the live document, then stop before it checks the roster.
-    await Promise.resolve()
+    await read.waitForPause(pending)
     await r.reload(entry === "fresh module")
+    read.release()
     await pending
     r.check()
     await r.request("catchUp")

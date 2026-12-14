@@ -90,8 +90,9 @@ await mkdir(directory)
 const second = await client.session.create({ location: { directory } })
 const counts = async () =>
   Promise.all(
-    [room.id, second.id].map(
-      async (room) => ((await rpc.snapshot({ room }, { location })) as Snapshot).messages.length,
+    [room, second].map(
+      async ({ id, location }) =>
+        ((await retryUnavailable(() => rpc.snapshot({ room: id }, { location }))) as Snapshot).messages.length,
     ),
   )
 const forged = JSON.stringify({ name: "report_post", args: report })
@@ -153,11 +154,13 @@ const { data } = await restarted.message.list({ sessionID, order: "asc" })
 assert(data.some((m) => m.type === "user" && m.text === text))
 assert(!JSON.stringify(data).includes(botGrant.botKey))
 assert.deepEqual(data.flatMap(reports), [report, next])
-for (const [id, expected] of [
-  [room.id, report],
-  [second.id, next],
+for (const [{ id, location }, expected] of [
+  [room, report],
+  [second, next],
 ] as const) {
-  const { messages } = (await member.rpc(Together).snapshot({ room: id }, { location })) as Snapshot
+  const { messages } = (await retryUnavailable(() =>
+    member.rpc(Together).snapshot({ room: id }, { location }),
+  )) as Snapshot
   const lengths = messages.map((m) => [...m.from.name].length)
   console.log("Stored author lengths after restart", lengths)
   assert.deepEqual(lengths, [24])

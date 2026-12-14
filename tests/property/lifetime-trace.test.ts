@@ -94,6 +94,11 @@ class Binder {
   }
 }
 
+// A snapshot can discard the live position while unswept seats still need cleanup.
+function sessionAnnouncer(state: Owner) {
+  return state.up.includes("home") ? "home" : "none"
+}
+
 function queueAct(state: Queue, action: QueueAction): Queue {
   return { ...state, ...queueFields(state, action) }
 }
@@ -362,7 +367,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], mutant?: 
         await drain()
         const predicted: Predicted[] = []
         if (stale.length > 0) {
-          owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, mutant !== "silent")
+          owner = ownerAct(owner, "Sweep", "other", sessionAnnouncer, mutant !== "silent")
           predicted.push(...voiced())
         }
         compareOccupied(take(), predicted)
@@ -378,7 +383,7 @@ async function runTrace(twoEditors: boolean, actions: readonly Step[], mutant?: 
         sweeps.get("other")?.()
         await drain()
         const observed = take()
-        if (owner.phys > owner.live) owner = ownerAct(owner, "Sweep", "other", recordedAnnouncer, mutant !== "silent")
+        if (owner.phys > owner.live) owner = ownerAct(owner, "Sweep", "other", sessionAnnouncer, mutant !== "silent")
         const predicted = voiced()
         if (!queue.live && queue.mapOn) queue = queueAct(queue, "Sweep")
         if (!owner.live && observed[0]) {
