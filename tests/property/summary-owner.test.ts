@@ -6,6 +6,7 @@ import { expire, join, type Presence } from "../../src/presence.ts"
 import type { PresenceEvent, SummaryEvent } from "../../src/rpc.ts"
 import { summaryDrafts } from "../../src/summary-draft.ts"
 import { fakeStorage, freshPlugin, freshRoom, startRoom } from "./support/room.ts"
+import { records } from "./support/summary-records.ts"
 
 type CatchUp = { lifetime: string; order: number; ops?: unknown[]; summary?: { text?: string } }
 type Opened = { draftID: string; version: string }
@@ -13,6 +14,7 @@ type Edited = { version: string }
 
 const registry = () =>
   Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as {
+    owners: Map<string, string>
     positions: Map<string, { cursor: { lifetime: string; order: number } }>
     queue: Map<string, Promise<void> | undefined>
   }
@@ -226,6 +228,8 @@ test("a mismatched location or unavailable home refuses work before draft I/O", 
     }
     await expect(other.drafts.act("open", seat)).rejects.toThrow()
     await expect(other.drafts.snapshot(room)).rejects.toThrow()
+    await expect(other.drafts.recover(room)).rejects.toThrow()
+    await expect(other.drafts.migrate(room, "stream")).rejects.toThrow()
     for (const copy of [home, other]) {
       expect(copy.io).toEqual([])
       expect(copy.events).toEqual([])
@@ -293,4 +297,74 @@ test.each(["save", "prompt", "vacancy"])("home drains a held operation before ta
   } finally {
     resume.resolve()
   }
+})
+
+test("startup recovery checks the stored home and replays a held commit after vacancy", async () => {
+  using r = isolatedRoom()
+  const { room, home, other } = r
+  const { retry } = await other.drafts.initialize(room, "stream")
+  const { create, first } = records(room)
+  r.join()
+  await other.drafts.prune(room, other.emit)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const set = home.storage.set
+  home.storage.set = async (...args) => {
+    await set(...args)
+    entered.resolve()
+    await resume.promise
+  }
+  const commit = other.drafts.append(room, [create, first], retry)
+  try {
+    expect(await Promise.race([entered.promise.then(() => true), commit.then(() => false)])).toBe(true)
+    r.clock.now += 15_000
+    expire(r.presence, r.clock.now)
+    const sweep = other.drafts.sweep(room)
+    home.drafts.stop()
+    const next = home.start()
+    const recovery = next.recover(room)
+    resume.resolve()
+    await Promise.all([commit, sweep])
+    const saved = await recovery
+    expect(saved).toMatchObject({ home: "home", suffix: [create, first], head: { version: first.version, count: 1 } })
+    expect(other.io).toEqual([])
+    next.stop()
+    expect(registry().owners.has(room)).toBe(false)
+    const restarted = home.start()
+    expect(await other.drafts.recover(room)).toEqual(saved)
+    expect(other.io).toEqual([])
+    const before = structuredClone([...home.storage.data])
+    for (const [key, value] of before) other.storage.data.set(key, value)
+    other.location.directory = "other"
+    await expect(other.drafts.recover(room)).rejects.toThrow("Broken summary chain")
+    expect([...other.storage.data]).toEqual(before)
+    await expect(restarted.snapshot(room)).rejects.toThrow(/migration/)
+  } finally {
+    resume.resolve()
+  }
+})
+
+test("import drains the legacy queue and startup reads only the verified home", async () => {
+  using r = isolatedRoom()
+  const { home, other, room } = r
+  const seat = r.join()
+  const { draftID } = (await home.drafts.act("open", seat)) as Opened
+  const edit = (await other.drafts.act("update", {
+    ...seat,
+    draftID,
+    seq: 1,
+    version: "",
+    diff: { start: 0, remove: 0, insert: "A" },
+  })) as Edited
+  const imported = await other.drafts.migrate(room, "stream")
+  expect(imported).toMatchObject({ home: "home", head: { draftID, version: edit.version, count: 1 } })
+  await expect(home.drafts.snapshot(room)).rejects.toThrow(/stopped/)
+  const caller = other.start()
+  const reads = home.io.length
+  await expect(caller.recover(room)).rejects.toThrow(/unavailable/)
+  expect(home.io).toHaveLength(reads)
+  home.start()
+  expect(await caller.recover(room)).toEqual(imported)
+  await expect(caller.snapshot(room)).rejects.toThrow(/migration/)
+  expect(other.io).toEqual([])
 })

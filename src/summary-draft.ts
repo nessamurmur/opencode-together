@@ -15,6 +15,7 @@ import type {
 } from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
+import { type RetryState, type RoomRecord, summaryStorage } from "./summary-storage.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
 type Reply = Pick<SummaryAck, "memberID" | "seq" | "requestID" | "editors" | "committedVersion"> & {
@@ -355,6 +356,7 @@ function createHome(
     act,
     prune,
     stamp,
+    storage: (room: RoomKey) => summaryStorage(ctx.storage, room, directory),
     async locate(room: RoomKey) {
       return (await ctx.session.get({ sessionID: room })).location.directory
     },
@@ -426,6 +428,22 @@ export function summaryDrafts(
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
       return route(request.room, (home) => home.act(method, request, seat))
+    },
+    initialize(room: RoomKey, streamID: string) {
+      return route(room, (home) => home.storage(room).initialize(streamID))
+    },
+    recover(room: RoomKey) {
+      return route(room, (home) => home.storage(room).read())
+    },
+    append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
+      return route(room, (home) => home.storage(room).append(records, retry))
+    },
+    async migrate(room: RoomKey, streamID: string) {
+      // Start the drain under the queue, then release our own tail before waiting for it.
+      const { pending } = await route(room, async (home) => ({
+        pending: home.storage(room).migrate(streamID, presence),
+      }))
+      return pending
     },
     stop: setup.stop,
     async prune(room: RoomKey, notify?: Notify) {
