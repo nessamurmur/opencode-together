@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { decodeSummary as desktopDecode } from "../../src/desktop.cjs"
+import { bindSummary as desktopBind, decodeSummary as desktopDecode } from "../../src/desktop.cjs"
 import type { SummaryAck } from "../../src/rpc.ts"
-import { decodeSummary } from "../../src/summary-ot.ts"
+import { bindSummary, decodeSummary } from "../../src/summary-ot.ts"
 import { commitRoom } from "./support/isolated-room.ts"
 import { replayRoom } from "./support/replay-room.ts"
 import type { Seat } from "./support/room.ts"
@@ -165,4 +165,200 @@ test("decoder keeps Send replies distinct from updates and checks the freeze ins
   const close = { ...attempt, kind: "close", offset: 5, result: "delivered", freeze }
   checkFields("record", room, close)
   expect(decodeSummary("record", room, { ...close, freeze: { ...freeze, sendID: "other" } })).toBeUndefined()
+})
+
+test("identity keeps peer ranges private in events and replay and checks label lengths 0, 1, 128 and 129", async () => {
+  await using d = await replayRoom()
+  const bo = await d.enter("Bo")
+  const { cursor } = await d.open(bo)
+  await d.call("update", d.edit(bo, cursor, 0, "A"))
+  const replay = await d.since(bo, cursor)
+  if (replay.kind !== "replay") throw new Error(replay.reason)
+  const [edit] = replay.records
+  const { writer, previousVersion, version, seq, ranges } = edit
+  const op = { writer, previousVersion, version, seq, ranges }
+  const event = { room: d.room, lifetime: replay.lifetime, order: edit.order, summary: replay.summary, op }
+  const legacy = { ...replay.summary, memberID: bo.memberID, seq, committedVersion: 1, replayed: true }
+  for (const decode of [decodeSummary, desktopDecode]) {
+    for (const length of [0, 1, 128, 129]) {
+      const requestID = "🐾".repeat(length)
+      const valid = length === 1 || length === 128
+      expect(!!decode("summary", d.room, { ...event, op: { ...op, requestID } })).toBe(valid)
+      expect(!!decode("update", d.room, { ...legacy, requestID })).toBe(valid)
+    }
+    const wire = structuredClone({ event, replay, edit })
+    const live = decode("summary", d.room, wire.event)
+    const history = decode("catchUp", d.room, wire.replay)
+    const record = decode("record", d.room, wire.edit)
+    wire.edit.ranges[0].insert = "B"
+    wire.edit.ranges.length = 0
+    expect(live?.op?.ranges).toEqual(ranges)
+    expect(record?.ranges).toEqual(ranges)
+    if (history?.kind !== "replay") throw new Error("Missing replay")
+    expect(history.records[0].ranges).toEqual(ranges)
+  }
+})
+
+test("identity survives changes to credentials, cursor, caller and outbound ranges (seed 73126)", () =>
+  new hegel.Hegel(async (tc) => {
+    const seq = tc.draw(gs.integers({ minValue: 0, maxValue: Number.MAX_SAFE_INTEGER }), "sequence")
+    const inserts = tc.draw(
+      gs.arrays(gs.sampledFrom(["a", "🐾", "日", "e\u0301"]), { minSize: 1, maxSize: 5 }),
+      "inserts",
+    )
+    const diff = inserts.map((insert) => ({ start: 0, remove: 0, insert }))
+    const original = structuredClone(diff)
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const { cursor } = await d.open(ada)
+    const credentials = { ...ada }
+    const client = bindSummary(credentials, async (method, input) => {
+      if (method !== "update") return d.call(method, input)
+      const sent = structuredClone(input)
+      const wire = Reflect.get(input, "diff")
+      wire[0].insert = "changed"
+      wire.length = 0
+      return d.call(method, sent)
+    })
+    Object.assign(credentials, { room: "other", memberID: "other", secret: "changed" })
+    const after = { ...cursor }
+    const pending = client.dispatch(after, seq, diff)
+    diff[0].insert = "changed"
+    diff.length = 0
+    after.version = "changed"
+    expect(pending.cursor).toEqual(cursor)
+    const { request } = pending
+    const requestID = JSON.stringify(["v2", cursor.draftID, ada.memberID, seq])
+    expect<unknown>(request).toEqual({
+      room: d.room,
+      memberID: ada.memberID,
+      protocol: "v2",
+      method: "update",
+      draftID: cursor.draftID,
+      version: cursor.version,
+      expectedVersion: cursor.version,
+      seq,
+      requestID,
+      diff: original,
+    })
+    if (request.method !== "update") throw new Error("Expected an update")
+    expect(Reflect.set(request.diff[0], "insert", "changed")).toBe(false)
+    expect(Reflect.set(request.diff, "length", 0)).toBe(false)
+    expect(Reflect.set(request, "seq", -1)).toBe(false)
+    expect(await pending.reply).toMatchObject({ requestID, text: inserts.join(""), kind: "edit" })
+    expect(await client.resolve(pending)).toMatchObject({ status: "record", proof: { requestID, kind: "edit" } })
+  })
+    .settings({ seed: 73126 })
+    .run())
+
+test("identity rejects another seat, a different edit at the same key and a colliding legacy label", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const { cursor } = await d.open(ada)
+  const { diff } = d.edit(ada, cursor, 0, "A")
+  const client = bindSummary(ada, d.call)
+  const pending = client.dispatch(cursor, 1, diff)
+  const ack = await pending.reply
+  if (!ack || !("memberID" in ack)) throw new Error("Missing acknowledgement")
+  const proof = await client.outcome(pending)
+  if (proof?.status !== "record") throw new Error("Missing proof")
+  const other = d.edit(bo, cursor, 0, "A")
+  const wrongSeat = { ...ack, memberID: bo.memberID, requestID: other.requestID }
+  expect(decodeSummary("update", d.room, wrongSeat)).toBeDefined()
+  const legacy = {
+    draftID: ack.draftID,
+    version: ack.version,
+    text: ack.text,
+    editors: ack.editors,
+    update: ack.update,
+    memberID: ada.memberID,
+    seq: 1,
+    requestID: ack.requestID,
+    replayed: true,
+    committedVersion: 1,
+  }
+  expect(decodeSummary("update", d.room, legacy)).toBeDefined()
+  for (const reply of [wrongSeat, legacy, { ...ack, streamID: "other" }, { ...ack, fingerprint: "other" }]) {
+    expect(await bindSummary(ada, async () => reply).dispatch(cursor, 1, diff).reply).toBeUndefined()
+  }
+  const replay = desktopBind(ada, async () => ack)
+  expect(await replay.dispatch(cursor, 1, diff).reply).toEqual(ack)
+  expect(await replay.dispatch(cursor, 1, { ...diff, insert: "B" }).reply).toBeUndefined()
+  const historical = { historical: proof.proof }
+  const retry = bindSummary(ada, async () => historical)
+  expect(await retry.dispatch(cursor, 1, diff).reply).toEqual(historical)
+  expect(await retry.dispatch(cursor, 2, diff).reply).toBeUndefined()
+  const { lifetime, previousDraftID, writer, base, condition, previousVersion, ranges, delta, ...saved } = proof.proof
+  const evidence = { status: "historical", proof: saved }
+  const lookup = bindSummary(ada, async () => evidence)
+  expect<unknown>(await lookup.outcome(pending)).toEqual(evidence)
+  expect<unknown>(await lookup.resolve(pending)).toEqual(evidence)
+  const wrong = bindSummary(bo, async () => proof)
+  const own = wrong.dispatch(cursor, 1, diff)
+  expect(await wrong.outcome(own)).toBeUndefined()
+  expect(await wrong.resolve(own)).toBeUndefined()
+})
+
+test("identity follows the original promise through late replies and a new seat resolving a lost Send", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const { cursor } = await d.open(ada)
+  const late = Promise.withResolvers<void>()
+  const first = bindSummary(ada, async (method, input) => {
+    if (method === "send") throw new Error("lost")
+    const reply = await d.call(method, input)
+    await late.promise
+    return reply
+  })
+  const diff = { start: 0, remove: 0, insert: "A" }
+  const edit = first.dispatch(cursor, 1, diff)
+  const current = await d.snapshot(ada)
+  expect(current.summary?.text).toBe("A")
+  const lost = first.dispatch(current.cursor, 2)
+  await expect(lost.reply).rejects.toThrow("lost")
+  late.resolve()
+  expect(await edit.reply).toMatchObject({ seq: 1, kind: "edit" })
+  await d.leave(ada)
+  const bo = await d.enter("Bo")
+  const next = bindSummary(bo, d.call)
+  expect(await next.outcome(edit)).toMatchObject({ status: "record", proof: { seat: ada.memberID, seq: 1 } })
+  expect(await next.outcome(lost)).toEqual({ status: "unknown" })
+  const fence = await next.resolve(lost)
+  expect(fence).toMatchObject({
+    status: "record",
+    proof: {
+      seat: ada.memberID,
+      writer: { memberID: bo.memberID },
+      seq: 2,
+      kind: "fence",
+      base: null,
+      condition: current.cursor.version,
+    },
+  })
+  expect(await next.outcome(lost)).toEqual(fence)
+  const skipped = bindSummary(ada, async () => undefined).dispatch(cursor, 0, diff)
+  const miss = await next.resolve(skipped)
+  expect(miss).toMatchObject({ status: "unknown", admission: "impossible" })
+  if (miss?.status !== "unknown") throw new Error("Missing barrier")
+  const foreign = bindSummary(bo, async () => ({ ...miss, barrier: { ...miss.barrier, streamID: "other" } }))
+  expect(await foreign.resolve(skipped)).toBeUndefined()
+  if (fence?.status !== "record") throw new Error("Missing fence")
+  const retry = bindSummary(ada, async () => ({ historical: fence.proof }))
+  expect(await retry.dispatch(current.cursor, 2).reply).toEqual({ historical: fence.proof })
+  expect(await retry.dispatch(current.cursor, 2, diff).reply).toBeUndefined()
+})
+
+test("identity matches a Send freeze only for the reviewed version", async () => {
+  using d = await commitRoom()
+  const { ada, commit } = d
+  await commit(d.edit(ada, "", 0, "A"))
+  const open = await d.open(ada)
+  if (typeof open === "string" || !("read" in open) || !open.read) throw new Error("Missing cursor")
+  const { cursor } = open.read
+  const sent = await commit({ ...d.request(ada, 2), method: "send", expectedVersion: cursor.version ?? "" })
+  if (typeof sent === "string" || !sent.record) throw new Error("Missing freeze")
+  const client = bindSummary(ada, async () => sent.reply)
+  expect(await client.dispatch(cursor, 2).reply).toMatchObject({ method: "send", kind: "freeze" })
+  expect(await client.dispatch({ ...cursor, version: "other" }, 2).reply).toBeUndefined()
 })
