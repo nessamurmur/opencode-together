@@ -1052,3 +1052,64 @@ test(
       .run(),
   15000,
 )
+
+test("outcome follows Send through close and replacement while old edits and delayed requests stay in their draft", async () => {
+  using d = await commitRoom()
+  const { ada, bo, room, commit } = d
+  const { recover, append, resolve } = d.other.drafts
+  const a = d.edit(ada, "", 0, "A")
+  const send = { ...d.request(ada, 2), method: "send" as const }
+  const delayed = d.edit(ada, "", 0, "B", 3)
+  await commit(a)
+  await commit(send)
+  const { suffix, retry } = await recover(room)
+  const freeze = suffix[2]
+  async function blocked(offset: number) {
+    const before = d.bytes()
+    expect(await resolve(ada, delayed)).toMatchObject({
+      status: "unknown",
+      admission: "impossible",
+      barrier: { streamID: "stream", order: 1, offset },
+    })
+    expect(await commit(delayed)).toBe("draft_sent")
+    expect(d.bytes()).toBe(before)
+  }
+  expect(await both(d, send)).toEqual({ status: "record", proof: { ...freeze, sendStatus: "frozen" } })
+  await blocked(3)
+  const attempt = { ...freeze, kind: "attempt" as const, offset: 4, result: null }
+  await append(room, [attempt], retry)
+  expect(await both(d, send)).toEqual({ status: "record", proof: { ...freeze, sendStatus: "attempted" } })
+  await append(room, [{ ...attempt, kind: "close", offset: 5, result: "delivery_unknown" }], retry)
+  const closed = await recover(room)
+  expect(closed.suffix.at(-1)).toMatchObject({ kind: "close", freeze })
+  expect(closed.retry.recent.at(-1)).toMatchObject({ sendStatus: "delivery_unknown" })
+  expect(await commit(send)).toMatchObject({ reply: { replayed: true, offset: 3, sendStatus: "delivery_unknown" } })
+  await blocked(5)
+  const opened = await d.open(bo)
+  if (typeof opened === "string" || !opened.reply) throw new Error("Missing successor")
+  const { draftID } = opened.reply
+  expect(draftID).not.toBe(a.draftID)
+  await blocked(6)
+  const before = d.bytes()
+  expect(await commit(a)).toEqual({ historical: suffix[1] })
+  expect(await commit({ ...a, expectedVersion: "" })).toBe("request_id_conflict")
+  expect(await both(d, a)).toEqual({ status: "record", proof: suffix[1] })
+  const proof = { ...freeze, sendStatus: "delivery_unknown" } as const
+  expect(await both(d, send)).toEqual({ status: "record", proof })
+  expect(await commit(send)).toEqual({ historical: proof })
+  expect(d.bytes()).toBe(before)
+  for (let seq = 1; seq <= 256; seq++) {
+    const noop = { ...d.edit(ada, "", 0, "", seq), draftID, requestID: summaryRequestID(draftID, ada.memberID, seq) }
+    expect(await commit(noop)).toMatchObject({ reply: { kind: "noop", replayed: false } })
+  }
+  d.home.start()
+  const saved = d.bytes()
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  expect(await commit(a)).toBe("draft_sent")
+  expect(await resolve(ada, a)).toMatchObject({ status: "unknown", barrier: { offset: 262 } })
+  expect(await both(d, send)).toEqual({ status: "historical", proof })
+  expect(await resolve(ada, send)).toEqual(await both(d, send))
+  expect(await commit(send)).toEqual({ historical: proof })
+  expect(await commit({ ...send, expectedVersion: "" })).toBe("request_id_conflict")
+  expect(d.bytes()).toBe(saved)
+}, 15000)

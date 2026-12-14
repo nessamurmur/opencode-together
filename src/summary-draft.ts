@@ -92,9 +92,12 @@ function proof(record: RoomRecord, method: DecisionRequest["method"]) {
   return { room, protocol, count, streamID, offset, order, method, kind, fingerprint, result, sendID }
 }
 
-type DecisionReply = Reply & { proof?: ReturnType<typeof proof> }
+type DecisionReply = Reply & { proof?: ReturnType<typeof proof>; sendStatus?: SendStatus }
 
-type DecisionState = Pick<Generation, "room" | "head" | "suffix"> & { retry: Evidence }
+type DecisionState = Pick<Generation, "room" | "head"> & {
+  suffix: (RoomRecord & { freeze?: RoomRecord })[]
+  retry: Evidence
+}
 type SendStatus = NonNullable<Generation["head"]["send"]>["status"]
 type SendPin = { freeze: RoomRecord; status: SendStatus }
 type Evidence = RetryState & { pin?: SendPin }
@@ -130,16 +133,17 @@ function lookup({ room, head, suffix, retry }: DecisionState, key: NonNullable<R
       : undefined
   const send = head.send && "freeze" in head.send ? head.send : retry.pin
   const pin = send && matches(send.freeze) ? send : undefined
-  const freeze = pin?.freeze
+  const close = suffix.findLast((r) => r.kind === "close" && r.freeze && matches(r.freeze))
+  const freeze = pin?.freeze ?? close?.freeze
   const original = record ?? freeze
-  const linked =
-    original?.kind === "freeze"
-      ? suffix.findLast((r) => r.sendID === original.sendID && (r.kind === "attempt" || r.kind === "close"))
-      : undefined
-  const status = linked?.kind === "close" ? linked.result : linked ? "attempted" : pin?.status
+  const status = close?.result === "delivered" || close?.result === "delivery_unknown" ? close.result : pin?.status
   const delivery = status ? { sendStatus: status } : {}
 
-  if (record && freeze && !isDeepStrictEqual(record, freeze)) throw new Error("Conflicting Send proof")
+  if (
+    (record && freeze && !isDeepStrictEqual(record, freeze)) ||
+    (pin && close && (pin.status !== close.result || !isDeepStrictEqual(pin.freeze, close.freeze)))
+  )
+    throw new Error("Conflicting Send proof")
   if (original && (original.draftID !== draftID || original.seat !== memberID || original.seq !== seq))
     throw new Error("Conflicting summary identity")
   if (saved?.proof) {
@@ -150,6 +154,7 @@ function lookup({ room, head, suffix, retry }: DecisionState, key: NonNullable<R
       saved.hash !== saved.proof.fingerprint ||
       saved.proof.room !== room ||
       saved.proof.count !== saved.logLength ||
+      (saved.sendStatus && saved.sendStatus !== status) ||
       (original && (original.version !== version || !isDeepStrictEqual(saved.proof, expected)))
     )
       throw new Error("Conflicting summary proof")
@@ -307,16 +312,14 @@ export function stageDecision(
     ...(protocol === "v2" && { proof: proof(record, method) }),
   }
   const next = [...recent, saved].slice(-MAX_REPLIES)
-  return {
-    record,
-    retry: {
-      ...retry,
-      [ceiling]: { ...retry[ceiling], [memberID]: seq },
-      recent: next,
-      horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
-    } satisfies RetryState,
-    reply: decisionReply(draftID, doc, saved, false),
+  const updated: Evidence = {
+    ...retry,
+    [ceiling]: { ...retry[ceiling], [memberID]: seq },
+    recent: next,
+    horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
   }
+  if (record.kind === "freeze") delete updated.pin
+  return { record, retry: updated, reply: decisionReply(draftID, doc, saved, false) }
 }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -581,6 +584,24 @@ function createHome(
     return transaction
   }
 
+  async function append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
+    if (!records.some((r) => r.kind === "close")) return storage(room).append(records, retry)
+    const { current, commit } = await begin(room)
+    const { send } = current.head
+    let freeze = send && "freeze" in send ? send.freeze : undefined
+    let recent = retry.recent as DecisionReply[]
+    const linked = records.map((record) => {
+      if (record.kind === "freeze") freeze = record
+      if (record.kind !== "close" || !freeze) return record
+      const { result, sendID } = record
+      if (result !== "delivered" && result !== "delivery_unknown") throw new Error("Invalid Send status")
+      recent = recent.map((r) => (r.proof?.sendID === sendID ? { ...r, sendStatus: result } : r))
+      return { ...record, freeze }
+    })
+    const next = { ...retry, recent }
+    return linked.length === 1 ? commit(linked[0], next) : storage(room).append(linked, next)
+  }
+
   function admission(room: RoomKey, seat: Seat, transaction: Awaited<ReturnType<typeof begin>>) {
     const { current, commit: persist } = transaction
     if (!installed()) throw replaced
@@ -746,6 +767,7 @@ function createHome(
     prune,
     stamp,
     storage,
+    append,
     commit,
     inspect,
     async recover(room: RoomKey) {
@@ -852,7 +874,7 @@ export function summaryDrafts(
       return route(room, (home) => home.recover(room))
     },
     append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
-      return route(room, (home) => home.storage(room).append(records, retry))
+      return route(room, (home) => home.append(room, records, retry))
     },
     async migrate(room: RoomKey, streamID: string) {
       // Start the drain under the queue, then release our own tail before waiting for it.
