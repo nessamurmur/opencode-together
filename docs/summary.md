@@ -2,6 +2,12 @@
 
 Together's `join` method returns the `memberID` and `secret` that `open` accepts with `room`. The draft includes `draftID`, `version`, `text`, `editors`, and a read-only Yjs `update`.
 
+## Session location
+
+Call Together with the session's `location`. The plugin there handles the room's draft reads, edits, summary events and Send, even when another project runs the presence sweep. If that plugin is unavailable or the session location disagrees with the room's recorded location, draft requests fail before accessing draft storage. This includes joining a room because the reply contains a snapshot. Open the session at its own location and rejoin.
+
+A reload drops the live edit history. A save already in progress can still finish before the new plugin handles the next request. Check the snapshot for the saved text. A retained sequenced reply can still replay after a reload.
+
 ## Edit one version
 
 `update` requires `room`, `memberID`, `secret`, `draftID`, `version`, and `diff`. The optional fields are `seq`, `requestID`, and `expectedVersion`. The server accepts one range or a nonempty list of ranges in `diff`.
