@@ -946,3 +946,109 @@ test("decision staging preserves legacy edit hashes without using a reply slot",
   expect(await stage(ada, { ...request, requestID: "label" })).toBe("invalid_update")
   expect(await stage(ada, { ...request, seq: 0 })).toMatchObject({ record: { kind: "edit" }, reply: { text: "AA" } })
 })
+
+type OutcomeRoom = Awaited<ReturnType<typeof commitRoom>>
+
+async function both(d: OutcomeRoom, key: ReturnType<OutcomeRoom["request"]>) {
+  const { protocol, draftID, memberID, seq, requestID } = key
+  const { outcome } = d.other.drafts
+  const byID = await outcome(d.bo, requestID)
+  expect(await outcome(d.bo, { protocol, draftID, memberID, seq })).toEqual(byID)
+  return byID
+}
+
+async function legacyEdits(d: OutcomeRoom, draftID: string, version: string) {
+  for (let i = 0; i < 256; i++) {
+    const edit = { ...d.bo, draftID, protocol: "v1", method: "update", version, diff: range(0, 0, "x") } as const
+    const next = await d.commit(edit)
+    if (typeof next === "string" || !next.record || next.record.kind !== "edit") throw new Error("Expected edit")
+    version = next.record.version
+  }
+}
+
+test("outcome by both keys with both copies, only a reply after 256 legacy edits, then neither after 64 no-ops", async () => {
+  using d = await commitRoom()
+  const { ada, bo, draftID, room } = d
+  const a = d.edit(ada, "", 0, "A")
+  const { recover, resolve } = d.other.drafts
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  const first = await d.commit(a)
+  if (typeof first === "string" || !first.record) throw new Error("Missing edit")
+  const { record, reply } = first
+  if (!("seq" in reply)) throw new Error("Missing sequenced reply")
+  expect(await both(d, a)).toEqual({ status: "record", proof: record })
+  await legacyEdits(d, draftID, record.version)
+  const { head, suffix, retry } = await recover(room)
+  expect(head).toMatchObject({ offset: 258, order: 257 })
+  expect(suffix.every((r) => r.protocol === "v1" && r.kind === "edit")).toBe(true)
+  expect(retry.recent).toHaveLength(1)
+  const historic = await both(d, a)
+  expect(historic).toMatchObject({
+    status: "historical",
+    proof: {
+      room,
+      draftID,
+      seat: ada.memberID,
+      seq: 1,
+      requestID: a.requestID,
+      protocol: "v2",
+      method: "update",
+      streamID: "stream",
+      offset: 2,
+      order: 1,
+      version: record.version,
+      count: 1,
+      kind: "edit",
+      fingerprint: record.fingerprint,
+      result: { committedVersion: 1 },
+    },
+  })
+  expect(await resolve(ada, a)).toEqual(historic)
+  expect(await d.commit(a)).toEqual({ reply: { ...reply, replayed: true } })
+  const changed = { ...a, expectedVersion: "changed" }
+  expect(await d.commit(changed)).toBe("request_id_conflict")
+  for (let i = 1; i <= 64; i++)
+    expect(await d.commit(d.edit(bo, head.version ?? "", 0, "", i))).toMatchObject({ reply: { kind: "noop" } })
+  const bytes = d.bytes()
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  expect(await d.commit(a)).toBe("request_expired")
+  expect(await d.commit(changed)).toBe("request_expired")
+  expect(await resolve(ada, a)).toMatchObject({
+    status: "unknown",
+    admission: "impossible",
+    barrier: { streamID: "stream", offset: 322, order: 257 },
+  })
+  expect(d.bytes()).toBe(bytes)
+}, 60000)
+
+test(
+  "outcome by both keys ignores colliding legacy labels before admission and with only the record after 64 no-ops (seed 70139)",
+  () =>
+    new hegel.Hegel(async (tc) => {
+      using d = await commitRoom()
+      const { ada, bo, room } = d
+      const seq = tc.draw(gs.integers({ minValue: 0, maxValue: 999 }), "sequence")
+      const a = d.edit(ada, "", 0, tc.draw(point, "insert"), seq)
+      const legacy = { ...a, protocol: "v1" as const, diff: range(0, 0, "") }
+      expect(await d.commit(legacy)).toMatchObject({ reply: { committedVersion: 0, requestID: a.requestID } })
+      expect(await both(d, a)).toEqual({ status: "unknown" })
+      const first = await d.commit(a)
+      if (typeof first === "string" || !first.record) throw new Error("Missing edit")
+      const { record } = first
+      for (let i = 1; i <= 64; i++) {
+        const noop = { ...legacy, ...bo, seq: i, version: record.version }
+        expect(await d.commit(noop)).toMatchObject({ record: { kind: "noop" } })
+      }
+      const { retry } = await d.other.drafts.recover(room)
+      expect(retry.recent).toHaveLength(64)
+      const saved = d.bytes()
+      expect(await both(d, a)).toEqual({ status: "record", proof: record })
+      expect(await d.other.drafts.resolve(ada, a)).toEqual({ status: "record", proof: record })
+      expect(await d.commit(a)).toEqual({ historical: record })
+      expect(await d.commit({ ...a, diff: range(0, 0, "?changed") })).toBe("request_id_conflict")
+      expect(d.bytes()).toBe(saved)
+    })
+      .settings({ seed: 70139, testCases: 5 })
+      .run(),
+  15000,
+)
