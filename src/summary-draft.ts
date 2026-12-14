@@ -42,6 +42,8 @@ type Rooms = {
   empty?: WeakMap<Map<string, Seat> | Promise<void>, Cursor>
   implementation: typeof SharedText
   live: WeakMap<Map<string, Seat>, Draft>
+  liveV2?: WeakMap<Map<string, Seat>, unknown>
+  legacy?: { drain?: Promise<void> }
   positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
   owners?: Map<RoomKey, string>
@@ -50,6 +52,7 @@ type Rooms = {
 const shared = globalThis as typeof globalThis & { [key]?: Rooms }
 shared[key] ??= { queue: new Map(), live: new WeakMap(), implementation: SharedText }
 const rooms = shared[key]
+rooms.liveV2 ??= new WeakMap()
 rooms.editors ??= new Map()
 rooms.positions ??= new Map()
 rooms.empty ??= new WeakMap()
@@ -57,7 +60,28 @@ rooms.owners ??= new Map()
 rooms.sweeps ??= new Map()
 const { queue, live, editors, positions, empty, owners, sweeps } = rooms
 
-async function serial<T>(room: RoomKey, run: () => Promise<T>) {
+function legacyGeneration() {
+  rooms.legacy ??= {}
+  return rooms.legacy
+}
+
+// Stop admission across all plugin copies before taking a snapshot of the queue
+// tails. Each tail includes its predecessors, prompt, receipt and publication.
+export function drainLegacySummaries(presence: Presence) {
+  const generation = legacyGeneration()
+  generation.drain ??= Promise.all(queue.values()).then(() => {
+    // Older modules hold this very WeakMap, even after their positions disappear.
+    for (const seats of presence.values()) live.delete(seats)
+    positions.clear()
+    editors.clear()
+    owners.clear()
+    sweeps.clear()
+    rooms.legacy = {}
+  })
+  return generation.drain
+}
+
+export async function serial<T>(room: RoomKey, run: () => Promise<T>) {
   const previous = queue.get(room)
   const { promise, resolve } = Promise.withResolvers<void>()
   const cursor = previous && empty.get(previous)
@@ -82,6 +106,11 @@ export function summaryDrafts(
   emit: (event: SummaryEvent) => Promise<void>,
 ) {
   const directory = ctx.location?.directory
+  const generation = legacyGeneration()
+  function admit() {
+    if (generation.drain) throw new Error("Summary service stopped")
+  }
+  admit()
   rooms.implementation = SharedText
 
   function active(room: RoomKey, members: Member[]) {
@@ -96,11 +125,13 @@ export function summaryDrafts(
 
   // ChangeSeats runs synchronously before prune queues EmitPresence. Stamp again after
   // every wait. The empty cursor belongs only to pending work and unswept seats.
-  function stamp(room: RoomKey, event = false, op?: SummaryEvent["op"]) {
+  function stamp(room: RoomKey, event = false, draft?: Draft, op?: SummaryEvent["op"]) {
     const members = roster(presence, room, now())
     const current = presence.get(room)
     const seats = members.length ? current : undefined
-    const cached = current && live.get(current)
+    const cached = current && draft && live.get(current)
+    // A reload may have evicted the document between load and the roster read.
+    if (draft && !cached) draft.doc.ops = []
     const pending = queue.get(room)
     let cursor: Cursor
     if (seats) {
@@ -147,33 +178,44 @@ export function summaryDrafts(
     const {
       at: { members, ...cursor },
       send,
-    } = stamp(room, true, op)
+    } = stamp(room, true, draft, op)
     const summary = view(room, draft, members)
     if (send) await emit({ room, ...cursor, summary, ...(op && { op }) })
     return summary
   }
 
-  // OpenCode deduplicates prompts by message ID, including after a restart between prompt and receipt.
+  // A missing receipt cannot distinguish a lost prompt from a lost acknowledgement.
+  // Only the original Send may attempt delivery.
   async function deliver(room: RoomKey, sent: Sent) {
     const text = forAgent({ kind: "summarized", from: sent.sentBy.name, edited: sent.text })
     if (text !== undefined) await ctx.session.prompt({ sessionID: room, id: `msg_${sent.draftID}`, text })
     await ctx.storage.set(receipt(room, sent), { sentBy: sent.sentBy, text: sent.text })
   }
 
+  // The room queue holds this check through the last write, including the receipt.
   async function load(room: RoomKey) {
     const seats = presence.get(room)
-    const cached = seats && live.get(seats)
-    if (cached) return cached
-    const { entries } = await ctx.storage.scan({ prefix: current(room), limit: 1 })
-    const stored = entries[0]?.value as Stored | undefined
-    if (!stored) return
-    const draft = { stored, doc: new rooms.implementation(stored.log) }
-    if (stored.sent && !(await ctx.storage.get(receipt(room, stored.sent)))) {
-      await deliver(room, stored.sent)
-      await announce(room, draft)
+    try {
+      const prefix = `summary-v2/${encodeURIComponent(room)}/`
+      const staged = await ctx.storage.scan({ prefix, limit: 1 })
+      if (staged.entries[0]?.key?.startsWith(prefix)) throw new Error("Summary migration in progress")
+      const key = current(room)
+      const value =
+        seats && live.has(seats) && ctx.storage.get
+          ? await ctx.storage.get(key)
+          : (await ctx.storage.scan({ prefix: key, limit: 1 })).entries[0]?.value
+      const stored = value as Stored | undefined
+      if (stored !== undefined && !Array.isArray(stored?.log)) throw new Error("Summary migration requires an upgrade")
+      const cached = seats && live.get(seats)
+      if (cached) return cached
+      if (!stored) return
+      const draft = { stored, doc: new rooms.implementation(stored.log) }
+      if (seats) live.set(seats, draft)
+      return draft
+    } catch (error) {
+      if (seats) live.delete(seats)
+      throw error
     }
-    if (seats) live.set(seats, draft)
-    return draft
   }
 
   async function persist(room: RoomKey, draft: Draft, opener?: string) {
@@ -245,10 +287,11 @@ export function summaryDrafts(
     const { room, draftID } = request
     const seat = authenticate(presence, request, now())
     if (!seat) return "not_member" as const
+    admit()
     return serial(room, async () => {
       if (method === "update" && "update" in request) return "version_mismatch" as const
       const draft = await load(room)
-      const position = stamp(room)
+      const position = stamp(room, false, draft)
       const { members } = position.at
       if (!members.includes(seat.member) && (method !== "catchUp" || members.length)) return "not_member" as const
       if (method === "open") {
@@ -278,17 +321,17 @@ export function summaryDrafts(
   return {
     act,
     stop() {
+      if (generation.drain) return
       // The recorded owner stays, so a sweep while this copy is down announces nothing.
       sweeps.delete(directory)
       for (const [room, position] of positions) {
         if (owners.get(room) !== directory) continue
         positions.delete(room)
-        const cached = live.get(position.seats)
-        // Queued requests can already hold a reference to this document.
-        if (cached) cached.doc.ops = []
+        live.delete(position.seats)
       }
     },
     prune: (room: RoomKey, notify?: (event: PresenceEvent) => Promise<void>) => {
+      if (generation.drain) return Promise.resolve()
       stamp(room)
       return serial(room, async () => {
         const { at } = stamp(room, !!notify)
@@ -304,17 +347,21 @@ export function summaryDrafts(
       })
     },
     own(announce: (room: RoomKey) => Promise<void>) {
+      if (generation.drain) return
       sweeps.set(directory, announce)
     },
     sweep(room: RoomKey) {
+      if (generation.drain) return
       const owner = (owners.has(room) ? owners.get(room) : directory) ?? directory
       return sweeps.get(owner)?.(room)
     },
-    snapshot: (room: RoomKey) =>
-      serial(room, async () => {
+    async snapshot(room: RoomKey) {
+      admit()
+      return serial(room, async () => {
         const draft = await load(room)
         const { at } = stamp(room)
         return { ...at, ...(draft && { summary: view(room, draft, at.members) }) }
-      }),
+      })
+    },
   }
 }
