@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 11 passing runs, then 43 mutants that must fail
+tla/check.sh          # everything: 11 passing runs, then 49 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and ten mutants are the retry-evidence spec. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 16 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -32,20 +32,24 @@ CI runs `spec` and `mutant` as two steps of `.github/workflows/tla.yml` (15 minu
 
 Each run prints `Model checking completed. No error has been found.`, each mutant prints `OK: TLC caught the mutant (<Rule> violated).`, and the script exits 0. Counts at the sync commit below; times on a 2-worker run:
 
-| Config                           | Sized for                                                                                   | Distinct states | Depth | Time  |
-| -------------------------------- | ------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
-| `Room.cfg`                       | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
-| `RoomChat.cfg`                   | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
-| `RoomView.cfg`                   | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
-| `RoomLiveness.cfg`               | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
-| `RoomMutant*.cfg` (×4)           | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
-| `EditLog.cfg`                    | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
-| `EditLogMutant*.cfg` (×7)        | each stops at its first violation; 2 workers make counts vary, so they are approximate      | varies          | 3–8   | ~1 s  |
-| `RetryEvidence21.cfg`            | retry evidence, failed saves, horizon, fences (2 seats, 2 drafts, rec 2 / rep 1)            | 322,787         | 6     | ~11 s |
-| `RetryEvidence12.cfg`            | retry evidence, failed saves, horizon, fences (2 seats, 2 drafts, rec 1 / rep 2)            | 258,003         | 6     | ~9 s  |
-| `RetryEvidenceMutant*.cfg` (×10) | each stops at its first violation; 2 workers make counts vary                               | varies          | 2–6   | ~3 s  |
+| Config                    | Sized for                                                                                   | Distinct states | Depth | Time  |
+| ------------------------- | ------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
+| `Room.cfg`                | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
+| `RoomChat.cfg`            | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
+| `RoomView.cfg`            | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
+| `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
+| `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
+| `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
+| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | varies          | 3–8   | ~1 s  |
 
-The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
+The retry model uses two seats, two drafts and up to four requests. Each seat can use sequence numbers 1 through 3. With two workers and a 2 GB heap, expect these results.
+
+| Config | Record / reply limits | Distinct states | Depth |
+| --- | --- | --- | --- |
+| `RetryEvidence21.cfg` | 2 / 1 | 341,951 | 17 |
+| `RetryEvidence12.cfg` | 1 / 2 | 353,387 | 17 |
+
+If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
 ## The rules
 
@@ -68,17 +72,19 @@ The whole script takes about 80 s. If a count changes and you did not mean to ch
 | `CheckpointFloor`                | EditLog    | The first record after the floor chains onto the checkpoint's version and order (log and memory).                       | Replay from the floor starts from the wrong state.     |
 | `CheckpointHead`                 | EditLog    | Folding the suffix from the checkpoint gives the head; memory never trails storage unless a save is uncertain.          | History is truncated or a non-edit moves the version.  |
 | `RestartPreservesA`              | EditLog    | After reloading from a lost save acknowledgement, every saved edit is in memory or the checkpoint.                      | A lost-ack edit vanishes after restart.                |
-| `UniqueDecision`                 | Retry      | Each `(draft, seat, seq)` key has at most one durable decision across room history.                                     | A retried key is decided twice.                        |
-| `IdentityBinding`                | Retry      | Every stored record and reply matches its true commit's key, canonical requestID, fingerprint, kind and version.        | An edit is attributed to the wrong identity.           |
-| `NoSeatAlias`                    | Retry      | A replay, historical match or conflict matches the caller's own key.                                                    | One seat receives or collides with another seat's key. |
-| `NoFalseRefusal`                 | Retry      | Failed saves never advance ceilings; `stale_base` fires only below true horizon; evidence beats expiry and draft_sent.  | Valid writes or retries are falsely refused.           |
-| `LookupAgreement`                | Retry      | Typed-tuple and canonical-ID lookups agree with the four-case union of suffix and retained replies.                     | Lookup returns a false negative after eviction.        |
-| `FenceIrreversible`              | Retry      | A fenced key is never admitted as an edit, and an evicted success is never fenced over.                                 | A delayed edit commits after fencing, or vice versa.   |
-| `ReloadPreservesEvidence`        | Retry      | After reload or acked save, memory equals storage and seat ceilings cover active-draft commits.                         | Reload drops ceilings or committed retry evidence.     |
 
 `TypeOK` runs in every safety config and only checks that variables have the shapes the model expects.
 
 Two constants switch parts of the model on, so each config pays only for what it checks: `StopRaces` (the close-while-joining path) and `ShowChat` (each client's view). With `ShowChat = FALSE` every view stays empty and `ChatShownOnce`/`ChatShownInSendOrder` hold trivially, so list them only in a config with `ShowChat = TRUE`.
+
+### Retry evidence
+
+- `UniqueDecision`, `IdentityBinding` and `NoSeatAlias` check one decision per key, its stored identity and the seat that receives a retry result.
+- `FingerprintBinding` checks changed inputs for conflict. An identical retry gets the original reply while retained and historical proof after reply eviction if other evidence survives.
+- `LookupAgreement` compares tuple and ID lookups with records, replies and the latest Send pin derived from durable history.
+- `HorizonCorrect` checks the oldest remaining reply's log length after eviction, monotonicity within a draft and refusal at or below that length. `NoFalseRefusal` catches premature expiry and stale refusals.
+- `ReloadPreservesEvidence` checks memory and ceilings after recovery. `LostReplyDurable` checks that dropping an RPC reply preserves the stored effect and evidence.
+- `ResolveAgreement` checks proof before fencing and unknown results with a barrier. A miss alone cannot authorize resubmission. Replay must cover the interval from before dispatch through the barrier and exclude the key. `FenceIrreversible` forbids both a fence and a successful edit for the same key.
 
 ## Read a failure
 
@@ -125,7 +131,7 @@ A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped i
 
 The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (restart after a lost ack keeps the pre-save view and drops the saved edit → `RestartPreservesA`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`), `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`), `EditLogMutantPresenceVersion.cfg` (presence advances the version → `CheckpointFloor`) and `EditLogMutantDuplicateDelta.cfg` (a retry of a held delta is appended again → `Complete`).
 
-The retry-evidence mutants are `RetryEvidenceMutantDecideTwice.cfg` (skip ceiling on evicted retry → `UniqueDecision`), `RetryEvidenceMutantWrongIdentity.cfg` (flip stored seat identity with unchanged version → `IdentityBinding`), `RetryEvidenceMutantAliasSeat.cfg` (match retries without seat → `NoSeatAlias`), `RetryEvidenceMutantFailedSaveRefusal.cfg` (leak ceiling on failed save → `NoFalseRefusal`), `RetryEvidenceMutantHorizonRefusal.cfg` (advance horizon to newest version on eviction → `NoFalseRefusal`), `RetryEvidenceMutantFalseNegativeSuffix.cfg` (ignore suffix after reply eviction on 2/1 → `LookupAgreement`), `RetryEvidenceMutantFalseNegativeReply.cfg` (ignore replies after suffix eviction on 1/2 → `LookupAgreement`), `RetryEvidenceMutantAdmitAfterFence.cfg` (omit ceiling advance on fence → `FenceIrreversible`), `RetryEvidenceMutantFenceOverSuccess.cfg` (fence without ceiling check over evicted edit → `FenceIrreversible`) and `RetryEvidenceMutantReloadDropsCeiling.cfg` (keep pre-save memory on lost-ack reload → `ReloadPreservesEvidence`).
+For retry failures, match the config in `tla/check.sh` to its override in `RetryEvidenceMutant.tla`. The delayed edit after a fence uses the 1/2 window so its base can still exceed the horizon after eviction.
 
 ## Coverage record
 
@@ -149,12 +155,14 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
 | `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`tla/EditLog.tla`)                                                     |
-| `Submit`, `Resolve`, `OpenNextDraft`, `Reload`             | retry evidence: request identity, ceilings, unequal suffix/reply windows, horizon, failed saves and resolve fences (`tla/RetryEvidence.tla`)                     |
+| `Submit`, `Resolve`, `Save`, `StorageAck`, `RPC`, `Reload`, `Lifecycle` | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact. |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
 Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
 
 ## What the model leaves out
+
+The retry model fixes one room and protocol. It uses representative normalized ranges, counts edits for versions and keeps the latest Send proof through replacement. It abstracts away byte recovery, release changes, permissions and prompt delivery.
 
 - It checks the model, not the TypeScript. A code change the model does not mirror is unchecked until someone updates the model.
 - `history` scans, retains and removes across several `await`s; the model makes each `history` call one step. `join` and `snapshot` are one step each.
