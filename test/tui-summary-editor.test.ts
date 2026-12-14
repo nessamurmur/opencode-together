@@ -189,10 +189,13 @@ test("an unconfirmed Send shows copyable text without an editor or a delivery cl
   expect(r.errors).toEqual([])
 })
 
-test("a missed Send locks the editor on resync after opt-in", async () => {
+test.each(["with", "without"])("a missed Send %s a receipt locks editing on resync after opt-in", async (receipt) => {
   const id = freshRoom()
   let enabled = false
-  const server = await startRoom(0, async () => {}, "home", undefined, { summaryLog: () => enabled })
+  const prompt = async () => {
+    if (receipt === "without") throw new Error("lost prompt reply")
+  }
+  const server = await startRoom(0, prompt, "home", undefined, { summaryLog: () => enabled })
   try {
     const reader = await server.join(id, "Ada")
     const sender = await server.join(id, "Bo")
@@ -204,18 +207,25 @@ test("a missed Send locks the editor on resync after opt-in", async () => {
     await using screen = await testRender(r.render, { width: 56, height: 12 })
     await screen.flush()
     expect(r.field()).toBeDefined()
-    expect(await server.call("send", { ...sender, draftID })).toMatchObject({ sentBy: { name: "Bo" } })
+    const send = server.call("send", { ...sender, draftID })
+    if (receipt === "without") await expect(send).rejects.toThrow("lost prompt reply")
+    else expect(await send).toMatchObject({ sentBy: { name: "Bo" } })
     enabled = true
     await server.reload()
     r.summary.resync()
     await screen.flush()
     const frame = screen.captureCharFrame()
-    expect(frame).toContain("Sent by Bo")
+    if (receipt === "without") {
+      expect(frame).toContain("Earlier Send unconfirmed")
+      expect(frame).not.toContain("Sent by")
+    } else {
+      expect(frame).toContain("Sent by Bo")
+      const delivered = { draftID, text: "Hello", logged: true, sentBy: { memberID: sender.memberID } }
+      expect((await server.snapshot(id)).summary).toMatchObject(delivered)
+      expect(await server.call("catchUp", { ...reader, draftID, version })).toMatchObject({ summary: delivered })
+    }
     expect(frame).toContain("Hello")
     expect(r.field()).toBeUndefined()
-    const delivered = { draftID, text: "Hello", logged: true, sentBy: { memberID: sender.memberID } }
-    expect((await server.snapshot(id)).summary).toMatchObject(delivered)
-    expect(await server.call("catchUp", { ...reader, draftID, version })).toMatchObject({ summary: delivered })
     expect(r.errors).toEqual([])
     await server.leave(reader)
     await server.leave(sender)
