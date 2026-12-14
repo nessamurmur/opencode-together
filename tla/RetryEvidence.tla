@@ -19,7 +19,7 @@ ByID(s, k) == {e \in Items(s) : e.reqId = CanonicalID(k)}
 StoredKey(k) == k
 MatchKey(e, k) == e.key = k
 SameInput(a, b) == a = b
-CheckExpired(st, k) == k.seq <= st.ceilings[k.seat]
+CheckExpired(st, k) == k.draft = st.draft /\ k.seq <= st.ceilings[k.seat]
 CanFence(st, k) == k.seq > st.ceilings[k.seat]
 FenceCeilings(cs, k) == [cs EXCEPT ![k.seat] = k.seq]
 NextHorizon(rs) == rs[1].ver
@@ -98,8 +98,8 @@ Submit(k) ==
       hits == {e \in evidence : MatchKey(e, k)}
   IN IF hits # {} THEN
        \E e \in hits : \E fp \in RetryInputs([e.fp EXCEPT !.seat = k.seat]) : Retry(k, fp, e)
-     ELSE IF ~Writable(k) THEN ReadOnly([status |-> "draft_sent", key |-> k])
      ELSE IF CheckExpired(mem, k) THEN ReadOnly([status |-> "request_expired", key |-> k])
+     ELSE IF ~Writable(k) THEN ReadOnly([status |-> "draft_sent", key |-> k])
      ELSE \/ \E b \in 0..mem.version :
                Admit(k, Input(k, "update", b), IF mem.evicted /\ Stale(b, mem.horizon) THEN "stale_base" ELSE "ok")
           \/ mem.version > 0 /\ Admit(k, Input(k, "send", mem.version), "freeze")
@@ -152,6 +152,7 @@ ExpectedOutcome(k) ==
       proof |-> records \cup other, retry |-> FALSE]
 Covered(k) == \E e \in Items(history) :
   e.key.draft = k.draft /\ e.key.seat = k.seat /\ e.key.seq >= k.seq
+CoveredActive(k) == k.draft = store.draft /\ Covered(k)
 
 TypeOK ==
   /\ steps \in 0..MaxSteps /\ uncertain \in BOOLEAN /\ store.draft \in {1,2}
@@ -171,8 +172,9 @@ FingerprintBinding ==
       IF r.fp # e.fp THEN r.status = "conflict" /\ r.proof = {}
       ELSE r.proof = {e} /\ r.status = (IF e \in Replies THEN "replay" ELSE "historical")
 NoFalseRefusal ==
-  /\ lastReply.status = "request_expired" => Covered(lastReply.key) /\ ExpectedOutcome(lastReply.key).proof = {}
-  /\ lastReply.status = "draft_sent" => ~Writable(lastReply.key) /\ ExpectedOutcome(lastReply.key).proof = {}
+  /\ lastReply.status = "request_expired" => CoveredActive(lastReply.key) /\ ExpectedOutcome(lastReply.key).proof = {}
+  /\ lastReply.status = "draft_sent" =>
+       ~Writable(lastReply.key) /\ ~CoveredActive(lastReply.key) /\ ExpectedOutcome(lastReply.key).proof = {}
   /\ Len(Active) > 0 =>
        LET e == Active[Len(Active)] IN e.kind = "stale_base" =>
          Len(Active) > ReplyCap+1 /\ e.fp.base < Horizon(SubSeq(Active,1,Len(Active)-1))

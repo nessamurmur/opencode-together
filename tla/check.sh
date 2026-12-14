@@ -14,7 +14,7 @@ TLA_VERSION=1.7.4
 TLA_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 # How many configs each list must hold, so a dropped entry fails the script.
 SPEC_RUNS=11
-COUNTEREXAMPLES=50
+COUNTEREXAMPLES=51
 # Each config the real model must pass.
 SPECS=(Room.cfg RoomChat.cfg RoomView.cfg RoomLiveness.cfg Summary.cfg Lifetime.cfg LifetimeOwner.cfg LifetimeQueue.cfg EditLog.cfg RetryEvidence21.cfg RetryEvidence12.cfg)
 # Each mutant config and the rule TLC must report violated with it.
@@ -58,6 +58,7 @@ MUTANTS=(
   "RetryEvidenceMutantFailedSaveRefusal.cfg NoFalseRefusal"
   "RetryEvidenceMutantHorizonRefusal.cfg NoFalseRefusal"
   "RetryEvidenceMutantStaleAtHorizon.cfg NoFalseRefusal"
+  "RetryEvidenceMutantDraftSentFirst.cfg NoFalseRefusal"
   "RetryEvidenceMutantFalseNegativeSuffix.cfg LookupAgreement"
   "RetryEvidenceMutantFalseNegativeReply.cfg LookupAgreement"
   "RetryEvidenceMutantAdmitAfterFence.cfg FenceIrreversible"

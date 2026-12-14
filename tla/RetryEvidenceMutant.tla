@@ -2,6 +2,7 @@
 EXTENDS RetryEvidence
 
 SkipCeilingCheck(st, k) == FALSE
+DraftSentFirst(st, k) == Writable(k) /\ k.seq <= st.ceilings[k.seat]
 FlipStoredKey(k) == [k EXCEPT !.seat = 3 - @]
 MatchWithoutSeat(e, k) == e.key.draft = k.draft /\ e.key.seq = k.seq
 LeakCeilingOnFail(cur, nxt) == [cur EXCEPT !.ceilings = nxt.ceilings]

@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 11 passing runs, then 50 mutants that must fail
+tla/check.sh          # everything: 11 passing runs, then 51 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 17 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -131,7 +131,7 @@ A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped i
 
 The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (restart after a lost ack keeps the pre-save view and drops the saved edit → `RestartPreservesA`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`), `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`), `EditLogMutantPresenceVersion.cfg` (presence advances the version → `CheckpointFloor`) and `EditLogMutantDuplicateDelta.cfg` (a retry of a held delta is appended again → `Complete`).
 
-`StaleAtHorizon` rejects the oldest allowed base after eviction. `NoFalseRefusal` must catch it.
+`StaleAtHorizon` rejects the oldest allowed base after eviction. `DraftSentFirst` returns `draft_sent` for a covered sequence with no evidence on the active frozen or closed draft. The caller should get `request_expired`. `NoFalseRefusal` must catch both mutants.
 
 ## Coverage record
 
