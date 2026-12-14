@@ -754,6 +754,7 @@ var init_bots = __esm(() => {
 var exports_plugin = {};
 __export(exports_plugin, {
   MAX_MESSAGES: () => MAX_MESSAGES,
+  bindSummary: () => bindSummary,
   createRoom: () => createRoom,
   decodeSummary: () => decodeSummary,
   default: () => plugin_default,
@@ -2290,6 +2291,7 @@ function summaryRoom(session, option) {
 }
 
 // src/summary-ot.ts
+var import_node_crypto2 = require("node:crypto");
 function shape(fields, valid) {
   return (v) => {
     if (!v || typeof v !== "object" || Array.isArray(v))
@@ -2466,7 +2468,80 @@ function decodeSummary(method, room, value) {
     return;
   const checks = methods(room);
   if (Object.hasOwn(checks, method) && checks[method](value))
-    return value;
+    return structuredClone(value);
+}
+function prepare({ room, memberID }, at, seq, diff) {
+  if (!cursor(at) || !at.draftID || at.version === null || at.sendStatus || !nat(seq))
+    throw new Error("Invalid summary request");
+  const { draftID, version } = at;
+  const protocol = "v2";
+  const requestID = JSON.stringify([protocol, draftID, memberID, seq]);
+  const key = { protocol, room, draftID, memberID, seq, requestID, expectedVersion: version };
+  const changes = diff === undefined ? [] : Array.isArray(diff) ? diff : [diff];
+  if (!ranges(changes) || diff !== undefined && !changes.length)
+    throw new Error("Invalid summary ranges");
+  const request = diff === undefined ? Object.freeze({ ...key, method: "send" }) : Object.freeze({
+    ...key,
+    method: "update",
+    version,
+    diff: Object.freeze(changes.map((range) => Object.freeze({ ...range })))
+  });
+  const base = request.method === "update" ? version : null;
+  const edits = changes.map(({ start, remove, insert }) => [start, remove, insert]);
+  const tuple = [protocol, room, request.method, draftID, memberID, seq, base, version, edits];
+  const fingerprint = import_node_crypto2.createHash("sha256").update(JSON.stringify(tuple)).digest("hex");
+  return { request, cursor: Object.freeze({ ...at }), fingerprint };
+}
+function belongs({ request, cursor, fingerprint }, proof) {
+  const seat = "seat" in proof ? proof.seat : proof.memberID;
+  if ("base" in proof) {
+    const base = request.method === "update" ? request.version : null;
+    if (proof.base !== base || proof.condition !== request.expectedVersion)
+      return false;
+  }
+  return proof.streamID === cursor.streamID && proof.draftID === request.draftID && seat === request.memberID && proof.seq === request.seq && proof.requestID === request.requestID && proof.fingerprint === fingerprint && (proof.method === request.method || proof.kind === "fence" && proof.method === "resolve");
+}
+function bindSummary({ room, memberID, secret }, call) {
+  if (!label(room) || !id(memberID) || !id(secret))
+    throw new Error("Invalid summary credentials");
+  const seat = { room, memberID, secret, protocol: "v2" };
+  async function submit(pending) {
+    const { method, ...input } = structuredClone(pending.request);
+    const value = decodeSummary(method, room, await call(method, { ...input, secret }));
+    if (!value)
+      return;
+    if ("historical" in value)
+      return belongs(pending, value.historical) ? value : undefined;
+    if ("protocol" in value && belongs(pending, value))
+      return value;
+  }
+  return {
+    dispatch(at, seq, diff) {
+      const pending = prepare(seat, at, seq, diff);
+      return Object.freeze({ ...pending, reply: submit(pending) });
+    },
+    async outcome(pending) {
+      if (pending.request.room !== room)
+        return;
+      const value = decodeSummary("outcome", room, await call("outcome", { ...seat, key: pending.request.requestID }));
+      if (value && (value.status === "unknown" || belongs(pending, value.proof)))
+        return value;
+    },
+    async resolve(pending) {
+      if (pending.request.room !== room)
+        return;
+      const request = structuredClone(pending.request);
+      const value = decodeSummary("resolve", room, await call("resolve", { ...seat, request }));
+      if (!value)
+        return;
+      if (value.status !== "unknown")
+        return belongs(pending, value.proof) ? value : undefined;
+      const { streamID, offset, order } = pending.cursor;
+      const barrier = value.barrier;
+      if (barrier.streamID === streamID && barrier.offset >= offset && barrier.order >= order && barrier.order <= barrier.offset)
+        return value;
+    }
+  };
 }
 
 // src/desktop/plugin.js

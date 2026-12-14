@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto"
+import type { Credentials } from "./presence.ts"
+import type { SummaryCursor, TextDiff } from "./rpc.ts"
+
 type Check<T> = (value: unknown) => value is T
 type Value<C> = C extends Check<infer T> ? T : never
 type Fields = Record<string, Check<unknown>>
@@ -200,5 +204,95 @@ export function decodeSummary<M extends keyof Methods>(
 ): Value<Methods[M]> | undefined {
   if (!label(room)) return
   const checks = methods(room)
-  if (Object.hasOwn(checks, method) && checks[method](value)) return value as Value<Methods[M]>
+  if (Object.hasOwn(checks, method) && checks[method](value)) return structuredClone(value) as Value<Methods[M]>
+}
+
+type Diff = TextDiff | readonly TextDiff[]
+type Call = (method: "update" | "send" | "outcome" | "resolve", input: object) => Promise<unknown>
+
+function prepare({ room, memberID }: Credentials, at: SummaryCursor, seq: number, diff?: Diff) {
+  if (!cursor(at) || !at.draftID || at.version === null || at.sendStatus || !nat(seq))
+    throw new Error("Invalid summary request")
+  const { draftID, version } = at
+  const protocol = "v2"
+  const requestID = JSON.stringify([protocol, draftID, memberID, seq])
+  const key = { protocol, room, draftID, memberID, seq, requestID, expectedVersion: version } as const
+  const changes = diff === undefined ? [] : Array.isArray(diff) ? diff : [diff]
+  if (!ranges(changes) || (diff !== undefined && !changes.length)) throw new Error("Invalid summary ranges")
+  const request =
+    diff === undefined
+      ? Object.freeze({ ...key, method: "send" } as const)
+      : Object.freeze({
+          ...key,
+          method: "update" as const,
+          version,
+          diff: Object.freeze(changes.map((range) => Object.freeze({ ...range }))),
+        })
+  const base = request.method === "update" ? version : null
+  const edits = changes.map(({ start, remove, insert }) => [start, remove, insert])
+  const tuple = [protocol, room, request.method, draftID, memberID, seq, base, version, edits]
+  const fingerprint = createHash("sha256").update(JSON.stringify(tuple)).digest("hex")
+  return { request, cursor: Object.freeze({ ...at }), fingerprint } as const
+}
+
+type Pending = ReturnType<typeof prepare>
+type Proof = Exclude<Value<Methods["outcome"]>, { status: "unknown" }>["proof"]
+type Ack = Extract<Value<Methods["send"]>, { memberID: string }>
+
+function belongs({ request, cursor, fingerprint }: Pending, proof: Proof | Ack) {
+  const seat = "seat" in proof ? proof.seat : proof.memberID
+  if ("base" in proof) {
+    const base = request.method === "update" ? request.version : null
+    if (proof.base !== base || proof.condition !== request.expectedVersion) return false
+  }
+  return (
+    proof.streamID === cursor.streamID &&
+    proof.draftID === request.draftID &&
+    seat === request.memberID &&
+    proof.seq === request.seq &&
+    proof.requestID === request.requestID &&
+    proof.fingerprint === fingerprint &&
+    (proof.method === request.method || (proof.kind === "fence" && proof.method === "resolve"))
+  )
+}
+
+export function bindSummary({ room, memberID, secret }: Credentials, call: Call) {
+  if (!label(room) || !id(memberID) || !id(secret)) throw new Error("Invalid summary credentials")
+  const seat = { room, memberID, secret, protocol: "v2" }
+
+  async function submit(pending: Pending) {
+    const { method, ...input } = structuredClone(pending.request)
+    const value = decodeSummary(method, room, await call(method, { ...input, secret }))
+    if (!value) return
+    if ("historical" in value) return belongs(pending, value.historical) ? value : undefined
+    if ("protocol" in value && belongs(pending, value)) return value
+  }
+
+  return {
+    dispatch(at: SummaryCursor, seq: number, diff?: Diff) {
+      const pending = prepare(seat, at, seq, diff)
+      return Object.freeze({ ...pending, reply: submit(pending) })
+    },
+    async outcome(pending: Pending) {
+      if (pending.request.room !== room) return
+      const value = decodeSummary("outcome", room, await call("outcome", { ...seat, key: pending.request.requestID }))
+      if (value && (value.status === "unknown" || belongs(pending, value.proof))) return value
+    },
+    async resolve(pending: Pending) {
+      if (pending.request.room !== room) return
+      const request = structuredClone(pending.request)
+      const value = decodeSummary("resolve", room, await call("resolve", { ...seat, request }))
+      if (!value) return
+      if (value.status !== "unknown") return belongs(pending, value.proof) ? value : undefined
+      const { streamID, offset, order } = pending.cursor
+      const barrier = value.barrier
+      if (
+        barrier.streamID === streamID &&
+        barrier.offset >= offset &&
+        barrier.order >= order &&
+        barrier.order <= barrier.offset
+      )
+        return value
+    },
+  }
 }
