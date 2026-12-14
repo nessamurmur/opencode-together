@@ -759,6 +759,7 @@ __export(exports_plugin, {
   decodeSummary: () => decodeSummary,
   default: () => plugin_default,
   desktopLayout: () => desktopLayout,
+  followSummary: () => followSummary,
   mergeMessages: () => mergeMessages,
   problemText: () => problemText,
   retryUnavailable: () => retryUnavailable,
@@ -2501,10 +2502,14 @@ function belongs({ request, cursor, fingerprint }, proof) {
   }
   return proof.streamID === cursor.streamID && proof.draftID === request.draftID && seat === request.memberID && proof.seq === request.seq && proof.requestID === request.requestID && proof.fingerprint === fingerprint && (proof.method === request.method || proof.kind === "fence" && proof.method === "resolve");
 }
-function bindSummary({ room, memberID, secret }, call) {
+function summarySeat({ room, memberID, secret }) {
   if (!label(room) || !id(memberID) || !id(secret))
     throw new Error("Invalid summary credentials");
-  const seat = { room, memberID, secret, protocol: "v2" };
+  return { room, memberID, secret, protocol: "v2" };
+}
+function bindSummary(credentials, call) {
+  const seat = summarySeat(credentials);
+  const { room, secret } = seat;
   async function submit(pending) {
     const { method, ...input } = structuredClone(pending.request);
     const value = decodeSummary(method, room, await call(method, { ...input, secret }));
@@ -2541,6 +2546,133 @@ function bindSummary({ room, memberID, secret }, call) {
       if (barrier.streamID === streamID && barrier.offset >= offset && barrier.order >= order && barrier.order <= barrier.offset)
         return value;
     }
+  };
+}
+function schedule(ms, run) {
+  const timer = setTimeout(run, ms);
+  return () => clearTimeout(timer);
+}
+function advances(current, next) {
+  const a = current.cursor;
+  const b = next.cursor;
+  if (a.streamID !== b.streamID || b.offset < a.offset || b.order < a.order)
+    return false;
+  if (b.order - a.order > b.offset - a.offset || next.floor.offset < current.floor.offset)
+    return false;
+  if (a.offset !== b.offset)
+    return a.draftID !== b.draftID || b.count >= a.count;
+  return a.draftID === b.draftID && a.version === b.version && a.count === b.count && a.sendStatus === b.sendStatus && current.summary?.text === next.summary?.text;
+}
+function followSummary(credentials, transport) {
+  const seat = summarySeat(credentials);
+  const { room, protocol } = seat;
+  const listeners = new Set;
+  let current;
+  let phase = "reading";
+  let generation = 0;
+  let readID = 0;
+  let backoff = 250;
+  let cancel;
+  let unsubscribe;
+  function arm(ms, run) {
+    const attempt = ++readID;
+    cancel?.();
+    cancel = (transport.schedule ?? schedule)(ms, () => {
+      if (attempt === readID)
+        run();
+    });
+    return attempt;
+  }
+  const open = () => void read("open");
+  const rebase = () => void read(current ? "catchUp" : "open");
+  function retry(method) {
+    arm(backoff, () => void read(method));
+    backoff = Math.min(backoff * 2, 5000);
+  }
+  async function read(method) {
+    if (phase === "disposed")
+      return;
+    phase = "reading";
+    const attempt = arm(1e4, () => retry(method));
+    const input = method === "catchUp" ? { ...seat, after: { ...current?.cursor } } : { ...seat };
+    let value;
+    try {
+      value = await transport.call(method, input);
+    } catch (error) {
+      value = error;
+    }
+    if (attempt !== readID)
+      return;
+    if (value && typeof value === "object" && "type" in value) {
+      if (value.type === "not_member")
+        return dispose();
+      if (value.type === "draft_sent" && method !== "open")
+        return open();
+    }
+    const next = decodeSummary(method, room, value);
+    if (!next || current && !advances(current, next))
+      return retry(method);
+    const { lifetime, members, summary, cursor, floor } = next;
+    if (!summary || cursor.sendStatus === "delivered" || cursor.sendStatus === "delivery_unknown") {
+      return method === "open" ? retry(method) : open();
+    }
+    current = { room, protocol, lifetime, members, summary, cursor, floor };
+    backoff = 250;
+    settled();
+    for (const listener of listeners)
+      listener();
+  }
+  function settled() {
+    if (phase === "followUp")
+      return rebase();
+    phase = "idle";
+    arm(5000, rebase);
+  }
+  function watch(method) {
+    if (phase === "disposed")
+      return;
+    const active = ++generation;
+    unsubscribe?.();
+    phase = "reading";
+    unsubscribe = transport.subscribe((name, data) => {
+      if (active !== generation)
+        return;
+      const event = decodeSummary(name, room, data);
+      if (!event)
+        return;
+      const at = current?.cursor;
+      if (at && "offset" in event && (event.streamID !== at.streamID || event.offset <= at.offset))
+        return;
+      if (phase === "idle")
+        rebase();
+      else
+        phase = "followUp";
+    });
+    read(method);
+  }
+  function dispose() {
+    if (phase === "disposed")
+      return;
+    phase = "disposed";
+    generation++;
+    readID++;
+    cancel?.();
+    unsubscribe?.();
+    disconnect();
+    listeners.clear();
+  }
+  const disconnect = transport.connected(() => watch("snapshot"));
+  watch("open");
+  return {
+    state: () => structuredClone(current),
+    subscribe(listener) {
+      if (phase !== "disposed")
+        listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    open,
+    rebase,
+    dispose
   };
 }
 

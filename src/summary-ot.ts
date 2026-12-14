@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Credentials } from "./presence.ts"
-import type { SummaryCursor, TextDiff } from "./rpc.ts"
+import type { SummaryCursor, SummaryRead, TextDiff } from "./rpc.ts"
 
 type Check<T> = (value: unknown) => value is T
 type Value<C> = C extends Check<infer T> ? T : never
@@ -256,9 +256,14 @@ function belongs({ request, cursor, fingerprint }: Pending, proof: Proof | Ack) 
   )
 }
 
-export function bindSummary({ room, memberID, secret }: Credentials, call: Call) {
+function summarySeat({ room, memberID, secret }: Credentials) {
   if (!label(room) || !id(memberID) || !id(secret)) throw new Error("Invalid summary credentials")
-  const seat = { room, memberID, secret, protocol: "v2" }
+  return { room, memberID, secret, protocol: "v2" } as const
+}
+
+export function bindSummary(credentials: Credentials, call: Call) {
+  const seat = summarySeat(credentials)
+  const { room, secret } = seat
 
   async function submit(pending: Pending) {
     const { method, ...input } = structuredClone(pending.request)
@@ -294,5 +299,138 @@ export function bindSummary({ room, memberID, secret }: Credentials, call: Call)
       )
         return value
     },
+  }
+}
+
+type ReadMethod = "open" | "snapshot" | "catchUp"
+type Transport = {
+  call(method: ReadMethod, input: object): Promise<unknown>
+  subscribe(receive: (name: "record" | "presence" | "summary", data: unknown) => void): () => void
+  connected(reconnect: () => void): () => void
+  schedule?(ms: number, run: () => void): () => void
+}
+
+function schedule(ms: number, run: () => void) {
+  const timer = setTimeout(run, ms)
+  return () => clearTimeout(timer)
+}
+
+function advances(current: SummaryRead, next: SummaryRead) {
+  const a = current.cursor
+  const b = next.cursor
+  if (a.streamID !== b.streamID || b.offset < a.offset || b.order < a.order) return false
+  if (b.order - a.order > b.offset - a.offset || next.floor.offset < current.floor.offset) return false
+  if (a.offset !== b.offset) return a.draftID !== b.draftID || b.count >= a.count
+  return (
+    a.draftID === b.draftID &&
+    a.version === b.version &&
+    a.count === b.count &&
+    a.sendStatus === b.sendStatus &&
+    current.summary?.text === next.summary?.text
+  )
+}
+
+export function followSummary(credentials: Credentials, transport: Transport) {
+  const seat = summarySeat(credentials)
+  const { room, protocol } = seat
+  const listeners = new Set<() => void>()
+  let current: SummaryRead | undefined
+  let phase: "reading" | "followUp" | "idle" | "disposed" = "reading"
+  let generation = 0
+  let readID = 0
+  let backoff = 250
+  let cancel: (() => void) | undefined
+  let unsubscribe: (() => void) | undefined
+
+  function arm(ms: number, run: () => void) {
+    const attempt = ++readID
+    cancel?.()
+    cancel = (transport.schedule ?? schedule)(ms, () => {
+      if (attempt === readID) run()
+    })
+    return attempt
+  }
+
+  const open = () => void read("open")
+  const rebase = () => void read(current ? "catchUp" : "open")
+
+  function retry(method: ReadMethod) {
+    arm(backoff, () => void read(method))
+    backoff = Math.min(backoff * 2, 5_000)
+  }
+
+  async function read(method: ReadMethod) {
+    if (phase === "disposed") return
+    phase = "reading"
+    const attempt = arm(10_000, () => retry(method))
+    const input = method === "catchUp" ? { ...seat, after: { ...current?.cursor } } : { ...seat }
+    let value: unknown
+    try {
+      value = await transport.call(method, input)
+    } catch (error) {
+      value = error
+    }
+    if (attempt !== readID) return
+    if (value && typeof value === "object" && "type" in value) {
+      if (value.type === "not_member") return dispose()
+      if (value.type === "draft_sent" && method !== "open") return open()
+    }
+    const next = decodeSummary(method, room, value)
+    if (!next || (current && !advances(current, next))) return retry(method)
+    const { lifetime, members, summary, cursor, floor } = next
+    if (!summary || cursor.sendStatus === "delivered" || cursor.sendStatus === "delivery_unknown") {
+      return method === "open" ? retry(method) : open()
+    }
+    current = { room, protocol, lifetime, members, summary, cursor, floor }
+    backoff = 250
+    settled()
+    for (const listener of listeners) listener()
+  }
+
+  function settled() {
+    if (phase === "followUp") return rebase()
+    phase = "idle"
+    arm(5_000, rebase)
+  }
+
+  function watch(method: "open" | "snapshot") {
+    if (phase === "disposed") return
+    const active = ++generation
+    unsubscribe?.()
+    phase = "reading"
+    unsubscribe = transport.subscribe((name, data) => {
+      if (active !== generation) return
+      const event = decodeSummary(name, room, data)
+      if (!event) return
+      const at = current?.cursor
+      if (at && "offset" in event && (event.streamID !== at.streamID || event.offset <= at.offset)) return
+      if (phase === "idle") rebase()
+      else phase = "followUp"
+    })
+    void read(method)
+  }
+
+  function dispose() {
+    if (phase === "disposed") return
+    phase = "disposed"
+    generation++
+    readID++
+    cancel?.()
+    unsubscribe?.()
+    disconnect()
+    listeners.clear()
+  }
+
+  const disconnect = transport.connected(() => watch("snapshot"))
+  watch("open")
+  return {
+    state: () => structuredClone(current),
+    subscribe(listener: () => void) {
+      if (phase !== "disposed") listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    open,
+    rebase,
+    dispose,
   }
 }
