@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { Plugin } from "@opencode/plugin"
-import { expire, join, type Presence } from "../../src/presence.ts"
+import { beat, expire, join, type Presence } from "../../src/presence.ts"
 import type { PresenceEvent, SummaryEvent } from "../../src/rpc.ts"
 import { summaryDrafts } from "../../src/summary-draft.ts"
 import { fakeStorage, freshPlugin, freshRoom, startRoom } from "./support/room.ts"
@@ -389,4 +389,30 @@ test("a stopped setup cannot unregister home or publish from a stale callback", 
   expect(home.events).toMatchObject([{ members: [{ name: "Ada" }], order: 1 }])
   expect(await next.snapshot(room)).toMatchObject({ members: [{ name: "Ada" }], order: 1 })
   expect(other.events).toEqual([])
+})
+
+test("home changes after a worktree move only when the last heartbeat expires", async () => {
+  using r = isolatedRoom()
+  const { home, other, room } = r
+  const reader = r.join()
+  await home.drafts.act("open", reader)
+  home.location.directory = other.location.directory = "other"
+  home.io.length = home.events.length = 0
+  r.clock.now = 10_000
+  expect(beat(r.presence, reader, r.clock.now)).toBe(true)
+  r.join()
+  await expect(other.drafts.prune(room, other.emit)).rejects.toThrow(/mismatch/)
+  await expect(other.drafts.snapshot(room)).rejects.toThrow(/mismatch/)
+  r.clock.now += 15_000
+  expect(expire(r.presence, r.clock.now)).toEqual([room])
+  await other.drafts.sweep(room)
+  for (const copy of [home, other]) {
+    expect(copy.io).toEqual([])
+    expect(copy.events).toEqual([])
+  }
+  r.join()
+  await other.drafts.prune(room, other.emit)
+  expect(await other.drafts.snapshot(room)).toMatchObject({ order: 1, members: [{ name: "Ada" }] })
+  expect(other.io).toContain(`summary/${room}/`)
+  expect(home.io).toEqual([])
 })

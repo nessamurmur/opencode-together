@@ -343,7 +343,7 @@ function createHome(
     forwarding: (room: RoomKey) => forwarding === room,
     forward(room: RoomKey) {
       const announce = sweeps.get(directory)
-      if (!announce) throw new Error("Summary home unavailable")
+      if (!announce) throw new HomeError("Summary home unavailable")
       forwarding = room
       try {
         return announce(room)
@@ -382,6 +382,7 @@ function createHome(
   return home
 }
 
+class HomeError extends Error {}
 const replaced = Symbol.for("opencode-together/summary-replaced")
 
 export function summaryDrafts(
@@ -405,10 +406,11 @@ export function summaryDrafts(
           const source = setups.get(caller) ?? setup
           const location = await source.locate(room)
           const owner = owners.get(room)
-          if (owner !== undefined && owner !== location) throw new Error("Summary location mismatch")
+          if (owner !== undefined && owner !== location) throw new HomeError("Summary location mismatch")
           const home = setups.get(location)
-          if (!home) throw new Error("Summary home unavailable")
-          if (home !== source && (await home.locate(room)) !== location) throw new Error("Summary location mismatch")
+          if (!home) throw new HomeError("Summary home unavailable")
+          if (home !== source && (await home.locate(room)) !== location)
+            throw new HomeError("Summary location mismatch")
           await home.ready?.promise
           if (!home.installed()) continue
           owners.set(room, location)
@@ -469,7 +471,10 @@ export function summaryDrafts(
         return
       }
       if (owner) setups.get(owner)?.stamp(room)
-      return route(room, (home) => home.forward(room), owner)
+      // A timer has no caller to retry a move. Leave the new location to the next join.
+      return route(room, (home) => home.forward(room), owner).catch((error) => {
+        if (!(error instanceof HomeError)) throw error
+      })
     },
     snapshot(room: RoomKey) {
       return route(room, (home) => home.snapshot(room))

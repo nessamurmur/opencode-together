@@ -4,7 +4,9 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 ## Session location
 
-Call Together with the session's `location`. The plugin there handles the room's draft reads, edits, summary events and Send, even when another project runs the presence sweep. If that plugin is unavailable or the session location disagrees with the room's recorded location, draft requests fail before accessing draft storage. This includes joining a room because the reply contains a snapshot. Open the session at its own location and rejoin.
+Call Together with the session's `location`. The plugin there handles the room's draft reads, edits, summary events and Send, even when another project runs the presence sweep. If that plugin is unavailable, requests fail before accessing draft storage. Joining also fails because the reply contains a snapshot. Open the session at its own location and rejoin.
+
+If you move the session to another worktree, the old location stays in use while anyone holds a seat or a save or Send is pending. The server refuses draft requests and joins while the locations disagree. Have everyone close the room, let pending work finish and wait for the last seat to expire before rejoining at the new location. Each heartbeat or join attempt can extend that wait by 15 seconds.
 
 A reload drops the live edit history. A save already in progress can still finish before the new plugin handles the next request. Check the snapshot for the saved text. A retained sequenced reply can still replay after a reload.
 
