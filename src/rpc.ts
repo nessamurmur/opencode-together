@@ -10,6 +10,8 @@ export type RoomKey = string
 
 export type DraftRequest = { draftID: string; expectedVersion?: string }
 
+export type SummaryKey = { protocol: "v2"; draftID: string; memberID: string; seq: number }
+
 export function summaryRequestID(draftID: string, memberID: string, seq: number): string {
   if (typeof draftID !== "string" || !draftID || typeof memberID !== "string" || !memberID)
     throw new Error("Invalid summary identity")

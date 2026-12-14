@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
 import type {
@@ -12,8 +13,9 @@ import type {
   SummaryAck,
   SummaryCatchUp,
   SummaryEvent,
+  SummaryKey,
 } from "./rpc.ts"
-import { decodeSummaryRequestID } from "./rpc.ts"
+import { decodeSummaryRequestID, summaryRequestID } from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
 import { type Generation, type RetryState, type RoomRecord, summaryStorage } from "./summary-storage.ts"
@@ -90,7 +92,81 @@ function proof(record: RoomRecord, method: DecisionRequest["method"]) {
   return { room, protocol, count, streamID, offset, order, method, kind, fingerprint, result, sendID }
 }
 
-type DecisionReply = Reply & { proof?: ReturnType<typeof proof> }
+type DecisionReply = Reply & { proof?: ReturnType<typeof proof>; sendStatus?: SendStatus }
+
+type DecisionState = Pick<Generation, "room" | "head"> & {
+  suffix: (RoomRecord & { freeze?: RoomRecord })[]
+  retry: Evidence
+}
+type SendStatus = NonNullable<Generation["head"]["send"]>["status"]
+type SendPin = { freeze: RoomRecord; status: SendStatus }
+type Evidence = RetryState & { pin?: SendPin }
+type Original = Extract<DecisionRequest, { protocol: "v2" }>
+type Inquiry = { key: SummaryKey | string } | { request: Original }
+
+function identity(key: SummaryKey | string) {
+  if (typeof key === "string") {
+    const tuple = decodeSummaryRequestID(key)
+    if (tuple) return { ...tuple, requestID: key }
+    return
+  }
+  if (key?.protocol !== "v2") return
+  const { draftID, memberID, seq } = key
+  try {
+    const requestID = summaryRequestID(draftID, memberID, seq)
+    if ("requestID" in key && requestID !== key.requestID) return
+    return { draftID, memberID, seq, requestID }
+  } catch {
+    return
+  }
+}
+
+function lookup({ room, head, suffix, retry }: DecisionState, key: NonNullable<ReturnType<typeof identity>>) {
+  const { draftID, memberID, seq, requestID } = key
+  const matches = (r: RoomRecord) => r.protocol === "v2" && r.requestID === requestID
+  const record = suffix.find((r) => matches(r) && r.kind !== "attempt" && r.kind !== "close")
+  const saved =
+    draftID === head.draftID
+      ? (retry.recent as DecisionReply[]).find(
+          (r) => r.proof?.protocol === "v2" && r.memberID === memberID && r.seq === seq,
+        )
+      : undefined
+  const send = head.send && "freeze" in head.send ? head.send : retry.pin
+  const pin = send && matches(send.freeze) ? send : undefined
+  const close = suffix.findLast((r) => r.kind === "close" && r.freeze && matches(r.freeze))
+  const freeze = pin?.freeze ?? close?.freeze
+  const original = record ?? freeze
+  const status = close?.result === "delivered" || close?.result === "delivery_unknown" ? close.result : pin?.status
+  const delivery = status ? { sendStatus: status } : {}
+
+  if (
+    (record && freeze && !isDeepStrictEqual(record, freeze)) ||
+    (pin && close && (pin.status !== close.result || !isDeepStrictEqual(pin.freeze, close.freeze)))
+  )
+    throw new Error("Conflicting Send proof")
+  if (original && (original.draftID !== draftID || original.seat !== memberID || original.seq !== seq))
+    throw new Error("Conflicting summary identity")
+  if (saved?.proof) {
+    const version = saved.logLength ? head.log[saved.logLength - 1].version : ""
+    const expected = original && proof(original, original.base === null ? "send" : "update")
+    if (
+      saved.requestID !== requestID ||
+      saved.hash !== saved.proof.fingerprint ||
+      saved.proof.room !== room ||
+      saved.proof.count !== saved.logLength ||
+      (saved.sendStatus && saved.sendStatus !== status) ||
+      (original && (original.version !== version || !isDeepStrictEqual(saved.proof, expected)))
+    )
+      throw new Error("Conflicting summary proof")
+    if (!record) {
+      const historical = { ...saved.proof, draftID, seat: memberID, seq, requestID, version, ...delivery }
+      return { saved, outcome: { status: "historical", proof: historical } as const }
+    }
+  }
+  if (record) return { saved, outcome: { status: "record", proof: { ...record, ...delivery } } as const }
+  if (freeze) return { outcome: { status: "historical", proof: { ...freeze, ...delivery } } as const }
+  return { outcome: { status: "unknown" } as const }
+}
 
 function decisionHash(request: DecisionRequest) {
   const { protocol, room, method, draftID, memberID, seq, expectedVersion } = request
@@ -114,7 +190,7 @@ function decisionReply(draftID: string, { view }: SharedText, reply: DecisionRep
 // The caller holds the room queue and supplies the authenticated seat. Only a fresh
 // decision returns a record and retry state to append in the same generation.
 export function stageDecision(
-  state: Pick<Generation, "room" | "head" | "suffix" | "retry">,
+  state: DecisionState,
   seat: Seat,
   lifetime: string,
   request: DecisionRequest,
@@ -123,7 +199,7 @@ export function stageDecision(
 ) {
   const { head, retry } = state
   const { protocol, room, method, draftID, memberID, seq, requestID, expectedVersion } = request
-  if (room !== state.room || memberID !== seat.member.memberID) return "invalid_update" as const
+  if (room !== state.room || (mode === "submit" && memberID !== seat.member.memberID)) return "invalid_update" as const
   if (method !== "update" && method !== "send") return "invalid_update" as const
   if (protocol === "v2") {
     const key = decodeSummaryRequestID(requestID)
@@ -144,23 +220,19 @@ export function stageDecision(
   const recent = retry.recent as DecisionReply[]
   const ceiling = protocol === "v1" ? "highest" : "highestV2"
   if (seq !== undefined) {
-    if (draftID === head.draftID) {
-      const saved = recent.find(
-        (r) => (r.proof?.protocol ?? "v1") === protocol && r.memberID === memberID && r.seq === seq,
-      )
-      if (saved) {
-        if (saved.hash !== id) return "request_id_conflict" as const
-        const original = new SharedText(head.log.slice(0, saved.logLength))
-        return { reply: decisionReply(draftID, original, saved, true) }
-      }
+    const prior = protocol === "v2" ? lookup(state, request) : undefined
+    if (prior && prior.outcome.status !== "unknown" && prior.outcome.proof.fingerprint !== hash)
+      return "request_id_conflict" as const
+    const saved =
+      protocol === "v1" && draftID === head.draftID
+        ? recent.find((r) => !r.proof && r.memberID === memberID && r.seq === seq)
+        : prior?.saved
+    if (saved) {
+      if (saved.hash !== id) return "request_id_conflict" as const
+      const original = new SharedText(head.log.slice(0, saved.logLength))
+      return { reply: decisionReply(draftID, original, saved, true) }
     }
-    if (protocol === "v2") {
-      const prior = state.suffix.find((r) => r.protocol === "v2" && r.requestID === requestID)
-      if (prior) {
-        if (prior.fingerprint !== hash) return "request_id_conflict" as const
-        return { historical: prior }
-      }
-    }
+    if (prior && prior.outcome.status !== "unknown") return { historical: prior.outcome.proof }
     if (draftID === head.draftID && seq <= (retry[ceiling]?.[memberID] ?? -1)) return "request_expired" as const
   }
   if (draftID !== head.draftID || head.send || head.version === null) return "draft_sent" as const
@@ -240,16 +312,14 @@ export function stageDecision(
     ...(protocol === "v2" && { proof: proof(record, method) }),
   }
   const next = [...recent, saved].slice(-MAX_REPLIES)
-  return {
-    record,
-    retry: {
-      ...retry,
-      [ceiling]: { ...retry[ceiling], [memberID]: seq },
-      recent: next,
-      horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
-    } satisfies RetryState,
-    reply: decisionReply(draftID, doc, saved, false),
+  const updated: Evidence = {
+    ...retry,
+    [ceiling]: { ...retry[ceiling], [memberID]: seq },
+    recent: next,
+    horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
   }
+  if (record.kind === "freeze") delete updated.pin
+  return { record, retry: updated, reply: decisionReply(draftID, doc, saved, false) }
 }
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
@@ -514,9 +584,26 @@ function createHome(
     return transaction
   }
 
-  async function commit(request: CommitRequest, seat: Seat) {
-    const { room } = request
-    const { current, commit: persist } = await begin(room)
+  async function append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
+    if (!records.some((r) => r.kind === "close")) return storage(room).append(records, retry)
+    const { current, commit } = await begin(room)
+    const { send } = current.head
+    let freeze = send && "freeze" in send ? send.freeze : undefined
+    let recent = retry.recent as DecisionReply[]
+    const linked = records.map((record) => {
+      if (record.kind === "freeze") freeze = record
+      if (record.kind !== "close" || !freeze) return record
+      const { result, sendID } = record
+      if (result !== "delivered" && result !== "delivery_unknown") throw new Error("Invalid Send status")
+      recent = recent.map((r) => (r.proof?.sendID === sendID ? { ...r, sendStatus: result } : r))
+      return { ...record, freeze }
+    })
+    const next = { ...retry, recent }
+    return linked.length === 1 ? commit(linked[0], next) : storage(room).append(linked, next)
+  }
+
+  function admission(room: RoomKey, seat: Seat, transaction: Awaited<ReturnType<typeof begin>>) {
+    const { current, commit: persist } = transaction
     if (!installed()) throw replaced
     const { members, lifetime } = stamp(room).at
     if (!installed()) throw replaced
@@ -534,6 +621,46 @@ function createHome(
       }
     }
 
+    return { current, members, lifetime, position, saveRecord }
+  }
+
+  async function inspect(room: RoomKey, seat: Seat, input: Inquiry) {
+    const request = "request" in input ? input.request : undefined
+    const key = identity("key" in input ? input.key : input.request)
+    if (!key) return "invalid_update" as const
+    if (
+      request &&
+      (request.room !== room ||
+        request.requestID !== key.requestID ||
+        (request.method !== "update" && request.method !== "send"))
+    )
+      return "invalid_update" as const
+    const tx = admission(room, seat, await begin(room))
+    if (typeof tx === "string") return tx
+    const { current, members, lifetime, saveRecord } = tx
+    const { outcome } = lookup(current, key)
+    if (!request) return outcome
+    const hash = decisionHash(request)
+    if (!hash) return "invalid_update" as const
+    if (outcome.status !== "unknown")
+      return outcome.proof.fingerprint === hash ? outcome : ("request_id_conflict" as const)
+    const { streamID, offset, order, draftID, send } = current.head
+    if (draftID !== key.draftID || send || key.seq <= (current.retry.highestV2?.[key.memberID] ?? -1))
+      return { status: "unknown", admission: "impossible", barrier: { streamID, offset, order } } as const
+    if (members.some((m) => m !== seat.member && m.memberID === key.memberID)) return "invalid_update" as const
+    const staged = stageDecision(current, seat, lifetime, request, [], "fence")
+    if (typeof staged === "string" || !staged.record) throw new Error("Expected a fresh fence")
+    await saveRecord(staged.record, staged.retry)
+    if (!installed()) throw replaced
+    if (!stamp(room).at.members.includes(seat.member)) return "not_member" as const
+    return { status: "record", proof: staged.record } as const
+  }
+
+  async function commit(request: CommitRequest, seat: Seat) {
+    const { room } = request
+    const tx = admission(room, seat, await begin(room))
+    if (typeof tx === "string") return tx
+    const { current, members, lifetime, position, saveRecord } = tx
     let { head } = current
     const { send } = head
     if (
@@ -541,7 +668,9 @@ function createHome(
       (!head.draftID || send?.status === "delivered" || send?.status === "delivery_unknown")
     ) {
       const record = createRecord(current, seat.member, lifetime, request.protocol)
-      const saved = await saveRecord(record, { highest: {}, recent: [], horizon: 0 })
+      const retry: Evidence = { highest: {}, recent: [], horizon: 0 }
+      if (send && "freeze" in send) retry.pin = { freeze: send.freeze, status: send.status }
+      const saved = await saveRecord(record, retry)
       head = saved.head
     }
     const { draftID } = head
@@ -638,7 +767,9 @@ function createHome(
     prune,
     stamp,
     storage,
+    append,
     commit,
+    inspect,
     async recover(room: RoomKey) {
       return (await begin(room)).current
     },
@@ -710,7 +841,18 @@ export function summaryDrafts(
     }
   }
 
+  async function inspect(caller: Credentials, input: Inquiry) {
+    const seat = authenticate(presence, caller, now())
+    if (!seat) return "not_member" as const
+    if (!setup.installed()) throw new Error("Summary service stopped")
+    const { room } = caller
+    const query = structuredClone(input)
+    return route(room, (home) => home.inspect(room, seat, query))
+  }
+
   return {
+    outcome: (caller: Credentials, key: SummaryKey | string) => inspect(caller, { key }),
+    resolve: (caller: Credentials, request: Original) => inspect(caller, { request }),
     async act(method: Method, input: unknown) {
       const request = input as Request
       const seat = authenticate(presence, request, now())
@@ -732,7 +874,7 @@ export function summaryDrafts(
       return route(room, (home) => home.recover(room))
     },
     append(room: RoomKey, records: RoomRecord[], retry: RetryState) {
-      return route(room, (home) => home.storage(room).append(records, retry))
+      return route(room, (home) => home.append(room, records, retry))
     },
     async migrate(room: RoomKey, streamID: string) {
       // Start the drain under the queue, then release our own tail before waiting for it.

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
-import { join, type Presence, type Seat } from "../../src/presence.ts"
+import { join, leave, type Presence, type Seat } from "../../src/presence.ts"
 import {
   decodeSummaryRequestID,
   type Summary,
@@ -13,6 +13,7 @@ import {
 } from "../../src/rpc.ts"
 import { type DecisionRequest, stageDecision } from "../../src/summary-draft.ts"
 import { summaryStorage } from "../../src/summary-storage.ts"
+import { commitRoom } from "./support/isolated-room.ts"
 import { fakeStorage, freshRoom, startRoom } from "./support/room.ts"
 import { records } from "./support/summary-records.ts"
 
@@ -572,6 +573,148 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
   expect((await d.snapshot()).text).toBe("AB")
 })
 
+for (const [kind, seed] of [
+  ["fence", 19327],
+  ["edit", 52801],
+] as const) {
+  test(`outcome race saves only the held ${kind} when resolve races admission (seed ${seed})`, () =>
+    new hegel.Hegel(async (tc) => {
+      using d = await commitRoom()
+      const { ada, bo, room, storage } = d
+      const { resolve, outcome, recover } = d.other.drafts
+      const seq = tc.draw(gs.integers({ minValue: 1, maxValue: 1000 }), "sequence")
+      const a = d.edit(ada, "", 0, tc.draw(point, "insert"), seq)
+      const { set } = storage
+      const held = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      storage.set = async (key, value) => {
+        held.resolve()
+        await release.promise
+        await set(key, value)
+      }
+      const fenced = kind === "fence"
+      const first = fenced ? resolve(ada, a) : d.commit(a)
+      try {
+        await Promise.race([
+          held.promise,
+          first.then(() => {
+            throw new Error("Expected a held save")
+          }),
+        ])
+        const reads = d.home.io.length
+        const second = fenced ? d.commit(a) : resolve(ada, a)
+        const lookup = outcome(bo, a.requestID)
+        await Bun.sleep(0)
+        expect(d.home.io).toHaveLength(reads)
+        release.resolve()
+        const decision = await (fenced ? first : second)
+        const edit = await (fenced ? second : first)
+        expect(edit).toMatchObject({ reply: { kind, replayed: fenced, text: fenced ? "" : a.diff.insert } })
+        expect(decision).toEqual(await lookup)
+        const { suffix, retry, head } = await recover(room)
+        expect(suffix.map((r) => r.kind)).toEqual(["create", kind])
+        expect(decision).toMatchObject({ status: "record", proof: suffix[1] })
+        expect(head).toMatchObject({ offset: 2, order: fenced ? 0 : 1, count: fenced ? 0 : 1 })
+        expect(retry.highestV2).toEqual({ [ada.memberID]: seq })
+        expect(retry.recent).toHaveLength(1)
+        expect(d.other.io).toEqual([])
+      } finally {
+        release.resolve()
+        storage.set = set
+      }
+    })
+      .settings({ seed, testCases: 16 })
+      .run())
+}
+
+test("outcome after a lost seat fences the departed key without consuming the new seat's sequence", async () => {
+  using d = await commitRoom()
+  const { ada, bo, room } = d
+  const { resolve, outcome, recover } = d.other.drafts
+  const prior = d.edit(ada, "", 0, "", 0)
+  expect(await d.commit(prior)).toMatchObject({ reply: { kind: "noop", committedVersion: 0 } })
+  const a = d.edit(ada, "", 0, "A")
+  const before = d.bytes()
+  expect(await resolve(bo, a)).toBe("invalid_update")
+  expect(d.bytes()).toBe(before)
+  expect(leave(d.presence, ada)).toBe(true)
+  const next = d.join()
+  expect(await resolve(next, prior)).toMatchObject({ status: "record", proof: { kind: "noop", offset: 2 } })
+  expect(d.bytes()).toBe(before)
+  const fence = await resolve(next, a)
+  expect(fence).toMatchObject({
+    status: "record",
+    proof: { kind: "fence", seat: ada.memberID, writer: { memberID: next.memberID }, result: "fenced" },
+  })
+  const saved = d.bytes()
+  expect(saved).not.toContain(ada.secret)
+  expect(saved).not.toContain(next.secret)
+  expect(await outcome(bo, a.requestID)).toEqual(fence)
+  expect(await resolve(next, a)).toEqual(fence)
+  expect(await d.commit(a)).toBe("not_member")
+  expect(d.bytes()).toBe(saved)
+  expect(await d.commit(d.edit(next, "", 0, "B"))).toMatchObject({ reply: { text: "B", replayed: false } })
+  expect((await recover(room)).retry.highestV2).toEqual({ [ada.memberID]: 1, [next.memberID]: 1 })
+})
+
+test("outcome after a lost fence acknowledgement survives reload and rejects delayed or changed inputs", async () => {
+  using d = await commitRoom()
+  const { ada, storage } = d
+  const { outcome, resolve } = d.other.drafts
+  const a = d.edit(ada, "", 0, "A", 7)
+  const { set } = storage
+  storage.set = async (key, value) => {
+    await set(key, value)
+    throw new Error("lost acknowledgement")
+  }
+  await expect(resolve(ada, a)).rejects.toThrow("lost acknowledgement")
+  storage.set = set
+  const saved = d.bytes()
+  d.home.start()
+  const proof = await outcome(ada, a.requestID)
+  expect(proof).toMatchObject({ status: "record", proof: { kind: "fence", offset: 2, result: "fenced" } })
+  expect(await resolve(ada, a)).toEqual(proof)
+  expect(await d.commit(a)).toMatchObject({ reply: { replayed: true, result: "fenced", text: "" } })
+  const changed = { ...a, expectedVersion: "" }
+  expect(await resolve(ada, changed)).toBe("request_id_conflict")
+  expect(await d.commit(changed)).toBe("request_id_conflict")
+  const skipped = d.edit(ada, "", 0, "A", 6)
+  expect(await d.commit(skipped)).toBe("request_expired")
+  expect(await resolve(ada, skipped)).toMatchObject({
+    status: "unknown",
+    admission: "impossible",
+    barrier: { streamID: "stream", offset: 2, order: 0 },
+  })
+  expect(d.bytes()).toBe(saved)
+})
+
+test("outcome and resolve reject invalid credentials, expired callers and mismatched identities", async () => {
+  using d = await commitRoom()
+  const { ada, bo, draftID, storage } = d
+  const { outcome, resolve } = d.other.drafts
+  const a = d.edit(ada, "", 0, "A")
+  const before = d.bytes()
+  const wrong = { ...ada, secret: bo.secret }
+  const reads = d.home.io.length
+  expect(await outcome(wrong, a.requestID)).toBe("not_member")
+  expect(await resolve(wrong, a)).toBe("not_member")
+  expect(d.home.io).toHaveLength(reads)
+  expect(await outcome(ada, ` ${a.requestID}`)).toBe("invalid_update")
+  const mismatch = { ...a, seq: 2 }
+  expect(await outcome(ada, mismatch)).toBe("invalid_update")
+  expect(await outcome(ada, { protocol: "v2", draftID, memberID: ada.memberID, seq: -1 })).toBe("invalid_update")
+  for (const changed of [{ seq: 2 }, { room: "other" }, { draftID: "other" }, { memberID: bo.memberID }])
+    expect(await resolve(ada, { ...a, ...changed })).toBe("invalid_update")
+  const { get } = storage
+  storage.get = async (key) => {
+    d.clock.now = 15_000
+    return get(key)
+  }
+  expect(await resolve(ada, a)).toBe("not_member")
+  expect(await outcome(ada, a.requestID)).toBe("not_member")
+  expect(d.bytes()).toBe(before)
+})
+
 async function decisions() {
   const room = freshRoom()
   const storage = fakeStorage()
@@ -803,3 +946,170 @@ test("decision staging preserves legacy edit hashes without using a reply slot",
   expect(await stage(ada, { ...request, requestID: "label" })).toBe("invalid_update")
   expect(await stage(ada, { ...request, seq: 0 })).toMatchObject({ record: { kind: "edit" }, reply: { text: "AA" } })
 })
+
+type OutcomeRoom = Awaited<ReturnType<typeof commitRoom>>
+
+async function both(d: OutcomeRoom, key: ReturnType<OutcomeRoom["request"]>) {
+  const { protocol, draftID, memberID, seq, requestID } = key
+  const { outcome } = d.other.drafts
+  const byID = await outcome(d.bo, requestID)
+  expect(await outcome(d.bo, { protocol, draftID, memberID, seq })).toEqual(byID)
+  return byID
+}
+
+async function legacyEdits(d: OutcomeRoom, draftID: string, version: string) {
+  for (let i = 0; i < 256; i++) {
+    const edit = { ...d.bo, draftID, protocol: "v1", method: "update", version, diff: range(0, 0, "x") } as const
+    const next = await d.commit(edit)
+    if (typeof next === "string" || !next.record || next.record.kind !== "edit") throw new Error("Expected edit")
+    version = next.record.version
+  }
+}
+
+test("outcome by both keys with both copies, only a reply after 256 legacy edits, then neither after 64 no-ops", async () => {
+  using d = await commitRoom()
+  const { ada, bo, draftID, room } = d
+  const a = d.edit(ada, "", 0, "A")
+  const { recover, resolve } = d.other.drafts
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  const first = await d.commit(a)
+  if (typeof first === "string" || !first.record) throw new Error("Missing edit")
+  const { record, reply } = first
+  if (!("seq" in reply)) throw new Error("Missing sequenced reply")
+  expect(await both(d, a)).toEqual({ status: "record", proof: record })
+  await legacyEdits(d, draftID, record.version)
+  const { head, suffix, retry } = await recover(room)
+  expect(head).toMatchObject({ offset: 258, order: 257 })
+  expect(suffix.every((r) => r.protocol === "v1" && r.kind === "edit")).toBe(true)
+  expect(retry.recent).toHaveLength(1)
+  const historic = await both(d, a)
+  expect(historic).toMatchObject({
+    status: "historical",
+    proof: {
+      room,
+      draftID,
+      seat: ada.memberID,
+      seq: 1,
+      requestID: a.requestID,
+      protocol: "v2",
+      method: "update",
+      streamID: "stream",
+      offset: 2,
+      order: 1,
+      version: record.version,
+      count: 1,
+      kind: "edit",
+      fingerprint: record.fingerprint,
+      result: { committedVersion: 1 },
+    },
+  })
+  expect(await resolve(ada, a)).toEqual(historic)
+  expect(await d.commit(a)).toEqual({ reply: { ...reply, replayed: true } })
+  const changed = { ...a, expectedVersion: "changed" }
+  expect(await d.commit(changed)).toBe("request_id_conflict")
+  for (let i = 1; i <= 64; i++)
+    expect(await d.commit(d.edit(bo, head.version ?? "", 0, "", i))).toMatchObject({ reply: { kind: "noop" } })
+  const bytes = d.bytes()
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  expect(await d.commit(a)).toBe("request_expired")
+  expect(await d.commit(changed)).toBe("request_expired")
+  expect(await resolve(ada, a)).toMatchObject({
+    status: "unknown",
+    admission: "impossible",
+    barrier: { streamID: "stream", offset: 322, order: 257 },
+  })
+  expect(d.bytes()).toBe(bytes)
+}, 60000)
+
+test(
+  "outcome by both keys ignores colliding legacy labels before admission and with only the record after 64 no-ops (seed 70139)",
+  () =>
+    new hegel.Hegel(async (tc) => {
+      using d = await commitRoom()
+      const { ada, bo, room } = d
+      const seq = tc.draw(gs.integers({ minValue: 0, maxValue: 999 }), "sequence")
+      const a = d.edit(ada, "", 0, tc.draw(point, "insert"), seq)
+      const legacy = { ...a, protocol: "v1" as const, diff: range(0, 0, "") }
+      expect(await d.commit(legacy)).toMatchObject({ reply: { committedVersion: 0, requestID: a.requestID } })
+      expect(await both(d, a)).toEqual({ status: "unknown" })
+      const first = await d.commit(a)
+      if (typeof first === "string" || !first.record) throw new Error("Missing edit")
+      const { record } = first
+      for (let i = 1; i <= 64; i++) {
+        const noop = { ...legacy, ...bo, seq: i, version: record.version }
+        expect(await d.commit(noop)).toMatchObject({ record: { kind: "noop" } })
+      }
+      const { retry } = await d.other.drafts.recover(room)
+      expect(retry.recent).toHaveLength(64)
+      const saved = d.bytes()
+      expect(await both(d, a)).toEqual({ status: "record", proof: record })
+      expect(await d.other.drafts.resolve(ada, a)).toEqual({ status: "record", proof: record })
+      expect(await d.commit(a)).toEqual({ historical: record })
+      expect(await d.commit({ ...a, diff: range(0, 0, "?changed") })).toBe("request_id_conflict")
+      expect(d.bytes()).toBe(saved)
+    })
+      .settings({ seed: 70139, testCases: 5 })
+      .run(),
+  15000,
+)
+
+test("outcome follows Send through close and replacement while old edits and delayed requests stay in their draft", async () => {
+  using d = await commitRoom()
+  const { ada, bo, room, commit } = d
+  const { recover, append, resolve } = d.other.drafts
+  const a = d.edit(ada, "", 0, "A")
+  const send = { ...d.request(ada, 2), method: "send" as const }
+  const delayed = d.edit(ada, "", 0, "B", 3)
+  await commit(a)
+  await commit(send)
+  const { suffix, retry } = await recover(room)
+  const freeze = suffix[2]
+  async function blocked(offset: number) {
+    const before = d.bytes()
+    expect(await resolve(ada, delayed)).toMatchObject({
+      status: "unknown",
+      admission: "impossible",
+      barrier: { streamID: "stream", order: 1, offset },
+    })
+    expect(await commit(delayed)).toBe("draft_sent")
+    expect(d.bytes()).toBe(before)
+  }
+  expect(await both(d, send)).toEqual({ status: "record", proof: { ...freeze, sendStatus: "frozen" } })
+  await blocked(3)
+  const attempt = { ...freeze, kind: "attempt" as const, offset: 4, result: null }
+  await append(room, [attempt], retry)
+  expect(await both(d, send)).toEqual({ status: "record", proof: { ...freeze, sendStatus: "attempted" } })
+  await append(room, [{ ...attempt, kind: "close", offset: 5, result: "delivery_unknown" }], retry)
+  const closed = await recover(room)
+  expect(closed.suffix.at(-1)).toMatchObject({ kind: "close", freeze })
+  expect(closed.retry.recent.at(-1)).toMatchObject({ sendStatus: "delivery_unknown" })
+  expect(await commit(send)).toMatchObject({ reply: { replayed: true, offset: 3, sendStatus: "delivery_unknown" } })
+  await blocked(5)
+  const opened = await d.open(bo)
+  if (typeof opened === "string" || !opened.reply) throw new Error("Missing successor")
+  const { draftID } = opened.reply
+  expect(draftID).not.toBe(a.draftID)
+  await blocked(6)
+  const before = d.bytes()
+  expect(await commit(a)).toEqual({ historical: suffix[1] })
+  expect(await commit({ ...a, expectedVersion: "" })).toBe("request_id_conflict")
+  expect(await both(d, a)).toEqual({ status: "record", proof: suffix[1] })
+  const proof = { ...freeze, sendStatus: "delivery_unknown" } as const
+  expect(await both(d, send)).toEqual({ status: "record", proof })
+  expect(await commit(send)).toEqual({ historical: proof })
+  expect(d.bytes()).toBe(before)
+  for (let seq = 1; seq <= 256; seq++) {
+    const noop = { ...d.edit(ada, "", 0, "", seq), draftID, requestID: summaryRequestID(draftID, ada.memberID, seq) }
+    expect(await commit(noop)).toMatchObject({ reply: { kind: "noop", replayed: false } })
+  }
+  d.home.start()
+  const saved = d.bytes()
+  expect(await both(d, a)).toEqual({ status: "unknown" })
+  expect(await commit(a)).toBe("draft_sent")
+  expect(await resolve(ada, a)).toMatchObject({ status: "unknown", barrier: { offset: 262 } })
+  expect(await both(d, send)).toEqual({ status: "historical", proof })
+  expect(await resolve(ada, send)).toEqual(await both(d, send))
+  expect(await commit(send)).toEqual({ historical: proof })
+  expect(await commit({ ...send, expectedVersion: "" })).toBe("request_id_conflict")
+  expect(d.bytes()).toBe(saved)
+}, 15000)
