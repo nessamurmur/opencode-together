@@ -353,6 +353,66 @@ function follows(at: SummaryCursor, r: LogRecord) {
   return at.sendStatus === null
 }
 
+function applyRanges(text: string, edits: readonly TextDiff[]) {
+  let end = 0
+  let result = ""
+  for (const { start, remove, insert } of edits) {
+    if (start + remove > text.length) return
+    if ((text.codePointAt(start - 1) ?? 0) > 0xffff || (text.codePointAt(start + remove - 1) ?? 0) > 0xffff) return
+    result += text.slice(end, start) + insert
+    end = start + remove
+  }
+  return result + text.slice(end)
+}
+
+function transform(edits: readonly TextDiff[], over: readonly TextDiff[], afterTies: boolean) {
+  const result: TextDiff[] = []
+  let index = 0
+  let shift = 0
+  let removedThrough = 0
+
+  // Positions arrive in order. All positions inside a deletion map to the same point.
+  function project(position: number, includeTies: boolean) {
+    while (index < over.length) {
+      const { start, remove, insert } = over[index]
+      if (start > position || (start === position && !includeTies)) break
+      shift += insert.length - remove
+      removedThrough = start + remove
+      index++
+    }
+    return Math.max(position, removedThrough) + shift
+  }
+
+  for (const { start, remove, insert } of edits) {
+    if (insert) result.push({ start: project(start, afterTies), remove: 0, insert })
+    // Delete only original text, stopping before and resuming after each concurrent insertion.
+    const end = start + remove
+    let position = start
+    while (position < end) {
+      const from = project(position, true)
+      position = Math.min(end, over[index]?.start ?? end)
+      const to = project(position, false)
+      if (to > from) result.push({ start: from, remove: to - from, insert: "" })
+    }
+  }
+  return result
+}
+
+export function transformSummary(text: string, peer: readonly TextDiff[], local: readonly (readonly TextDiff[])[]) {
+  if (!unicode(text) || !ranges(peer) || applyRanges(text, peer) === undefined) return
+  let remote = peer.filter((edit) => edit.remove || edit.insert).map((edit) => ({ ...edit }))
+  const batches: TextDiff[][] = []
+  for (const batch of local) {
+    if (!ranges(batch)) return
+    const next = applyRanges(text, batch)
+    if (next === undefined) return
+    batches.push(transform(batch, remote, true))
+    remote = transform(remote, batch, false)
+    text = next
+  }
+  return { peer: remote, local: batches }
+}
+
 function catchesUp(current: SummaryRead, next: Value<Methods["catchUp"]>) {
   let at = current.cursor
   if (next.kind === "snapshot") {
@@ -366,16 +426,9 @@ function catchesUp(current: SummaryRead, next: Value<Methods["catchUp"]>) {
     at = afterRecord(record)
     if (record.kind === "create") text = ""
     if (record.kind !== "edit") continue
-    let end = 0
-    let result = ""
-    for (const { start, remove, insert } of record.ranges) {
-      if (start + remove > text.length) return false
-      if ((text.codePointAt(start - 1) ?? 0) > 0xffff || (text.codePointAt(start + remove - 1) ?? 0) > 0xffff)
-        return false
-      result += text.slice(end, start) + insert
-      end = start + remove
-    }
-    text = result + text.slice(end)
+    const result = applyRanges(text, record.ranges)
+    if (result === undefined) return false
+    text = result
   }
   return sameCursor(at, next.cursor) && text === next.summary?.text
 }

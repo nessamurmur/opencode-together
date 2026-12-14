@@ -5,9 +5,10 @@ import {
   bindSummary as desktopBind,
   decodeSummary as desktopDecode,
   followSummary as desktopFollow,
+  transformSummary as desktopTransform,
 } from "../../src/desktop.cjs"
-import type { SummaryAck } from "../../src/rpc.ts"
-import { bindSummary, decodeSummary, followSummary } from "../../src/summary-ot.ts"
+import type { SummaryAck, TextDiff } from "../../src/rpc.ts"
+import { bindSummary, decodeSummary, followSummary, transformSummary } from "../../src/summary-ot.ts"
 import { commitRoom } from "./support/isolated-room.ts"
 import { replayRoom } from "./support/replay-room.ts"
 import type { Seat } from "./support/room.ts"
@@ -739,4 +740,123 @@ test("follower replays across reload and takes an expired snapshot after the nex
   expect(ab.summary?.text).toBe("AB")
   expect(ab.floor.offset).toBe(a.cursor.offset + 1)
   client.dispose()
+})
+
+function applyRanges(text: string, changes: TextDiff[]) {
+  let end = 0
+  let result = ""
+  for (const { start, remove, insert } of changes) {
+    expect(start).toBeGreaterThanOrEqual(end)
+    expect(remove).toBeGreaterThanOrEqual(0)
+    expect(start + remove).toBeLessThanOrEqual(text.length)
+    expect(text.slice(end, start).isWellFormed() && text.slice(start, start + remove).isWellFormed()).toBe(true)
+    result += text.slice(end, start) + insert
+    end = start + remove
+  }
+  return result + text.slice(end)
+}
+
+function checkMerge(text: string, peer: TextDiff[], local: TextDiff[][], expected: string) {
+  const theirs = applyRanges(text, peer)
+  const ours = local.reduce(applyRanges, text)
+  for (const transform of [transformSummary, desktopTransform]) {
+    const merged = transform(text, peer, local)
+    if (!merged) throw new Error("Valid ranges rejected")
+    expect(merged.local).toHaveLength(local.length)
+    expect(merged.local.reduce(applyRanges, theirs)).toBe(expected)
+    expect(applyRanges(ours, merged.peer)).toBe(expected)
+    for (const change of [...merged.peer, ...merged.local.flat()]) {
+      expect(change.remove > 0 || change.insert !== "").toBe(true)
+    }
+  }
+}
+
+const point = gs.sampledFrom(["a", "🦊", "日", "e", "\u0301", "\n"])
+function edits(text: string) {
+  const offsets = [0]
+  for (const char of text) offsets.push(offsets[offsets.length - 1] + char.length)
+  return gs.composite((tc) => {
+    const inserts = tc.draw(gs.arrays(gs.arrays(point, { maxSize: 3 }), { minSize: 1, maxSize: 5 }))
+    const size = inserts.length * 2
+    const cuts = tc.draw(gs.arrays(gs.sampledFrom(offsets), { minSize: size, maxSize: size })).toSorted((a, b) => a - b)
+    return inserts.map((chars, i) => ({
+      start: cuts[2 * i],
+      remove: cuts[2 * i + 1] - cuts[2 * i],
+      insert: chars.join(""),
+    }))
+  })
+}
+
+test("ranges agree in both Unicode application orders with peer inserts first on ties (seed 51842)", () =>
+  new hegel.Hegel((tc) => {
+    const text = tc.draw(gs.arrays(point, { maxSize: 12 }), "base").join("")
+    const peer = tc.draw(edits(text), "peer")
+    const local = tc.draw(edits(text), "local")
+    const changes = [...peer, ...local]
+    let expected = ""
+    let offset = 0
+    for (const char of [...text, ""]) {
+      for (const change of changes) if (change.start === offset) expected += change.insert
+      if (!changes.some(({ start, remove }) => start <= offset && offset < start + remove)) expected += char
+      offset += char.length
+    }
+    checkMerge(text, peer, [local], expected)
+  })
+    .settings({ seed: 51842, testCases: 500 })
+    .runSync())
+
+test("ranges keep XY when a peer turns dog into XdogY during deletion", () => {
+  const surround = [
+    { start: 0, remove: 0, insert: "X" },
+    { start: 3, remove: 0, insert: "Y" },
+  ]
+  const erase = [{ start: 0, remove: 3, insert: "" }]
+  checkMerge("dog", surround, [erase], "XY")
+  checkMerge("dog", erase, [surround], "XY")
+  checkMerge("dog", erase, [erase], "")
+})
+
+test("ranges carry a peer insertion through pending typing and both queues, including Y replacing P", () => {
+  const peer = [{ start: 2, remove: 0, insert: "🐾" }]
+  const pending = [{ start: 0, remove: 3, insert: "P" }]
+  const queued = [{ start: 0, remove: 1, insert: "Y" }]
+  const held = [{ start: 1, remove: 0, insert: "!" }]
+  checkMerge("🦊a", peer, [pending], "P🐾")
+  checkMerge("🦊a", peer, [pending, queued], "Y🐾")
+  checkMerge("🦊a", peer, [pending, queued, held], "Y🐾!")
+})
+
+test("ranges preserve a replacement even if the peer deletes the same characters", () => {
+  const peer = [{ start: 0, remove: 1, insert: "" }]
+  checkMerge("P", peer, [[{ start: 0, remove: 1, insert: "Y" }]], "Y")
+  checkMerge("P", peer, [[{ start: 0, remove: 1, insert: "P" }]], "P")
+})
+
+test("ranges reject broken UTF-16 boundaries on each batch's own base", () => {
+  for (const transform of [transformSummary, desktopTransform]) {
+    const pending = [{ start: 0, remove: 1, insert: "🐾" }]
+    for (const bad of [
+      [{ start: 1, remove: 0, insert: "Y" }],
+      [{ start: 0, remove: 1, insert: "" }],
+      [{ start: 0, remove: 3, insert: "" }],
+      [{ start: 0, remove: 0, insert: "\ud800" }],
+    ]) {
+      expect(transform("🐾", bad, [])).toBeUndefined()
+      expect(transform("P", [], [pending, bad])).toBeUndefined()
+    }
+  }
+})
+
+test("ranges split a deletion around the exact peer insertion even when all characters match", () => {
+  const peer = [{ start: 2, remove: 0, insert: "🐾" }]
+  const erase = [{ start: 0, remove: 4, insert: "" }]
+  for (const transform of [transformSummary, desktopTransform]) {
+    const merged = transform("🐾🐾", peer, [erase])
+    expect(merged?.local).toEqual([
+      [
+        { start: 0, remove: 2, insert: "" },
+        { start: 4, remove: 2, insert: "" },
+      ],
+    ])
+  }
 })

@@ -765,6 +765,7 @@ __export(exports_plugin, {
   retryUnavailable: () => retryUnavailable,
   roster: () => roster,
   submitDraft: () => submitDraft,
+  transformSummary: () => transformSummary,
   unread: () => unread
 });
 module.exports = __toCommonJS(exports_plugin);
@@ -2584,6 +2585,67 @@ function follows(at, r) {
     return at.sendStatus === "attempted";
   return at.sendStatus === null;
 }
+function applyRanges(text, edits) {
+  let end = 0;
+  let result = "";
+  for (const { start, remove, insert } of edits) {
+    if (start + remove > text.length)
+      return;
+    if ((text.codePointAt(start - 1) ?? 0) > 65535 || (text.codePointAt(start + remove - 1) ?? 0) > 65535)
+      return;
+    result += text.slice(end, start) + insert;
+    end = start + remove;
+  }
+  return result + text.slice(end);
+}
+function transform(edits, over, afterTies) {
+  const result = [];
+  let index = 0;
+  let shift = 0;
+  let removedThrough = 0;
+  function project(position, includeTies) {
+    while (index < over.length) {
+      const { start, remove, insert } = over[index];
+      if (start > position || start === position && !includeTies)
+        break;
+      shift += insert.length - remove;
+      removedThrough = start + remove;
+      index++;
+    }
+    return Math.max(position, removedThrough) + shift;
+  }
+  for (const { start, remove, insert } of edits) {
+    if (insert)
+      result.push({ start: project(start, afterTies), remove: 0, insert });
+    const end = start + remove;
+    let position = start;
+    while (position < end) {
+      const from = project(position, true);
+      position = Math.min(end, over[index]?.start ?? end);
+      const to = project(position, false);
+      if (to > from)
+        result.push({ start: from, remove: to - from, insert: "" });
+    }
+  }
+  return result;
+}
+function transformSummary(text, peer, local) {
+  if (!unicode(text) || !ranges(peer) || applyRanges(text, peer) === undefined)
+    return;
+  let remote = peer.filter((edit) => edit.remove || edit.insert).map((edit) => ({ ...edit }));
+  const batches = [];
+  for (const batch of local) {
+    if (!ranges(batch))
+      return;
+    const next = applyRanges(text, batch);
+    if (next === undefined)
+      return;
+    batches.push(transform(batch, remote, true));
+    remote = transform(remote, batch, false);
+    text = next;
+  }
+  return { peer: remote, local: batches };
+}
 function catchesUp(current, next) {
   let at = current.cursor;
   if (next.kind === "snapshot") {
@@ -2602,17 +2664,10 @@ function catchesUp(current, next) {
       text = "";
     if (record.kind !== "edit")
       continue;
-    let end = 0;
-    let result = "";
-    for (const { start, remove, insert } of record.ranges) {
-      if (start + remove > text.length)
-        return false;
-      if ((text.codePointAt(start - 1) ?? 0) > 65535 || (text.codePointAt(start + remove - 1) ?? 0) > 65535)
-        return false;
-      result += text.slice(end, start) + insert;
-      end = start + remove;
-    }
-    text = result + text.slice(end);
+    const result = applyRanges(text, record.ranges);
+    if (result === undefined)
+      return false;
+    text = result;
   }
   return sameCursor(at, next.cursor) && text === next.summary?.text;
 }
