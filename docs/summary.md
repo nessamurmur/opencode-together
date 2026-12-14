@@ -17,6 +17,18 @@ The room applies all ranges together or none. When the room merges an edit on an
 
 `send` takes the same seat, `draftID`, and optional `expectedVersion`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent. If Send commits first, the room rejects a new edit with `draft_sent`. If the edit commits first, Send sees the entire change.
 
+## If Send is interrupted
+
+The room saves the sender and freezes the draft before it prompts the session. If Send fails after that save, the session may already have received the summary. The `sentBy` field identifies who pressed Send. It does not confirm delivery.
+
+The server never prompts again for that draft, even after a restart. Retrying Send returns `draft_sent`. Check the session and copy any text you still need before calling `open`, which starts a new draft.
+
+## Changing server versions
+
+This release keeps the existing storage format. If a newer release has prepared or marked a room for migration, this release refuses to load or change its draft. Joining the room also fails because the join reply includes a snapshot. Restart OpenCode with a release that understands the migration.
+
+Stop the whole OpenCode process when switching to or from a release without this check. Reloading the plugin can leave older code with a cached draft. Keep older releases away from rooms with a migration in progress. They can overwrite a prepared draft before the marker exists.
+
 ## Committed edits
 
 Summary and presence events, room snapshots, and catch-up replies carry a room lifetime ID (`lifetime`) and an `order` within that lifetime. Each summary event includes the full draft. Every draft snapshot includes its `version`.

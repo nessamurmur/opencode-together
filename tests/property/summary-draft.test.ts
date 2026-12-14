@@ -265,7 +265,7 @@ test("a failed write cannot leak into the next snapshot or prompt", async () => 
   })
 })
 
-test("an interrupted send retries with the same OpenCode message ID before the draft can reopen", async () => {
+test("a lost receipt never prompts the session again on retry or reload", async () => {
   await withClients(2, async ([a, b], { storage, prompts }) => {
     const base = await a.open()
     const { draftID } = base
@@ -280,9 +280,10 @@ test("an interrupted send retries with the same OpenCode message ID before the d
     await expect(b.send(draftID)).rejects.toMatchObject({ type: "draft_sent" })
     const sent = await b.snapshot()
     expect(sent?.sentBy?.memberID).toBe(a.memberID)
-    expect(prompts).toHaveLength(2)
+    expect(prompts).toHaveLength(1)
     expect(prompts[0].id).toStartWith("msg_")
-    expect(prompts[0]).toEqual(prompts[1])
+    expect((await b.open()).draftID).not.toBe(draftID)
+    expect(prompts).toHaveLength(1)
   })
 })
 
