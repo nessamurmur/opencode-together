@@ -39,8 +39,8 @@ function merge(before: string, remote: string, local: string) {
   )
 }
 
-function draftSent(error: unknown) {
-  return typeof error === "object" && error !== null && "type" in error && error.type === "draft_sent"
+function errorType(error: unknown) {
+  if (typeof error === "object" && error !== null && "type" in error) return error.type
 }
 
 export function createDraft(
@@ -145,7 +145,14 @@ export function createDraft(
             summary = result
           } else break
         } catch (cause) {
-          if (pending || !draftSent(cause)) throw cause
+          const type = errorType(cause)
+          if (pending && (type === "rpc.invalid_input" || type === "invalid_update")) {
+            pending = undefined
+            note = undefined
+            show()
+            if (text !== target) continue
+          }
+          if (pending || type !== "draft_sent") throw cause
           await afterSend()
         }
         show()

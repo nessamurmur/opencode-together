@@ -329,3 +329,46 @@ test("logged draft waits for an explicit same-seat retry and keeps later typing 
   expect(errors).toHaveLength(1)
   await draft.stop()
 })
+
+for (const type of ["rpc.invalid_input", "invalid_update"]) {
+  test(`a logged draft can correct a rejected paste after ${type}`, async () => {
+    const initial = { logged: true, draftID: "one", version: "", text: "", update: "", editors: [] } as const
+    const calls: number[] = []
+    const errors: unknown[] = []
+    let state: DraftState = { summary: initial, text: "" }
+    const draft = createDraft(
+      {
+        memberID: "ada",
+        async update(_, { diff }) {
+          calls.push(diff.insert.length)
+          if (diff.insert.length > 65_536) throw { type }
+          return { ...initial, version: "saved", text: diff.insert }
+        },
+        async snapshot() {
+          throw new Error("Unexpected snapshot")
+        },
+        async open() {
+          return initial
+        },
+        async send() {
+          throw new Error("Send should be disabled")
+        },
+      },
+      initial,
+      (next) => {
+        state = next
+      },
+      (cause) => errors.push(cause),
+    )
+    const paste = "A".repeat(65_537)
+    draft.change(paste)
+    await Bun.sleep(0)
+    expect(state.text).toBe(paste)
+    expect(errors).toEqual([{ type }])
+    draft.change("Short note")
+    await draft.stop()
+    expect(calls).toEqual([65_537, 10])
+    expect(state.summary.text).toBe("Short note")
+    expect(state.note).toBeUndefined()
+  })
+}
