@@ -218,12 +218,14 @@ test.each(["with", "without"])("a missed Send %s a receipt locks editing on resy
     if (receipt === "without") {
       expect(frame).toContain("Earlier Send unconfirmed")
       expect(frame).not.toContain("Sent by")
+      expect(r.summary.draft()?.retryOrRefresh).toBeUndefined()
     } else {
       expect(frame).toContain("Sent by Bo")
-      const delivered = { draftID, text: "Hello", logged: true, sentBy: { memberID: sender.memberID } }
-      expect((await server.snapshot(id)).summary).toMatchObject(delivered)
-      expect(await server.call("catchUp", { ...reader, draftID, version })).toMatchObject({ summary: delivered })
     }
+    const status = receipt === "without" ? { sendUncertain: true } : { sentBy: { memberID: sender.memberID } }
+    const summary = { draftID, text: "Hello", logged: true, ...status }
+    expect((await server.snapshot(id)).summary).toMatchObject(summary)
+    expect(await server.call("catchUp", { ...reader, draftID, version })).toMatchObject({ summary })
     expect(frame).toContain("Hello")
     expect(r.field()).toBeUndefined()
     expect(r.errors).toEqual([])
@@ -232,4 +234,26 @@ test.each(["with", "without"])("a missed Send %s a receipt locks editing on resy
   } finally {
     await server.stop()
   }
+})
+
+test("typing during resync stays copyable when the earlier Send is unconfirmed", async () => {
+  const r = room()
+  r.saved("Hello")
+  await using screen = await testRender(r.render, { width: 56, height: 12 })
+  await screen.flush()
+  const snapshot = await r.seat.snapshot?.()
+  if (!snapshot?.summary) throw new Error("Missing shared draft")
+  const summary = { ...snapshot.summary, logged: true, sendUncertain: true } as const
+  const reply = Promise.withResolvers<void>()
+  Object.assign(r.seat, { snapshot: () => reply.promise.then(() => ({ ...snapshot, summary })) })
+  r.summary.resync()
+  await screen.mockInput.typeText("!")
+  await screen.flush()
+  reply.resolve()
+  await screen.flush()
+  expect(screen.captureCharFrame()).toContain("Earlier Send unconfirmed")
+  expect(screen.captureCharFrame()).toContain("!")
+  expect(r.field()).toBeUndefined()
+  expect(r.read()).toBe("Hello")
+  expect(r.errors).toEqual([])
 })

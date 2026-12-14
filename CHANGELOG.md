@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Hosts can [enable the summary edit log per room](docs/summary.md#opt-in-to-the-summary-edit-log). Terminal editors can retry an unconfirmed edit or refresh with Ctrl+R. Send is disabled in these rooms.
+- Hosts can [enable the summary edit log per room](docs/summary.md#opt-in-to-the-summary-edit-log). Terminal editors can retry an unconfirmed edit or refresh with Ctrl+R. Send is disabled in these rooms. If an earlier Send has no receipt, the draft is read-only even after reconnecting.
 - Together keeps shared drafts and Send at the [session's location](docs/summary.md#session-location). If that project is unavailable, open the session there and rejoin.
 - Together [protects shared drafts during a downgrade](docs/summary.md#changing-server-versions) and [stops automatic retries of interrupted Sends](docs/summary.md#if-send-is-interrupted). Check the session before sending the text again.
 - The server [broadcasts committed summary edits and supports catch-up](docs/summary.md#catch-up) with up to 64 edits in memory. After a restart, catch-up for an existing draft returns a snapshot until a new edit starts replay history.

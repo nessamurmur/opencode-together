@@ -4,7 +4,9 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 ## Opt in to the summary edit log
 
-The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch. If an earlier Send has no receipt, v1 `open` returns `send_uncertain`. The terminal shows the saved text read-only. Check the session before copying it elsewhere. There is no automatic resend or replacement.
+The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch.
+
+If an earlier Send has no receipt, v1 `open` returns `send_uncertain`. The draft in v1 snapshots and catch-up replies includes `sendUncertain: true`. When you open the editor or reconnect, the terminal shows **Earlier Send unconfirmed** and the saved text is read-only. Check the session before copying it elsewhere. There is no automatic resend or replacement.
 
 If the earlier Send has a matching receipt, v1 snapshots and catch-up replies include `sentBy` for that draft. A reconnecting terminal shows who sent it and locks the editor. If a late edit gets `draft_sent`, the editor moves the edit to the next draft.
 

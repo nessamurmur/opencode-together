@@ -86,6 +86,7 @@ export type Summary = {
   readonly text: string
   readonly update: string
   readonly sentBy?: Member
+  readonly sendUncertain?: true
 }
 
 export type SummaryCursor = Pick<Checkpoint, "streamID" | "offset" | "order" | "draftID" | "version" | "count"> & {

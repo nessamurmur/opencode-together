@@ -50,23 +50,12 @@ export function createSummary({
       if (cause?.type !== "send_uncertain") throw cause
       const summary = (await owner.snapshot()).summary
       if (!summary) throw cause
-      return { ...summary, sendUncertain: true }
+      return { ...summary, sendUncertain: true as const }
     })
     if (owner !== seat() || opening?.memberID !== memberID) return
     openedBy = memberID
-    if (draft()?.draftID === initial.draftID && !("sendUncertain" in initial)) return active?.resync()
+    if (draft()?.draftID === initial.draftID && !initial.sendUncertain) return active?.resync()
     void active?.stop()
-    const close = () => {
-      const route = ctx.ui.router.current()
-      if (route.type === "session" && route.sessionID === room) return
-      active = undefined
-      setDraft(undefined)
-    }
-    if ("sendUncertain" in initial) {
-      active = undefined
-      setDraft({ text: initial.text, draftID: initial.draftID, sendUncertain: true, finish: close })
-      return
-    }
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
     owner.closeSummary = editor.stop
@@ -74,7 +63,8 @@ export function createSummary({
     editor.resync()
     setDraft({
       get retryOrRefresh() {
-        return state().summary.logged ? editor.retryOrRefresh : undefined
+        const { logged, sendUncertain } = state().summary
+        return logged && !sendUncertain ? editor.retryOrRefresh : undefined
       },
       get text() {
         return state().text
@@ -93,12 +83,18 @@ export function createSummary({
       get sentBy() {
         return state().summary.sentBy?.name
       },
+      get sendUncertain() {
+        return state().summary.sendUncertain
+      },
       get note() {
         return state().note
       },
       finish(value) {
         if (value !== undefined) return editor.send()
-        close()
+        const route = ctx.ui.router.current()
+        if (route.type === "session" && route.sessionID === room) return
+        active = undefined
+        setDraft(undefined)
       },
     })
   }
@@ -130,6 +126,7 @@ export function createSummary({
       mode === "visit" ||
       owner !== seat() ||
       !target ||
+      target.sendUncertain ||
       target.text ||
       (target.retryOrRefresh && target.note) ||
       writing()

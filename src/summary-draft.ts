@@ -779,6 +779,7 @@ function createHome(
   }
 
   function loggedSummary(summary: Summary, { send }: Generation["head"]): Summary {
+    if (send?.status === "attempted") return { ...summary, logged: true, sendUncertain: true }
     const delivered = send?.status === "delivered" && "legacy" in send
     return { ...summary, logged: true, ...(delivered && { sentBy: send.legacy.sentBy }) }
   }

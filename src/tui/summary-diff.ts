@@ -59,6 +59,7 @@ export function createDraft(
   let busy = false
   let saving: Promise<void> | undefined
   let stopped = false
+  const locked = () => stopped || summary.sentBy || summary.sendUncertain
   const show = () => {
     if (!stopped) render({ summary, text, note })
   }
@@ -88,7 +89,7 @@ export function createDraft(
   }
 
   function flush(retry = false) {
-    if ((!pending || retry) && !busy && !stopped && !summary.sentBy) saving = save()
+    if ((!pending || retry) && !busy && !locked()) saving = save()
   }
 
   function review() {
@@ -99,7 +100,7 @@ export function createDraft(
   async function save() {
     busy = true
     try {
-      while (!stopped && !summary.sentBy) {
+      while (!locked()) {
         const target = pending?.target ?? submitted ?? text
         const { draftID, version } = summary
         try {
@@ -126,7 +127,8 @@ export function createDraft(
             // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
-            if (!latest || sent || (submitted ?? text) !== summary.text) continue
+            if (!latest || sent) continue
+            if (!latest.sendUncertain && (submitted ?? text) !== summary.text) continue
             if (latest.sentBy) {
               sent = latest
               continue
@@ -176,7 +178,7 @@ export function createDraft(
   }
   return {
     change(next: string) {
-      if (stopped || summary.sentBy || text === next) return
+      if (locked() || text === next) return
       text = next
       show()
       flush()
@@ -186,7 +188,7 @@ export function createDraft(
       flush(true)
     },
     send() {
-      if (summary.logged || submitted !== undefined || stopped || summary.sentBy || sent) return
+      if (summary.logged || submitted !== undefined || locked() || sent) return
       submitted = text
       resync()
     },
