@@ -146,13 +146,14 @@ export function createDraft(
           } else break
         } catch (cause) {
           const type = errorType(cause)
-          if (pending && (type === "rpc.invalid_input" || type === "invalid_update")) {
+          const invalid = type === "rpc.invalid_input" || type === "invalid_update"
+          if (pending && (invalid || type === "draft_sent")) {
             pending = undefined
             note = undefined
             show()
-            if (text !== target) continue
+            if (invalid && text !== target) continue
           }
-          if (pending || type !== "draft_sent") throw cause
+          if (type !== "draft_sent") throw cause
           await afterSend()
         }
         show()

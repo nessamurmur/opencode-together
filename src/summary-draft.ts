@@ -778,6 +778,11 @@ function createHome(
     return { protocol: "v2", room, lifetime, members, summary, cursor: cursor(head), floor: cursor(checkpoint) }
   }
 
+  function loggedSummary(summary: Summary, { send }: Generation["head"]): Summary {
+    const delivered = send?.status === "delivered" && "legacy" in send
+    return { ...summary, logged: true, ...(delivered && { sentBy: send.legacy.sentBy }) }
+  }
+
   async function publish(room: RoomKey, position: Position, draft: Summary, op?: SummaryOp) {
     if (
       !installed() ||
@@ -819,7 +824,7 @@ function createHome(
           .filter((r) => r.kind === "edit")
           .slice(-64)
           .map(operation)
-        return catchUp({ ...state.summary, logged: true }, request, at, current.head.send ? undefined : ops)
+        return catchUp(loggedSummary(state.summary, current.head), request, at, current.head.send ? undefined : ops)
       }
       if (!request.after) throw new Error("Missing replay cursor")
       return replay(state, current.suffix, request.after)
@@ -997,7 +1002,7 @@ function createHome(
         const { current } = await begin(room)
         const { at } = stamp(room)
         const { summary } = read(current, at)
-        return { ...at, ...(summary && { summary: { ...summary, logged: true as const } }) }
+        return { ...at, ...(summary && { summary: loggedSummary(summary, current.head) }) }
       }
       const draft = await load(room)
       if (!installed()) throw replaced
