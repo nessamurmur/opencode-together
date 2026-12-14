@@ -43,10 +43,13 @@ async function twoTerminals(
   const errors: unknown[] = []
   const terminals: Terminal[] = []
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
+  const location = { directory: "project" }
   const stop = await createPlugin().setup({
+    location,
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
     tool: { transform: async () => {} },
     session: {
+      get: async () => ({ location }),
       hook: async () => {},
       prompt: async ({ text }: { text: string }) => {
         prompts.push(text)

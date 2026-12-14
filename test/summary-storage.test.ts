@@ -94,11 +94,19 @@ test("downgrade drains held saves, queued edits, sweeps and prompts across copie
   const queued = pause()
   const server = await startRoom(0)
   try {
+    const a = occupy(presence)
+    const b = occupy(presence)
+    const c = occupy(presence)
     const setup = (directory: string, start = summaryDrafts) =>
       start(
         {
           storage: server.storage,
-          session: { prompt: prompt.hold },
+          session: {
+            get: async ({ sessionID }: { sessionID: string }) => ({
+              location: { directory: sessionID === b.room ? "other" : "home" },
+            }),
+            prompt: prompt.hold,
+          },
           location: { directory },
         } as unknown as Plugin.Context,
         presence,
@@ -108,9 +116,6 @@ test("downgrade drains held saves, queued edits, sweeps and prompts across copie
     const home = setup("home")
     delete require.cache[require.resolve("../src/summary-draft.ts")]
     const other = setup("other", (await import("../src/summary-draft.ts")).summaryDrafts)
-    const a = occupy(presence)
-    const b = occupy(presence)
-    const c = occupy(presence)
     const { draftID } = (await home.act("open", a)) as Summary
     const sending = (await other.act("open", b)) as Summary
     await other.act("update", {

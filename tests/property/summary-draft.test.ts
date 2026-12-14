@@ -26,12 +26,16 @@ function host() {
     set: async (key: string, value: StorageEntry["value"]) => void data.set(key, structuredClone(value)),
   }
 
-  async function join(name: string, target = room) {
+  const location = { directory: room }
+  let clients = 0
+  async function setup() {
     let handlers: Record<string, Handler> = {}
     const ctx = {
+      location,
       storage,
       tool: { transform: async () => {} },
       session: {
+        get: async () => ({ location }),
         hook: async () => {},
         prompt: async (request: (typeof prompts)[number]) => void prompts.push(request),
       },
@@ -49,6 +53,13 @@ function host() {
       },
     }
     const stop = await createPlugin().setup(ctx as unknown as Plugin.Context)
+    return { handlers, stop }
+  }
+  let running: ReturnType<typeof setup> | undefined
+  async function join(name: string, target = room) {
+    clients++
+    running ??= setup()
+    const { handlers, stop } = await running
     const context = {
       error(type: string, message: string) {
         throw Object.assign(new Error(message), { type })
@@ -66,7 +77,10 @@ function host() {
       snapshot: async () => ((await handlers.snapshot({ room: target }, context)) as Snapshot).summary,
       async close() {
         await handlers.leave(seat, context)
-        await stop?.()
+        if (--clients === 0) {
+          await stop?.()
+          running = undefined
+        }
       },
     }
   }

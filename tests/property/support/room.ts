@@ -9,7 +9,7 @@ type Handler = (input: unknown, context: unknown) => Promise<unknown>
 
 export type Seat = { room: string; memberID: string; secret: string }
 
-function fakeStorage() {
+export function fakeStorage() {
   const data = new Map<string, Json>()
   return {
     data,
@@ -69,7 +69,7 @@ export async function startRoom(
     get(target, property) {
       if (registering && property === "tool") return { transform: async () => {} }
       if (registering && property === "session") return { hook: async () => {} }
-      if (property === "session" && prompt) return { prompt }
+      if (property === "session") return { get: async () => ({ location: target.location }), prompt }
       if (!(property in target)) touched.push(String(property))
       return Reflect.get(target, property)
     },

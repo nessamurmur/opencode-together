@@ -12,8 +12,10 @@ const DAY = 24 * 60 * 60 * 1000
 
 function fakeStorage(pageSize = 64) {
   const data = new Map<string, Json>()
+  const locations = new Map<string, string>()
   return {
     data,
+    locations,
     get: async (key: string) => data.get(key),
     set: async (key: string, value: Json) => void data.set(key, value),
     remove: async (key: string) => void data.delete(key),
@@ -51,7 +53,13 @@ async function instance(
     location: { directory },
     storage,
     tool: { transform: async () => {} },
-    session: { hook: async () => {} },
+    session: {
+      hook: async () => {},
+      get: async ({ sessionID }: { sessionID: string }) => {
+        if (!storage.locations.has(sessionID)) storage.locations.set(sessionID, directory)
+        return { location: { directory: storage.locations.get(sessionID) } }
+      },
+    },
     rpc: {
       register: async (_definition: unknown, registered: Record<string, Handler>) => {
         handlers = registered
