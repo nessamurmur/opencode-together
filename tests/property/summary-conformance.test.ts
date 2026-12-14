@@ -799,3 +799,55 @@ test.each(Object.entries(alterations))("equal-text trace first mismatch at recor
   Object.assign(stored[2], { [field]: value })
   expect(() => checkRecords(records, stored)).toThrow(`record 3 ${field} expected`)
 })
+
+test("trace queues both lookups across reply and record eviction, then resolves after rejoin", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const { cursor, lifetime, members } = await d.open(ada)
+  const a = d.edit(ada, cursor, 0, "A")
+  const { secret, ...request } = a
+  const model = new EditLog(d.room, cursor.streamID, lifetime, a.draftID, members[0])
+  const { record, ack } = model.decide(members[0], a, false)
+  expect(await d.call("update", a)).toEqual(ack)
+  const keys = [a.requestID, { protocol: a.protocol, memberID: a.memberID, seq: a.seq, draftID: a.draftID }]
+  const known = { status: "record", proof: record }
+  for (let seq = 1; seq <= 256; seq++) {
+    const noop = d.edit(bo, model.cursor, 0, "", seq)
+    const expected = model.decide(members[1], noop, false)
+    const pause = seq === 64 || seq === 256 ? hold(d, "save") : undefined
+    const write = d.call("update", noop)
+    if (pause) {
+      await pause.waitForPause(write)
+      const lookups = keys.map((key) => d.call("outcome", { ...bo, key }))
+      pause.release()
+      for (const lookup of lookups) expect(await lookup).toEqual(seq === 64 ? known : { status: "unknown" })
+      const saved = d.bytes()
+      const slot = durable(saved)
+      checkRecords(model.records.slice(-256), slot.suffix)
+      expect(slot.retry.recent).toEqual(model.retry.recent.slice(-64))
+      expect(slot.retry.horizon).toBe(1)
+      if (seq === 64) expect(await d.call("update", a)).toEqual({ historical: record })
+      else expect(await d.call("update", a)).toMatchObject({ type: "request_expired" })
+      expect(d.bytes()).toBe(saved)
+    }
+    expect(await write).toEqual(expected.ack)
+  }
+  const saved = d.bytes()
+  await d.leave(ada)
+  await d.leave(bo)
+  await d.reload()
+  const reader = await d.enter("Ada")
+  expect(reader.memberID).not.toBe(ada.memberID)
+  const { streamID, offset, order } = model.cursor
+  expect(await d.call("resolve", { ...reader, request: { ...request, method: "update" } })).toEqual({
+    status: "unknown",
+    admission: "impossible",
+    barrier: { streamID, offset, order },
+  })
+  expect(d.bytes()).toBe(saved)
+  const replay = await d.since(reader, { ...cursor, offset: 2, order: 1, count: 1, version: record.version })
+  expect(replay).toMatchObject({ cursor: model.cursor, summary: { text: "A" } })
+  if (replay.kind !== "replay") throw new Error(replay.reason)
+  checkRecords(model.records.slice(2), replay.records)
+}, 15000)
