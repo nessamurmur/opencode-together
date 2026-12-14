@@ -605,6 +605,12 @@ async function trace(steps: Step[], fresh: boolean, note?: (message: string) => 
   })
   expect(opened).toEqual({ ...read(), nextSeq: 0 })
   for (const seat of seats) expect(seat.cursor).toEqual(floor)
+  let order = 2
+  const summaryEvent = (editors: Member[], op?: SummaryOp) => ({
+    name: "summary",
+    data: { room, lifetime, order: ++order, summary: { ...model.view, editors, logged: true }, ...(op && { op }) },
+  })
+  expect(events.splice(0)).toEqual([summaryEvent([ada])])
 
   function checkStorage() {
     const slot = durable(bytes())
@@ -690,20 +696,28 @@ async function trace(steps: Step[], fresh: boolean, note?: (message: string) => 
     expect(await submit()).toEqual({ ...ack, replayed: true })
     expect(await d.since(seats[1], floor)).toEqual({ ...read(), kind: "replay", records })
     expect(bytes()).toBe(after)
-    expect(events).toEqual([])
+    if (record.kind === "edit" && fault !== "lost save") {
+      const { version, ranges } = record
+      const { seq, requestID, version: previousVersion } = request
+      expect(events.splice(0)).toEqual([
+        summaryEvent([ada], { writer, previousVersion, version, ranges, seq, requestID }),
+      ])
+    } else expect(events).toEqual([])
     requests.push(edit)
   }
   const saved = bytes()
-  for (const seat of seats) await d.leave(seat)
+  await d.leave(seats[0])
+  expect(events.splice(0)).toEqual([presence(lifetime, ++order, [bo]), summaryEvent([])])
+  await d.leave(seats[1])
   await d.reload(fresh)
   const reader = await d.enter("Cy")
-  const empty = (events[1].data as PresenceEvent).lifetime
-  const { lifetime: next, members: roster } = events[2].data as PresenceEvent
+  const empty = (events[0].data as PresenceEvent).lifetime
+  const { lifetime: next, members: roster } = events[1].data as PresenceEvent
   const ids = [lifetime, empty, next, streamID, draftID, ada.memberID, bo.memberID, reader.memberID]
   for (const id of ids) expect(id).toBeString()
   expect(new Set(ids).size).toBe(ids.length)
   expect(roster).toMatchObject([{ name: "Cy", memberID: reader.memberID }])
-  expect(events).toEqual([presence(lifetime, 3, [bo]), presence(empty, 0, []), presence(next, 1, roster)])
+  expect(events).toEqual([presence(empty, 0, []), presence(next, 1, roster)])
   expect(reader.cursor).toEqual(model.cursor)
   const restart = await d.since(reader, floor)
   expect(restart).toEqual({ ...read(next, roster, []), kind: "replay", records })
