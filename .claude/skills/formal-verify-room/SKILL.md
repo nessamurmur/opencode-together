@@ -32,15 +32,15 @@ CI runs `spec` and `mutant` as two steps of `.github/workflows/tla.yml` (15 minu
 
 Each run prints `Model checking completed. No error has been found.`, each mutant prints `OK: TLC caught the mutant (<Rule> violated).`, and the script exits 0. Counts at the sync commit below; times on a 2-worker run:
 
-| Config                    | Sized for                                                                                          | Distinct states | Depth | Time  |
-| ------------------------- | -------------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
-| `Room.cfg`                | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on        | 460,276         | 20    | ~15 s |
-| `RoomChat.cfg`            | chat storage: 1 room, 4 messages against a cap of 3                                                | 641,639         | 25    | ~25 s |
-| `RoomView.cfg`            | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                              | 428,207         | 28    | ~11 s |
-| `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                        | 52,481          | 16–17 | ~25 s |
-| `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                                  | under 1,000     | 4–8   | ~1 s  |
-| `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops)        | 44,532          | 11    | ~1 s  |
-| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate             | a few thousand  | 3–8   | ~1 s  |
+| Config                    | Sized for                                                                                   | Distinct states | Depth | Time  |
+| ------------------------- | ------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
+| `Room.cfg`                | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
+| `RoomChat.cfg`            | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
+| `RoomView.cfg`            | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
+| `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
+| `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
+| `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
+| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | a few thousand  | 3–8   | ~1 s  |
 
 The whole script takes about 80 s. If a count changes and you did not mean to change the model, find out why before you trust the pass.
 
