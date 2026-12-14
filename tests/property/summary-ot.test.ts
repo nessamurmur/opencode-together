@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
-import { bindSummary as desktopBind, decodeSummary as desktopDecode } from "../../src/desktop.cjs"
+import {
+  bindSummary as desktopBind,
+  decodeSummary as desktopDecode,
+  followSummary as desktopFollow,
+} from "../../src/desktop.cjs"
 import type { SummaryAck } from "../../src/rpc.ts"
-import { bindSummary, decodeSummary } from "../../src/summary-ot.ts"
+import { bindSummary, decodeSummary, followSummary } from "../../src/summary-ot.ts"
 import { commitRoom } from "./support/isolated-room.ts"
 import { replayRoom } from "./support/replay-room.ts"
 import type { Seat } from "./support/room.ts"
@@ -361,4 +365,188 @@ test("identity matches a Send freeze only for the reviewed version", async () =>
   const client = bindSummary(ada, async () => sent.reply)
   expect(await client.dispatch(cursor, 2).reply).toMatchObject({ method: "send", kind: "freeze" })
   expect(await client.dispatch({ ...cursor, version: "other" }, 2).reply).toBeUndefined()
+})
+
+function link() {
+  const calls: { method: string; input: object; reply: PromiseWithResolvers<unknown> }[] = []
+  const events: ((name: "record" | "presence" | "summary", data: unknown) => void)[] = []
+  const trace: string[] = []
+  const timers = new Map<() => void, number>()
+  let reconnect = () => {}
+  return {
+    calls,
+    trace,
+    events,
+    timers,
+    schedule(ms: number, run: () => void) {
+      timers.set(run, ms)
+      return () => timers.delete(run)
+    },
+    reconnect: () => reconnect(),
+    tick() {
+      const [[run, delay]] = timers
+      timers.delete(run)
+      run()
+      return delay
+    },
+    call(method: string, input: object) {
+      trace.push(method)
+      const reply = Promise.withResolvers<unknown>()
+      calls.push({ method, input, reply })
+      return reply.promise
+    },
+    subscribe(receive: (typeof events)[number]) {
+      trace.push("subscribe")
+      events.push(receive)
+      return () => void trace.push("unsubscribe")
+    },
+    connected(run: () => void) {
+      reconnect = run
+      return () => void trace.push("disconnect")
+    },
+  }
+}
+
+test("transport recovers silent edits on reconnect and idle probes, including in Desktop", async () => {
+  for (const follow of [followSummary, desktopFollow]) {
+    await using d = await replayRoom()
+    const ada = await d.enter("Ada")
+    const bo = await d.enter("Bo")
+    const wire = link()
+    const credentials = { ...bo }
+    const client = follow(credentials, wire)
+    Object.assign(credentials, { room: "other", memberID: "other", secret: "changed" })
+    const seen: string[] = []
+    const off = client.subscribe(() => seen.push(client.state()?.summary?.text ?? "missing"))
+    async function answer() {
+      const [{ method, input, reply }] = wire.calls.splice(0, 1)
+      reply.resolve(await d.call(method, input))
+      await Bun.sleep(0)
+    }
+    expect(wire.trace).toEqual(["subscribe", "open"])
+    await answer()
+    const initial = client.state()
+    if (!initial) throw new Error("Missing open")
+    await d.call("update", d.edit(ada, initial.cursor, 0, "A"))
+    expect(client.state()?.summary?.text).toBe("")
+    const [oldTimer] = wire.timers.keys()
+    wire.reconnect()
+    expect(wire.trace.slice(-3)).toEqual(["unsubscribe", "subscribe", "snapshot"])
+    await answer()
+    const first = client.state()
+    if (!first?.summary) throw new Error("Missing snapshot")
+    expect(first.summary.text).toBe("A")
+    await d.call("update", d.edit(ada, first.cursor, 1, "B", 2))
+    const replay = await d.since(bo, first.cursor)
+    if (replay.kind !== "replay") throw new Error(replay.reason)
+    const [edit] = replay.records
+    oldTimer()
+    wire.events[0]("record", edit)
+    wire.events[1]("record", { ...edit, room: "other" })
+    expect(wire.calls).toHaveLength(0)
+    const after = { ...first.cursor }
+    Reflect.set(first.cursor, "offset", 999)
+    Reflect.set(first.summary, "text", "changed")
+    expect(client.state()?.summary?.text).toBe("A")
+    wire.tick()
+    expect(wire.calls[0]).toMatchObject({ method: "catchUp", input: { after } })
+    await answer()
+    expect(seen).toEqual(["", "A", "AB"])
+    off()
+    await d.call("update", d.edit(ada, replay.cursor, 2, "C", 3))
+    const latest = await d.since(bo, replay.cursor)
+    if (latest.kind !== "replay") throw new Error(latest.reason)
+    wire.events[1]("record", latest.records[0])
+    await answer()
+    expect(client.state()?.summary?.text).toBe("ABC")
+    expect(seen).toHaveLength(3)
+    client.open()
+    const [late] = wire.calls.splice(0, 1)
+    client.dispose()
+    late.reply.resolve({ ...(await d.open(bo)), lifetime: "late" })
+    await Bun.sleep(0)
+    expect(client.state()?.lifetime).toBe(latest.lifetime)
+    expect(wire.timers.size).toBe(0)
+    expect(wire.trace.slice(-2).sort()).toEqual(["disconnect", "unsubscribe"])
+    wire.events[1]("record", { ...edit, offset: 10 })
+    wire.reconnect()
+    expect(wire.calls).toHaveLength(0)
+  }
+})
+
+test("transport ignores reversed opens, delayed rebases and replies from old subscriptions (seed 81732)", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const bo = await d.enter("Bo")
+  const start = await d.open(bo)
+  await d.call("update", d.edit(ada, start.cursor, 0, "A"))
+  const a = await d.open(bo)
+  const replay = await d.since(bo, start.cursor)
+  await d.call("update", d.edit(ada, a.cursor, 1, "B", 2))
+  const ab = await d.open(bo)
+  const snapshot = await d.snapshot(bo)
+  const unchanged = await d.since(bo, ab.cursor)
+  await new hegel.Hegel(async (tc) => {
+    const order = tc.draw(gs.permutations([0, 1, 2, 3]), "delivery")
+    const wire = link()
+    const client = followSummary(bo, wire)
+    wire.calls[0].reply.resolve(start)
+    await Bun.sleep(0)
+    client.rebase()
+    wire.reconnect()
+    client.open()
+    client.open()
+    expect(wire.calls.map((c) => c.method)).toEqual(["open", "catchUp", "snapshot", "open", "open"])
+    const responses = [replay, snapshot, a, ab]
+    let text = ""
+    for (const i of order) {
+      if (i === 3) text = "AB"
+      wire.calls[i + 1].reply.resolve(responses[i])
+      await Bun.sleep(0)
+      expect(client.state()?.summary?.text).toBe(text)
+    }
+    client.rebase()
+    client.open()
+    wire.calls[6].reply.resolve({ ...ab, lifetime: "current" })
+    await Bun.sleep(0)
+    wire.calls[5].reply.resolve({ ...unchanged, lifetime: "old" })
+    await Bun.sleep(0)
+    expect(client.state()?.lifetime).toBe("current")
+    client.open()
+    wire.calls[7].reply.resolve(a)
+    await Bun.sleep(0)
+    expect(client.state()?.summary?.text).toBe("AB")
+    client.dispose()
+  })
+    .settings({ seed: 81732 })
+    .run()
+})
+
+test("transport times out lost reads, backs off and stops on loss of membership", async () => {
+  await using d = await replayRoom()
+  const bo = await d.enter("Bo")
+  const open = await d.open(bo)
+  const wire = link()
+  const client = followSummary(bo, wire)
+  wire.tick()
+  const delay = wire.tick()
+  expect(delay).toBeGreaterThan(0)
+  wire.calls[1].reply.reject(new Error("unavailable"))
+  await Bun.sleep(0)
+  expect(wire.tick()).toBeGreaterThan(delay)
+  wire.calls[2].reply.resolve(open)
+  await Bun.sleep(0)
+  wire.calls[0].reply.reject({ type: "not_member" })
+  await Bun.sleep(0)
+  wire.tick()
+  expect(wire.calls[3].method).toBe("catchUp")
+  await d.leave(bo)
+  const { method, input, reply } = wire.calls[3]
+  reply.resolve(await d.call(method, input))
+  await Bun.sleep(0)
+  expect(wire.timers.size).toBe(0)
+  wire.reconnect()
+  client.open()
+  client.rebase()
+  expect(wire.calls).toHaveLength(4)
 })
