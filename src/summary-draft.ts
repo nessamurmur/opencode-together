@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type { Plugin } from "@opencode/plugin"
 import { authenticate, type Credentials, type Presence, roster, type Seat } from "./presence.ts"
 import type {
@@ -13,9 +13,10 @@ import type {
   SummaryCatchUp,
   SummaryEvent,
 } from "./rpc.ts"
+import { decodeSummaryRequestID } from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
 import { forAgent } from "./summary.ts"
-import { type RetryState, type RoomRecord, summaryStorage } from "./summary-storage.ts"
+import { type Generation, type RetryState, type RoomRecord, summaryStorage } from "./summary-storage.ts"
 
 type Sent = Omit<Summary, "editors"> & { sentBy: Member }
 type Reply = Pick<SummaryAck, "memberID" | "seq" | "requestID" | "editors" | "committedVersion"> & {
@@ -38,6 +39,181 @@ type Notify = (event: PresenceEvent) => Promise<void>
 type Home = ReturnType<typeof createHome>
 type Position = { seats: Map<string, Seat>; cursor: Cursor; directory: string }
 const initialCursor = (): Cursor => ({ lifetime: randomUUID(), order: 0 })
+
+export type DecisionRequest = DraftRequest & {
+  room: RoomKey
+  memberID: string
+} & (
+    | ({ protocol: "v1"; method: "update" } & DraftChange)
+    | ({ protocol: "v2"; seq: number; requestID: string } & (({ method: "update" } & DraftChange) | { method: "send" }))
+  )
+
+function proof(record: RoomRecord, method: DecisionRequest["method"]) {
+  const { room, protocol, count, streamID, offset, order, kind, fingerprint, result, sendID } = record
+  return { room, protocol, count, streamID, offset, order, method, kind, fingerprint, result, sendID }
+}
+
+type DecisionReply = Reply & { proof?: ReturnType<typeof proof> }
+
+function decisionHash(request: DecisionRequest) {
+  const { protocol, room, method, draftID, memberID, seq, expectedVersion } = request
+  const base = method === "update" ? request.version : null
+  const ranges = method === "update" ? (Array.isArray(request.diff) ? request.diff : [request.diff]) : []
+  if (method === "update" && (typeof base !== "string" || "update" in request)) return
+  if (method === "send" && ("version" in request || "diff" in request || "update" in request)) return
+  if (expectedVersion !== undefined && typeof expectedVersion !== "string") return
+  if (ranges.some((r) => !r || !Number.isFinite(r.start) || !Number.isFinite(r.remove) || typeof r.insert !== "string"))
+    return
+  const edits = ranges.map(({ start, remove, insert }) => [start, remove, insert])
+  const tuple = [protocol, room, method, draftID, memberID, seq, base, expectedVersion, edits]
+  return createHash("sha256").update(JSON.stringify(tuple)).digest("hex")
+}
+
+function decisionReply(draftID: string, { view }: SharedText, reply: DecisionReply, replayed: boolean) {
+  const { hash, logLength, proof, ...ack } = reply
+  return { ...view, draftID, ...ack, ...proof, replayed }
+}
+
+// The caller holds the room queue and supplies the authenticated seat. Only a fresh
+// decision returns a record and retry state to append in the same generation.
+export function stageDecision(
+  state: Pick<Generation, "room" | "head" | "suffix" | "retry">,
+  seat: Seat,
+  lifetime: string,
+  request: DecisionRequest,
+  editors: Member[],
+  mode: "submit" | "fence" = "submit",
+) {
+  const { head, retry } = state
+  const { protocol, room, method, draftID, memberID, seq, requestID, expectedVersion } = request
+  if (room !== state.room || memberID !== seat.member.memberID) return "invalid_update" as const
+  if (method !== "update" && method !== "send") return "invalid_update" as const
+  if (protocol === "v2") {
+    const key = decodeSummaryRequestID(requestID)
+    if (!key || key.draftID !== draftID || key.memberID !== memberID || key.seq !== seq)
+      return "invalid_update" as const
+  } else if (
+    protocol !== "v1" ||
+    method !== "update" ||
+    mode === "fence" ||
+    (requestID !== undefined && (typeof requestID !== "string" || !requestID || [...requestID].length > 128)) ||
+    (seq === undefined ? requestID !== undefined : !Number.isSafeInteger(seq) || seq < 0)
+  )
+    return "invalid_update" as const
+
+  const hash = decisionHash(request)
+  if (!hash) return "invalid_update" as const
+  const id = protocol === "v1" ? fingerprint(seat, request) : hash
+  const recent = retry.recent as DecisionReply[]
+  const ceiling = protocol === "v1" ? "highest" : "highestV2"
+  if (seq !== undefined) {
+    if (draftID === head.draftID) {
+      const saved = recent.find(
+        (r) => (r.proof?.protocol ?? "v1") === protocol && r.memberID === memberID && r.seq === seq,
+      )
+      if (saved) {
+        if (saved.hash !== id) return "request_id_conflict" as const
+        const original = new SharedText(head.log.slice(0, saved.logLength))
+        return { reply: decisionReply(draftID, original, saved, true) }
+      }
+    }
+    if (protocol === "v2") {
+      const prior = state.suffix.find((r) => r.protocol === "v2" && r.requestID === requestID)
+      if (prior) {
+        if (prior.fingerprint !== hash) return "request_id_conflict" as const
+        return { historical: prior }
+      }
+    }
+    if (draftID === head.draftID && seq <= (retry[ceiling]?.[memberID] ?? -1)) return "request_expired" as const
+  }
+  if (draftID !== head.draftID || head.send || head.version === null) return "draft_sent" as const
+  if (!id) return "invalid_update" as const
+
+  const doc = new SharedText(head.log)
+  if (seq === undefined && head.log.some((entry) => entry.request === id))
+    return { reply: { draftID, ...doc.view, editors } }
+
+  const record: RoomRecord = {
+    room,
+    streamID: head.streamID,
+    offset: head.offset + 1,
+    order: head.order,
+    lifetime,
+    method: mode === "fence" ? "resolve" : method,
+    kind: "noop",
+    draftID,
+    previousDraftID: null,
+    writer: seat.member,
+    seat: memberID,
+    protocol,
+    seq: seq ?? null,
+    requestID: requestID ?? null,
+    fingerprint: hash,
+    base: method === "update" ? request.version : null,
+    condition: expectedVersion ?? null,
+    previousVersion: head.version,
+    version: head.version,
+    count: head.count,
+    ranges: [],
+    delta: null,
+    sendID: null,
+    result: null,
+  }
+  if (mode === "fence") {
+    record.kind = "fence"
+    record.result = "fenced"
+  } else if (method === "send") {
+    if (expectedVersion !== undefined && expectedVersion !== head.version) record.kind = "condition"
+    else if (!doc.view.text.trim()) {
+      record.kind = "reject"
+      record.result = "empty_draft"
+    } else {
+      record.kind = "freeze"
+      record.sendID = `msg_${draftID}`
+    }
+  } else {
+    const empty = Array.isArray(request.diff) && !request.diff.length
+    const log = empty ? undefined : doc.append(head.log, seat, request, id, retry.horizon)
+    if (!log || log === "stale_base") {
+      const reason = log ?? "invalid_update"
+      if (protocol === "v1") return reason
+      record.kind = "reject"
+      record.result = reason
+    } else if (log !== head.log) {
+      record.kind = "edit"
+      record.order++
+      record.version = doc.view.version
+      record.count = log.length
+      record.ranges = doc.ops[0].ranges
+      record.delta = log[log.length - 1]
+    } else if (expectedVersion !== undefined && expectedVersion !== head.version) record.kind = "condition"
+  }
+  const committedVersion = record.kind === "condition" || record.result !== null ? null : record.count
+  record.result ??= { committedVersion }
+  if (seq === undefined) return { record, retry, reply: { draftID, ...doc.view, editors } }
+
+  const saved: DecisionReply = {
+    memberID,
+    seq,
+    ...(requestID !== undefined && { requestID }),
+    hash: id,
+    logLength: record.count,
+    editors: [...editors],
+    committedVersion,
+    ...(protocol === "v2" && { proof: proof(record, method) }),
+  }
+  const next = [...recent, saved].slice(-MAX_REPLIES)
+  return {
+    record,
+    retry: {
+      ...retry,
+      [ceiling]: { ...retry[ceiling], [memberID]: seq },
+      recent: next,
+      horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
+    } satisfies RetryState,
+    reply: decisionReply(draftID, doc, saved, false),
+  }
+}
 
 // Plugin copies share a queue per room, even if the last seat leaves during a write.
 const key = Symbol.for("opencode-together/summary@1")

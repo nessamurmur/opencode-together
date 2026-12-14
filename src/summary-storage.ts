@@ -55,8 +55,13 @@ export type Checkpoint = Cursor & {
   count: number
   send: Send | null
 }
-export type RetryState = { highest: Record<string, number>; recent: Json[]; horizon: number }
-type Generation = {
+export type RetryState = {
+  highest: Record<string, number>
+  highestV2?: Record<string, number>
+  recent: Json[]
+  horizon: number
+}
+export type Generation = {
   schema: 2
   room: RoomKey
   home: string

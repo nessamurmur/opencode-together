@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { OpenCode } from "@opencode/client"
+import { join, type Presence, type Seat } from "../../src/presence.ts"
 import {
   decodeSummaryRequestID,
   type Summary,
@@ -10,7 +11,10 @@ import {
   type TextDiff,
   Together,
 } from "../../src/rpc.ts"
-import { freshRoom, startRoom } from "./support/room.ts"
+import { type DecisionRequest, stageDecision } from "../../src/summary-draft.ts"
+import { summaryStorage } from "../../src/summary-storage.ts"
+import { fakeStorage, freshRoom, startRoom } from "./support/room.ts"
+import { records } from "./support/summary-records.ts"
 
 const range = (start: number, remove: number, insert: string) => ({ start, remove, insert })
 
@@ -566,4 +570,236 @@ test("the horizon and the evicting reply survive a lost storage acknowledgement 
   expect(await d.update(d.ada, { ...first, seq: 2 })).toMatchObject({ type: "stale_base" })
   expect(await d.update(d.ada, { ...first, version: a.version })).toMatchObject({ type: "request_expired" })
   expect((await d.snapshot()).text).toBe("AB")
+})
+
+async function decisions() {
+  const room = freshRoom()
+  const storage = fakeStorage()
+  const store = summaryStorage(storage, room, "home")
+  const { create } = records(room)
+  const { retry } = await store.initialize(create.streamID)
+  await store.append([create], retry)
+  const seats: Presence = new Map()
+  const ada = join(seats, room, "Ada", 0)
+  const bo = join(seats, room, "Bo", 0)
+  function key(seat: Seat, seq: number) {
+    const { memberID } = seat.member
+    const { draftID } = create
+    return {
+      room,
+      memberID,
+      draftID,
+      protocol: "v2" as const,
+      seq,
+      requestID: summaryRequestID(draftID, memberID, seq),
+    }
+  }
+  function update(seat: Seat, seq: number, version: string, diff: TextDiff | TextDiff[]) {
+    return { ...key(seat, seq), method: "update" as const, version, diff }
+  }
+  async function stage(seat: Seat, request: DecisionRequest, mode: "submit" | "fence" = "submit") {
+    return stageDecision(await store.read(), seat, "live", request, [seat.member], mode)
+  }
+  async function save(seat: Seat, request: DecisionRequest, mode: "submit" | "fence" = "submit") {
+    const staged = await stage(seat, request, mode)
+    if (typeof staged === "string" || !staged.record)
+      throw new Error(`Expected fresh decision: ${JSON.stringify(staged)}`)
+    await store.append([staged.record], staged.retry)
+    if (!("seq" in staged.reply)) throw new Error("Expected a sequenced reply")
+    return { ...staged, reply: staged.reply }
+  }
+  return { storage, store, room, ada, bo, seats, key, update, stage, save }
+}
+
+test("decision retries bind method, base, condition and normalized ranges after Send (seed 61283)", () =>
+  new hegel.Hegel(async (tc) => {
+    const { base, diff, result, committedVersion } = tc.draw(edit, "ranges")
+    const seq = tc.draw(gs.integers({ minValue: 2, maxValue: 1000 }), "sequence")
+    const { ada, bo, key, update, stage, save, store } = await decisions()
+    const first = update(ada, 0, "", range(0, 0, base))
+    const a = await save(ada, first)
+    const version = a.record.version
+    const request = { ...update(ada, seq, version, diff), expectedVersion: version }
+    const b = await save(ada, request)
+    expect(b.reply).toMatchObject({ text: result, committedVersion, replayed: false })
+    expect(b.record).toMatchObject({
+      seat: ada.member.memberID,
+      method: "update",
+      base: version,
+      condition: version,
+      seq,
+      requestID: request.requestID,
+      previousVersion: version,
+      version: b.reply.version,
+      count: committedVersion,
+    })
+    expect(JSON.stringify(await store.read())).not.toContain(ada.secret)
+    const c = await save(bo, update(bo, 0, b.reply.version, range(0, 0, "!")))
+    const send = { ...key(ada, seq + 1), method: "send" as const, expectedVersion: c.reply.version }
+    const frozen = await save(ada, send)
+    expect(frozen.record.kind).toBe("freeze")
+    const saved = await store.read()
+    expect(saved.head.send).toMatchObject({ status: "frozen", text: `!${result}`, freeze: frozen.record })
+    expect(await stage(ada, send)).toEqual({ reply: { ...frozen.reply, replayed: true } })
+    expect(await stage(ada, { ...first, diff: [range(0, 0, base)] })).toEqual({ reply: { ...a.reply, replayed: true } })
+    expect(await stage(ada, request)).toEqual({ reply: { ...b.reply, replayed: true } })
+    for (const changed of [
+      { ...request, version: "other" },
+      { ...request, expectedVersion: undefined },
+      { ...request, diff: [...diff, range(0, 0, "?")] },
+      { ...key(ada, seq), method: "send" as const },
+      { ...send, expectedVersion: "" },
+    ])
+      expect(await stage(ada, changed)).toBe("request_id_conflict")
+    for (const change of [
+      { draftID: "other" },
+      { memberID: bo.member.memberID },
+      { seq: 0 },
+      { requestID: ` ${request.requestID}` },
+    ])
+      expect(await stage(ada, { ...request, ...change })).toBe("invalid_update")
+    expect(await stage(ada, update(ada, seq - 1, "", diff))).toBe("request_expired")
+    expect(await stage(ada, update(ada, seq + 2, "", diff))).toBe("draft_sent")
+    expect(await store.read()).toEqual(saved)
+  })
+    .settings({ seed: 61283 })
+    .run())
+
+test("decision refusals, zero-count no-ops and fences reserve one sequence across update and Send", async () => {
+  const { ada, key, update, save, store, stage } = await decisions()
+  const empty = { ...key(ada, 0), method: "send" as const, expectedVersion: "" }
+  const rejected = await save(ada, empty)
+  expect(rejected.record).toMatchObject({ kind: "reject", result: "empty_draft" })
+  expect(await stage(ada, update(ada, 0, "", range(0, 0, "A")))).toBe("request_id_conflict")
+  const noop = await save(ada, update(ada, 1, "", range(0, 0, "")))
+  expect(noop.reply).toMatchObject({ committedVersion: 0, kind: "noop" })
+  const invalid = await save(ada, update(ada, 2, "", range(1, 0, "X")))
+  expect(invalid.record).toMatchObject({ kind: "reject", result: "invalid_update" })
+  const missed = await save(ada, { ...update(ada, 3, "", range(0, 0, "X")), expectedVersion: "other" })
+  expect(missed.reply).toMatchObject({ committedVersion: null, kind: "condition" })
+  const missing = await save(ada, update(ada, 4, "", []))
+  expect(missing.record).toMatchObject({ kind: "reject", result: "invalid_update" })
+  const request = update(ada, 5, "", range(0, 0, "X"))
+  const fence = await save(ada, request, "fence")
+  expect(fence.record).toMatchObject({ kind: "fence", result: "fenced", method: "resolve" })
+  expect(await stage(ada, request)).toEqual({ reply: { ...fence.reply, replayed: true } })
+  expect(await stage(ada, { ...request, diff: range(0, 0, "Y") })).toBe("request_id_conflict")
+  expect(await stage(ada, empty)).toEqual({ reply: { ...rejected.reply, replayed: true } })
+  const { head, retry } = await store.read()
+  expect(head).toMatchObject({ offset: 7, order: 0, count: 0, version: "", log: [], send: null })
+  expect(retry.recent).toHaveLength(6)
+  expect(retry.highestV2).toEqual({ [ada.member.memberID]: 5 })
+})
+
+test(
+  "decision 64/65 saves record, effect, reply, ceilings and horizon together or advances none (seed 48157)",
+  () =>
+    new hegel.Hegel(async (tc) => {
+      const insert = tc.draw(point, "insert")
+      const step = tc.draw(gs.integers({ minValue: 1, maxValue: 100 }), "sequence step")
+      const { room, storage, store, ada, bo, seats, update, save, stage } = await decisions()
+      const first = update(ada, 0, "", range(0, 0, "A"))
+      const a = await save(ada, first)
+      const second = { ...first, protocol: "v1" as const, version: a.reply.version, diff: range(1, 0, "B") }
+      const b = await save(ada, second)
+      expect(b.reply).toMatchObject({ text: "AB", requestID: first.requestID })
+      expect(await stage(ada, { ...second, requestID: "changed" })).toEqual({ reply: { ...b.reply, replayed: true } })
+      const { version } = b.reply
+      const kinds = tc.draw(
+        gs.arrays(gs.sampledFrom(["reject", "noop", "condition", "fence"] as const), { minSize: 1, maxSize: 8 }),
+      )
+      for (let i = 1; i <= 62; i++) {
+        const kind = kinds[i % kinds.length]
+        const request = update(bo, i * step, version, range(kind === "reject" ? 3 : 0, 0, ""))
+        const staged = await save(
+          bo,
+          { ...request, expectedVersion: kind === "condition" ? "" : version },
+          kind === "fence" ? "fence" : "submit",
+        )
+        expect(staged.record.kind).toBe(kind)
+      }
+      const before = await store.read()
+      expect(before.head).toMatchObject({ offset: 65, order: 2, count: 2, version })
+      expect(before.retry.recent).toHaveLength(64)
+      expect(before.retry.horizon).toBe(0)
+      expect(before.retry.highestV2).toEqual({ [first.memberID]: 0, [bo.member.memberID]: 62 * step })
+      expect(await stage(ada, first)).toEqual({ reply: { ...a.reply, replayed: true } })
+      expect(seats.get(room)?.delete(first.memberID)).toBe(true)
+      const last = update(bo, 63 * step, version, range(2, 0, insert))
+      const candidate = stageDecision(before, bo, "live", last, [bo.member])
+      expect(candidate).toMatchObject({ record: { kind: "edit" }, retry: { horizon: 2 } })
+      expect(before).toEqual(await store.read())
+      const { set } = storage
+      const bytes = JSON.stringify([...storage.data])
+      storage.set = async () => {
+        throw new Error("write failed")
+      }
+      await expect(save(bo, last)).rejects.toThrow("write failed")
+      expect(JSON.stringify([...storage.data])).toBe(bytes)
+      expect(await store.read()).toEqual(before)
+      storage.set = async (key, value) => {
+        await set(key, JSON.parse(JSON.stringify(value)))
+        throw new Error("lost acknowledgement")
+      }
+      await expect(save(bo, last)).rejects.toThrow("lost acknowledgement")
+      const after = await summaryStorage(storage, room, "home").read()
+      expect(after.generation).toBe(before.generation + 1)
+      const record = after.suffix.at(-1)
+      expect(record).toMatchObject({
+        offset: 66,
+        order: 3,
+        count: 3,
+        ranges: [last.diff],
+        requestID: last.requestID,
+        kind: "edit",
+      })
+      if (!record?.delta) throw new Error("Missing edit")
+      expect(after.head.log).toEqual([...before.head.log, record.delta])
+      expect(after.retry.highestV2).toEqual({ [first.memberID]: 0, [last.memberID]: 63 * step })
+      expect(after.retry.highest).toEqual({ [first.memberID]: 0 })
+      expect(after.retry.horizon).toBe(2)
+      expect(after.retry.recent).toHaveLength(64)
+      expect(after.retry.recent.slice(0, -1)).toEqual(before.retry.recent.slice(1))
+      expect(after.retry.recent.at(-1)).toMatchObject({
+        requestID: last.requestID,
+        logLength: 3,
+        hash: record.fingerprint,
+      })
+      expect(stageDecision(after, ada, "later", first, [])).toEqual({ historical: after.suffix[1] })
+      expect(stageDecision(after, ada, "later", { ...first, expectedVersion: "" }, [])).toBe("request_id_conflict")
+      expect(await stage(bo, last)).toMatchObject({
+        reply: { text: `AB${insert}`, replayed: true, offset: 66, committedVersion: 3 },
+      })
+      expect(await stage(bo, update(bo, 64 * step, a.reply.version, range(0, 0, "")))).toMatchObject({
+        record: { kind: "reject", result: "stale_base" },
+      })
+      expect(await stage(bo, update(bo, 64 * step, version, range(0, 0, "")))).toMatchObject({
+        record: { kind: "noop" },
+      })
+      expect(await store.read()).toEqual(after)
+    })
+      .settings({ seed: 48157, testCases: 8 })
+      .run(),
+  15000,
+)
+
+test("decision staging preserves legacy edit hashes without using a reply slot", async () => {
+  const { ada, store, stage, key } = await decisions()
+  const { draftID, memberID, room } = key(ada, 0)
+  const request = {
+    protocol: "v1" as const,
+    method: "update" as const,
+    room,
+    memberID,
+    draftID,
+    version: "",
+    diff: range(0, 0, "A"),
+  }
+  const staged = await stage(ada, request)
+  if (typeof staged === "string" || !staged.record || "seq" in staged.reply) throw new Error("Expected legacy edit")
+  const saved = await store.append([staged.record], staged.retry)
+  expect(saved.retry).toEqual({ highest: {}, recent: [], horizon: 0 })
+  expect(await stage(ada, request)).toEqual({ reply: staged.reply })
+  expect(await stage(ada, { ...request, requestID: "label" })).toBe("invalid_update")
+  expect(await stage(ada, { ...request, seq: 0 })).toMatchObject({ record: { kind: "edit" }, reply: { text: "AA" } })
 })
