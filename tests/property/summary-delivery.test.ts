@@ -4,9 +4,11 @@ import * as gs from "@hegeldev/hegel/generators"
 import { expire, type Presence } from "../../src/presence.ts"
 import type { PresenceEvent, Summary, SummaryCatchUp, SummaryEvent } from "../../src/rpc.ts"
 import { SharedText } from "../../src/shared-text.ts"
-import type { Generation } from "../../src/summary-storage.ts"
+import { type Generation, summaryStorage } from "../../src/summary-storage.ts"
 import { commitRoom } from "./support/isolated-room.ts"
+import { replayRoom } from "./support/replay-room.ts"
 import { freshRoom, startRoom } from "./support/room.ts"
+import { records } from "./support/summary-records.ts"
 
 const step = gs.record({
   seats: gs.sampledFrom(["stay", "leave", "expire", "sweep", "reuse", "one leaves"]),
@@ -529,4 +531,165 @@ test("commit creates one successor after close and recovers its opener after a l
   })
   const reset = { highest: {}, recent: [], horizon: 0, pin: { freeze, status: "delivered" } }
   expect(saved.retry).toEqual(reset)
+})
+
+async function seedHistory(d: Awaited<ReturnType<typeof replayRoom>>, length: number, text = "A") {
+  const store = summaryStorage(d.storage, d.room, "home")
+  const { create, first, freeze, attempt, close, next, second, noop } = records(d.room, text)
+  const { retry } = await store.initialize("stream")
+  const history = [
+    create,
+    first,
+    freeze,
+    attempt,
+    close,
+    next,
+    second,
+    ...Array.from({ length: length - 7 }, (_, i) => noop(i + 8)),
+  ]
+  await store.append(history, retry)
+  return history
+}
+
+test("floor at 256/257 replays fences and refusals, snapshots expired, future, foreign_stream and mismatch", async () => {
+  await using d = await replayRoom()
+  const history = await seedHistory(d, 255)
+  const ada = await d.enter("Ada")
+  const { cursor, floor } = await d.open(ada)
+  expect(cursor.offset).toBe(255)
+  expect(floor).toEqual({
+    streamID: "stream",
+    offset: 0,
+    order: 0,
+    version: null,
+    draftID: null,
+    count: 0,
+    sendStatus: null,
+  })
+  const edit = d.edit(ada, cursor, 1, "B")
+  const { secret, ...request } = edit
+  const fence = await d.call("resolve", { ...ada, request: { ...request, method: "update" } })
+  expect(fence).toMatchObject({ status: "record", proof: { kind: "fence", offset: 256, order: 2 } })
+  expect(await d.call("update", edit)).toMatchObject({ replayed: true, result: "fenced" })
+  const full = await d.since(ada, floor)
+  if (full.kind !== "replay") throw new Error(full.reason)
+  expect(full.floor).toEqual(floor)
+  expect(full.records).toHaveLength(256)
+  expect(full.records.slice(0, -1)).toEqual(history)
+  expect(fence).toEqual({ status: "record", proof: full.records[255] })
+  const invalid = d.edit(ada, cursor, 2, "B", 2)
+  expect(await d.call("update", invalid)).toMatchObject({
+    kind: "reject",
+    result: "invalid_update",
+    offset: 257,
+    order: 2,
+  })
+  await d.reload()
+  const expired = await d.since(ada, floor)
+  if (expired.kind !== "snapshot") throw new Error("Expected an expired cursor")
+  const exact = { ...floor, offset: 1, draftID: history[0].draftID, version: "" }
+  expect(expired).toMatchObject({ kind: "snapshot", reason: "expired", floor: exact, summary: { text: "X" } })
+  const tail = await d.since(ada, exact)
+  if (tail.kind !== "replay") throw new Error(tail.reason)
+  expect(tail.records).toHaveLength(256)
+  expect(tail.records.slice(0, -1)).toEqual(full.records.slice(1))
+  expect(tail.records.at(-1)).toMatchObject({ kind: "reject", requestID: invalid.requestID, offset: 257 })
+  expect(await d.since(ada, full.cursor)).toMatchObject({ kind: "replay", records: [tail.records.at(-1)] })
+  expect(await d.since(ada, tail.cursor)).toMatchObject({ kind: "replay", records: [] })
+  for (const [change, reason] of [
+    [{ offset: 258 }, "future"],
+    [{ streamID: "another" }, "foreign_stream"],
+    [{ draftID: "D2" }, "mismatch"],
+    [{ count: 1 }, "mismatch"],
+    [{ version: "other" }, "mismatch"],
+    [{ order: 1 }, "mismatch"],
+    [{ sendStatus: "attempted" }, "mismatch"],
+  ] as const) {
+    const fallback = await d.since(ada, { ...exact, ...change })
+    expect(fallback).toEqual({ ...expired, reason })
+  }
+})
+
+test("floor across drafts checks frozen, attempted and closed cursors after restart (seed 57113)", () =>
+  new hegel.Hegel(async (tc) => {
+    await using d = await replayRoom()
+    const text = tc.draw(gs.sampledFrom(["A", "猫", "🐾"]), "text")
+    const length = tc.draw(gs.integers({ minValue: 256, maxValue: 263 }), "head")
+    const history = await seedHistory(d, length, text)
+    await d.reload(false)
+    const bo = await d.enter("Bo")
+    const floor = length - 256
+    const offset = tc.draw(gs.integers({ minValue: Math.max(floor, 1), maxValue: 7 }), "base")
+    const { order, draftID, version, count } = history[offset - 1]
+    const sendStatus = offset === 3 ? "frozen" : offset === 4 ? "attempted" : offset === 5 ? "delivered" : null
+    const base = { streamID: "stream", offset, order, draftID, version, count, sendStatus } as const
+    const replay = await d.since(bo, base)
+    if (replay.kind !== "replay") throw new Error(replay.reason)
+    expect(replay.floor.offset).toBe(floor)
+    if (offset === floor) expect(replay.floor).toEqual(base)
+    expect(replay.records).toEqual(history.slice(offset))
+    expect(replay.summary).toMatchObject({ text: "X", draftID: "D2", version: history[6].version })
+    expect(await d.since(bo, { ...base, sendStatus: sendStatus ? null : "frozen" })).toMatchObject({
+      kind: "snapshot",
+      reason: "mismatch",
+    })
+  })
+    .settings({ seed: 57113 })
+    .run())
+
+test("floor catch-up stamps an empty snapshot if the last seat expires while reading", async () => {
+  await using d = await replayRoom()
+  const ada = await d.enter("Ada")
+  const { cursor } = await d.open(ada)
+  const { get } = d.storage
+  d.storage.get = async (key) => {
+    d.clock.now = 15_000
+    return get(key)
+  }
+  expect(await d.since(ada, cursor)).toMatchObject({
+    kind: "snapshot",
+    reason: "empty",
+    cursor,
+    members: [],
+    summary: { editors: [] },
+  })
+})
+
+test("floor activation requires home permission and resumes a prepared import after a lost save", async () => {
+  await using d = await replayRoom()
+  d.enable(false)
+  const { room, storage } = d
+  await expect(d.enter("Ada")).rejects.toThrow("disabled")
+  expect(storage.data.size).toBe(0)
+  const seat = await d.join(room, "Ada")
+  const { draftID } = (await d.call("open", seat)) as Summary
+  const original = (await d.call("update", {
+    ...seat,
+    draftID,
+    version: "",
+    diff: { start: 0, remove: 0, insert: "A" },
+  })) as Summary
+  await d.leave(seat)
+  d.enable(true)
+  await d.reload()
+  const { set } = storage
+  storage.set = async (k, v) => {
+    await set(k, v)
+    throw new Error("lost preparation")
+  }
+  await expect(d.enter("Bo")).rejects.toThrow("lost preparation")
+  storage.set = set
+  await d.reload()
+  const bo = await d.enter("Bo")
+  const { cursor } = await d.open(bo)
+  expect(cursor).toMatchObject({ draftID, offset: 0, order: 0, count: 1, version: original.version })
+  expect(await d.call("update", d.edit(bo, cursor, 1, "B"))).toMatchObject({ text: "AB", order: 1 })
+  await d.leave(bo)
+  await d.reload()
+  const cy = await d.enter("Cy")
+  expect(await d.since(cy, cursor)).toMatchObject({
+    kind: "replay",
+    records: [{ previousVersion: original.version, count: 2, order: 1 }],
+    summary: { text: "AB" },
+  })
 })

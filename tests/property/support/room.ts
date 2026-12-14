@@ -45,6 +45,7 @@ export async function startRoom(
   prompt?: (request: { text: string }) => Promise<void>,
   directory = "/project",
   entry = createPlugin,
+  summaryLog?: (room: string) => boolean,
 ) {
   const clock = { now }
   const storage = fakeStorage()
@@ -76,7 +77,7 @@ export async function startRoom(
   })
   // A sweep interval this long never fires, so only the test moves time.
   const setup = (entry: typeof createPlugin) =>
-    entry({ now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
+    entry({ summaryLog, now: () => clock.now, sweepMs: 3_600_000 }).setup(ctx as unknown as Plugin.Context)
   let stop = await setup(entry)
   registering = false
   const context = {
