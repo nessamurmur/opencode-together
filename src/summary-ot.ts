@@ -1,0 +1,204 @@
+type Check<T> = (value: unknown) => value is T
+type Value<C> = C extends Check<infer T> ? T : never
+type Fields = Record<string, Check<unknown>>
+type Shape<F extends Fields> = {
+  [K in keyof F as undefined extends Value<F[K]> ? never : K]: Value<F[K]>
+} & { [K in keyof F as undefined extends Value<F[K]> ? K : never]?: Value<F[K]> }
+
+function shape<F extends Fields>(fields: F, valid?: (v: Shape<F>) => boolean): Check<Shape<F>> {
+  return (v): v is Shape<F> => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false
+    if (Object.keys(v).some((k) => !Object.hasOwn(fields, k))) return false
+    for (const key in fields) if (!fields[key](Reflect.get(v, key))) return false
+    return !valid || valid(v as Shape<F>)
+  }
+}
+function either<C extends Check<unknown>[]>(...checks: C): Check<Value<C[number]>> {
+  return (v): v is Value<C[number]> => checks.some((check) => check(v))
+}
+function one<const T>(...values: T[]): Check<T> {
+  return (v): v is T => values.some((x) => v === x)
+}
+function list<T>(check: Check<T>): Check<T[]> {
+  return (v): v is T[] => Array.isArray(v) && Array.from(v).every(check)
+}
+const optional = <T>(check: Check<T>) => either(one(undefined), check)
+const nullable = <T>(check: Check<T>) => either(one(null), check)
+const unicode = (v: unknown): v is string => typeof v === "string" && v.isWellFormed()
+const id = (v: unknown): v is string => unicode(v) && v.length > 0
+const nat = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+const count = (v: unknown): v is number => nat(v) && v <= 0xffffffff
+const label = (v: unknown): v is string => id(v) && [...v].length <= 128
+const hex = (v: unknown): v is string => id(v) && /^#[0-9a-f]{6}$/i.test(v)
+const colour = shape({ dark: hex, light: hex })
+const member = shape({ memberID: id, name: id, initial: id, icon: id, colour })
+const members = list(member)
+const message = shape({ id, at: nat, from: member, text: unicode, reportTitle: optional(id) })
+const content = { draftID: id, version: unicode, text: unicode, update: id }
+const draft = { ...content, editors: members, sentBy: optional(member) }
+const summary = shape(draft)
+const range = shape({ start: nat, remove: nat, insert: unicode })
+function ranges(v: unknown): v is Value<typeof range>[] {
+  if (!list(range)(v)) return false
+  let end = 0
+  let size = 0
+  for (const { start, remove, insert } of v) {
+    if (start < end) return false
+    end = start + remove
+    size += [...insert].length
+    if (!nat(end) || size > 65_536) return false
+  }
+  return true
+}
+const legacy = { seq: optional(nat), requestID: optional(label) }
+const op = shape(
+  { writer: member, ...legacy, previousVersion: unicode, version: id, ranges },
+  (v) => v.requestID === undefined || v.seq !== undefined,
+)
+const status = one("frozen", "attempted", "delivered", "delivery_unknown")
+const position = { streamID: id, offset: nat, order: nat }
+const cursor = shape(
+  { ...position, draftID: nullable(id), version: nullable(unicode), count, sendStatus: nullable(status) },
+  (v) =>
+    v.order <= v.offset && (v.draftID === null ? v.version === null && !v.count && !v.sendStatus : v.version !== null),
+)
+const committedVersion = nullable(count)
+const result = either(shape({ committedVersion }), one("invalid_update", "empty_draft", "stale_base", "fenced"))
+const v2 = one("v2")
+const ack = { ...draft, memberID: id, seq: nat, replayed: one(true, false), committedVersion }
+const delta = shape({ version: id, update: id, request: optional(id) })
+const decision = one("edit", "noop", "reject", "condition", "fence", "freeze")
+
+function canonical(v: { draftID: string; seq: number | null; requestID: string | null }, seat: string) {
+  return v.seq !== null && v.requestID === JSON.stringify(["v2", v.draftID, seat, v.seq])
+}
+const action = { method: one("update", "send"), kind: decision, fingerprint: id, result }
+const delivery = { sendID: nullable(id), sendStatus: optional(status) }
+const state = { draftID: id, version: unicode, count }
+const decisionFields = { ...action, ...delivery, ...state }
+function matches({ kind, result: value, count, method, sendID, sendStatus, draftID }: Shape<typeof decisionFields>) {
+  if (kind !== "freeze" && (sendID !== null || sendStatus !== undefined)) return false
+  if (kind === "freeze" && (method !== "send" || sendID !== `msg_${draftID}`)) return false
+  if ((kind === "edit" || kind === "noop") && method !== "update") return false
+  if (kind === "fence") return value === "fenced"
+  if (kind === "reject")
+    return method === "send" ? value === "empty_draft" : value === "invalid_update" || value === "stale_base"
+  return typeof value === "object" && value.committedVersion === (kind === "condition" ? null : count)
+}
+
+function methods(expected: string) {
+  const room = one(expected)
+  const live = { room, lifetime: id, order: nat }
+  const read = { room, protocol: v2, lifetime: id, members, summary: nullable(summary), cursor, floor: cursor }
+  const snapshot = { ...read, messages: list(message) }
+  const botGrant = shape({ room, memberID: id, botKey: id })
+  function consistent({ cursor, floor, summary }: Shape<typeof read>) {
+    if (floor.streamID !== cursor.streamID || floor.offset > cursor.offset || floor.order > cursor.order) return false
+    return summary ? summary.draftID === cursor.draftID && summary.version === cursor.version : cursor.draftID === null
+  }
+  const proof = { ...position, room, protocol: v2, ...decisionFields }
+  const key = { seq: nat, requestID: id }
+  const evidence = { ...proof, ...key, seat: id }
+  const prior = { previousDraftID: nullable(id), previousVersion: nullable(unicode) }
+  const input = { base: nullable(unicode), condition: nullable(unicode), fingerprint: nullable(id) }
+  const author = { lifetime: id, seat: id, writer: member, protocol: one("v1", "v2") }
+  const change = { seq: nullable(nat), requestID: nullable(id), delta: nullable(delta), ranges }
+  const fields = { ...position, room, ...state, ...delivery, ...author, ...prior, ...input, ...change }
+  const recordFields = {
+    ...fields,
+    method: one("open", "update", "send", "resolve"),
+    kind: either(decision, one("create", "attempt", "close")),
+    result: either(result, one(null, "delivered", "delivery_unknown")),
+  }
+  function valid(v: Shape<typeof recordFields>) {
+    const { kind, method, seq, requestID, fingerprint, base, delta, version } = v
+    if (!v.offset || v.order > v.offset) return false
+    if (kind !== "fence" && v.writer.memberID !== v.seat) return false
+    if (kind !== "edit" && (delta || v.ranges.length)) return false
+    if (kind === "create") {
+      if (seq !== null || requestID || v.result || fingerprint || base !== null || v.condition !== null) return false
+      return method === "open" && !v.sendID && !v.sendStatus && !version && !v.count
+    }
+    if (!fingerprint || v.previousVersion === null || v.previousDraftID !== null) return false
+    if (v.protocol === "v2") {
+      if (!canonical(v, v.seat)) return false
+    } else if (method !== "update" || (requestID && (!label(requestID) || seq === null))) return false
+    if (kind === "edit") {
+      if (delta?.version !== version || version === v.previousVersion || !v.count) return false
+    } else if (v.previousVersion !== version) return false
+    if ((kind === "fence") !== (method === "resolve") || method === "open") return false
+    if (method !== "resolve" && (method === "send") !== (base === null)) return false
+    if ((kind === "attempt" || kind === "close") && v.sendID !== `msg_${v.draftID}`) return false
+    if (kind === "attempt") return method === "send" && v.result === null
+    if (kind === "close") return method === "send" && (v.result === "delivered" || v.result === "delivery_unknown")
+    return (
+      result(v.result) &&
+      matches({ ...v, kind, method: base === null ? "send" : "update", fingerprint, result: v.result })
+    )
+  }
+  const original = shape(recordFields, valid)
+  const record = shape(
+    { ...recordFields, freeze: optional(original) },
+    (v) =>
+      valid(v) && (!v.freeze || (v.kind === "close" && v.freeze.kind === "freeze" && v.freeze.sendID === v.sendID)),
+  )
+  const known = shape(evidence, (v) => canonical(v, v.seat) && matches(v))
+  const full = (v: unknown): v is Value<typeof original> => original(v) && v.protocol === "v2" && decision(v.kind)
+  const found = either(
+    shape({ status: one("record"), proof: full }),
+    shape({ status: one("historical"), proof: either(known, full) }),
+  )
+  function mutation(method: "update" | "send") {
+    const reply = shape(
+      { ...ack, ...proof, ...key },
+      (v) =>
+        v.method === method &&
+        canonical(v, v.memberID) &&
+        matches(v) &&
+        v.committedVersion === (typeof v.result === "object" ? v.result.committedVersion : null),
+    )
+    return either(
+      reply,
+      shape(
+        { historical: full },
+        ({ historical: v }) => v.method === method || (v.kind === "fence" && (v.base === null) === (method === "send")),
+      ),
+    )
+  }
+  const reason = one("expired", "future", "foreign_stream", "mismatch", "empty")
+  const replay = shape(
+    { ...read, kind: one("replay"), records: list(record) },
+    (v) => consistent(v) && v.records.every((r) => r.streamID === v.cursor.streamID),
+  )
+  return {
+    join: shape({ ...snapshot, memberID: id, secret: id }, (v) => consistent(v)),
+    snapshot: shape(
+      { ...snapshot, botGrant: optional(botGrant) },
+      (v) => consistent(v) && (!v.botGrant || v.members.some((m) => m.memberID === v.botGrant?.memberID)),
+    ),
+    open: shape({ ...read, summary, nextSeq: nullable(nat) }, (v) => consistent(v)),
+    catchUp: either(
+      replay,
+      shape({ ...read, kind: one("snapshot"), reason }, (v) => consistent(v)),
+    ),
+    presence: shape({ ...live, members }),
+    chat: shape({ room, message }),
+    summary: shape({ ...live, summary, op: optional(op) }, (v) => !v.op || v.op.version === v.summary.version),
+    record,
+    update: either(mutation("update"), shape({ ...ack, requestID: optional(label) })),
+    send: mutation("send"),
+    outcome: either(found, shape({ status: one("unknown") })),
+    resolve: either(found, shape({ status: one("unknown"), admission: one("impossible"), barrier: shape(position) })),
+  }
+}
+
+type Methods = ReturnType<typeof methods>
+export function decodeSummary<M extends keyof Methods>(
+  method: M,
+  room: string,
+  value: unknown,
+): Value<Methods[M]> | undefined {
+  if (!label(room)) return
+  const checks = methods(room)
+  if (Object.hasOwn(checks, method) && checks[method](value)) return value as Value<Methods[M]>
+}
