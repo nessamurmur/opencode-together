@@ -13,14 +13,25 @@ import type {
   SummaryEvent,
   SummaryOp,
 } from "../../src/rpc.ts"
-import { type Draft, Lifetime, type Method, type Op, type Stamp } from "./support/lifetime-model.ts"
+import type { RoomRecord } from "../../src/summary-storage.ts"
+import {
+  checkRecords,
+  type Draft,
+  durable,
+  EditLog,
+  Lifetime,
+  type Method,
+  type Op,
+  type Stamp,
+} from "./support/lifetime-model.ts"
+import { replayRoom } from "./support/replay-room.ts"
 import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 
 type Server = Awaited<ReturnType<typeof startRoom>>
 const names = (members: readonly Member[]) => members.map((m) => m.name)
 const positions: Map<string, unknown> = Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")).positions
 
-function hold(server: Server, where: "save" | "summary" | "chat" | "summary-v2") {
+function hold(server: Pick<Server, "storage">, where: "save" | "summary" | "chat" | "summary-v2") {
   const entered = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const { storage } = server
@@ -556,3 +567,166 @@ test("server events and replies follow Lifetime.tla", () =>
     await r.release()
     r.check()
   }))
+
+const actions = ["append", "replace", "noop", "condition", "reject", "fence"] as const
+const faults = ["ok", "before", "torn", "lost save", "lost reply", "held"] as const
+type Step = { actor: 0 | 1; action: (typeof actions)[number]; fault: (typeof faults)[number]; insert: string }
+
+async function trace(steps: Step[], fresh: boolean, note?: (message: string) => void) {
+  await using d = await replayRoom()
+  const { room, storage, events, call, bytes } = d
+  const seats = [await d.enter("Ada"), await d.enter("Bo")]
+  const { streamID } = durable(bytes())
+  const { lifetime, members } = structuredClone(events[1].data as PresenceEvent)
+  const [ada, bo] = members
+  expect(members.map((m) => [m.memberID, m.name])).toEqual([
+    [seats[0].memberID, "Ada"],
+    [seats[1].memberID, "Bo"],
+  ])
+  const presence = (lifetime: string, order: number, members: readonly Member[]) => ({
+    name: "presence",
+    data: { room, lifetime, order, members },
+  })
+  expect(events.splice(0)).toEqual([presence(lifetime, 1, [ada]), presence(lifetime, 2, members)])
+  const opened = await d.open(seats[0])
+  const { draftID } = durable(bytes()).head
+  if (!draftID) throw new Error("Missing draft")
+  const model = new EditLog(room, streamID, lifetime, draftID, ada)
+  const { records, floor } = model
+  const read = (life = lifetime, roster = members, editors = [ada]) => ({
+    protocol: "v2" as const,
+    room,
+    lifetime: life,
+    members: [...roster],
+    cursor: model.cursor,
+    floor,
+    summary: { ...model.view, editors },
+  })
+  expect(opened).toEqual({ ...read(), nextSeq: 0 })
+  for (const seat of seats) expect(seat.cursor).toEqual(floor)
+
+  function checkStorage() {
+    const slot = durable(bytes())
+    checkRecords(records, slot.suffix)
+    expect(slot).toMatchObject({ room, streamID, home: "home", schema: 2 })
+    expect(slot.generation).toBe(records.length)
+    const { sendStatus, ...cursor } = model.cursor
+    const { sendStatus: initial, ...start } = floor
+    expect(slot.checkpoint).toEqual({ ...start, log: [], send: null })
+    const log = records.flatMap((r) => (r.delta ? [r.delta] : []))
+    expect(slot.head).toEqual({ ...cursor, log, send: null })
+    expect(slot.retry).toEqual(model.retry)
+  }
+
+  async function lookup(reader: (typeof seats)[number], request: ReturnType<typeof d.edit>, proof?: RoomRecord) {
+    const { memberID, seq, protocol, requestID } = request
+    for (const key of [requestID, { protocol, draftID, memberID, seq }]) {
+      expect(await call("outcome", { ...reader, key })).toEqual(
+        proof ? { status: "record", proof } : { status: "unknown" },
+      )
+    }
+  }
+
+  checkStorage()
+  const requests = []
+  for (const [index, { actor, action, fault, insert }] of steps.entries()) {
+    const seat = seats[actor]
+    const writer = members[actor]
+    const size = model.text.length
+    const fence = action === "fence"
+    const edit = d.edit(seat, model.cursor, action === "replace" ? 0 : size, action === "noop" ? "" : insert, index)
+    if (action === "replace") edit.diff.remove = size
+    if (action === "reject") edit.diff.start++
+    const input = { ...edit, ...(action === "condition" && { expectedVersion: "other" }) }
+    const { secret, ...request } = structuredClone(input)
+    const resolve = () => call("resolve", { ...seat, request: { ...request, method: "update" } })
+    const submit = () => call("update", input)
+    const run = fence ? resolve : submit
+    note?.(`step ${index + 1} home at ${d.clock.now} ${writer.name} ${action} ${JSON.stringify(edit.diff)} ${fault}`)
+    const before = bytes()
+    let reply: unknown
+    let queued: Promise<unknown> | undefined
+    if (fault === "held") {
+      const pause = hold(d, "save")
+      const pending = run()
+      await pause.waitForPause(pending)
+      expect(durable(bytes()).generation).toBe(records.length + 1)
+      queued = fence ? submit() : resolve()
+      pause.release()
+      reply = await pending
+    } else if (fault === "ok") reply = await run()
+    else if (fault === "lost reply") await run()
+    else {
+      const { set } = storage
+      storage.set = async (key, value) => {
+        if (fault === "lost save") await set(key, value)
+        if (fault === "torn") await set(key, { ...(value as object), checksum: "" })
+        throw new Error(fault)
+      }
+      await expect(run()).rejects.toThrow(fault)
+      storage.set = set
+    }
+    if (fault === "before" || fault === "torn") {
+      expect(durable(bytes())).toEqual(durable(before))
+      if (fault === "before") expect(bytes()).toBe(before)
+      else expect(bytes()).not.toBe(before)
+      checkStorage()
+      await lookup(seats[1], edit)
+      expect(await d.since(seats[1], floor)).toEqual({ ...read(), kind: "replay", records })
+      reply = await run()
+    }
+    const { record, ack } = model.decide(writer, request, fence)
+    checkStorage()
+    const after = bytes()
+    const known = { status: "record", proof: record }
+    if (fault !== "lost save" && fault !== "lost reply") expect(reply).toEqual(fence ? known : ack)
+    if (queued) expect(await queued).toEqual(fence ? { ...ack, replayed: true } : known)
+    await lookup(seats[1], edit, record)
+    expect(await resolve()).toEqual(known)
+    expect(await call("update", { ...input, diff: { ...input.diff, insert: `${input.diff.insert}X` } })).toMatchObject({
+      type: "request_id_conflict",
+    })
+    expect(await submit()).toEqual({ ...ack, replayed: true })
+    expect(await d.since(seats[1], floor)).toEqual({ ...read(), kind: "replay", records })
+    expect(bytes()).toBe(after)
+    expect(events).toEqual([])
+    requests.push(edit)
+  }
+  const saved = bytes()
+  for (const seat of seats) await d.leave(seat)
+  await d.reload(fresh)
+  const reader = await d.enter("Cy")
+  const empty = (events[1].data as PresenceEvent).lifetime
+  const { lifetime: next, members: roster } = events[2].data as PresenceEvent
+  const ids = [lifetime, empty, next, streamID, draftID, ada.memberID, bo.memberID, reader.memberID]
+  for (const id of ids) expect(id).toBeString()
+  expect(new Set(ids).size).toBe(ids.length)
+  expect(roster).toMatchObject([{ name: "Cy", memberID: reader.memberID }])
+  expect(events).toEqual([presence(lifetime, 3, [bo]), presence(empty, 0, []), presence(next, 1, roster)])
+  expect(reader.cursor).toEqual(model.cursor)
+  const restart = await d.since(reader, floor)
+  expect(restart).toEqual({ ...read(next, roster, []), kind: "replay", records })
+  for (const [i, request] of requests.entries()) await lookup(reader, request, records[i + 1])
+  expect(bytes()).toBe(saved)
+  return { records, stored: durable(saved).suffix, text: model.text }
+}
+
+test("handler trace checks stored decisions and restart replay (seed 83921)", () =>
+  new hegel.Hegel(async (tc) => {
+    const steps = tc.draw(
+      gs.arrays(
+        gs.composite<Step>((c) => ({
+          actor: c.draw(gs.sampledFrom([0, 1] as const)),
+          action: c.draw(gs.sampledFrom(actions)),
+          fault: c.draw(gs.sampledFrom(faults)),
+          insert: c.draw(gs.sampledFrom(["A", "猫", "🐾"])),
+        })),
+        { minSize: 1, maxSize: 6 },
+      ),
+      "steps",
+    )
+    const fresh = tc.draw(gs.booleans(), "fresh copy")
+    await trace(steps, fresh, (message) => tc.note(message))
+  })
+    .settings({ seed: 83921 })
+    .run())
