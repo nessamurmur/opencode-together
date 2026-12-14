@@ -12,8 +12,11 @@ import type {
   Summary,
   SummaryAck,
   SummaryCatchUp,
+  SummaryCursor,
   SummaryEvent,
   SummaryKey,
+  SummaryRead,
+  SummaryReplay,
 } from "./rpc.ts"
 import { decodeSummaryRequestID, summaryRequestID } from "./rpc.ts"
 import { fingerprint, SharedText, type TextUpdate } from "./shared-text.ts"
@@ -57,6 +60,38 @@ export type DecisionRequest = DraftRequest & {
   )
 
 type CommitRequest = Credentials & (DecisionRequest | { method: "open"; protocol: "v1" | "v2" })
+
+function cursor({ streamID, offset, order, draftID, version, count, send }: Generation["head"]): SummaryCursor {
+  return { streamID, offset, order, draftID, version, count, sendStatus: send?.status ?? null }
+}
+
+function replay(read: SummaryRead, records: RoomRecord[], after: SummaryCursor): SummaryReplay {
+  const { floor, cursor, members } = read
+  const snapshot = (reason: Extract<SummaryReplay, { kind: "snapshot" }>["reason"]) =>
+    ({ ...read, kind: "snapshot", reason }) as const
+  if (!members.length) return snapshot("empty")
+  if (after?.streamID !== cursor.streamID) return snapshot("foreign_stream")
+  if (!Number.isSafeInteger(after.offset)) return snapshot("mismatch")
+  if (after.offset < floor.offset) return snapshot("expired")
+  if (after.offset > cursor.offset) return snapshot("future")
+  // Storage already folded and verified every step. Each record carries the state just after it.
+  const index = after.offset - floor.offset
+  const base = index ? records[index - 1] : floor
+  let status: RoomRecord["result"] = null
+  if ("sendStatus" in base) status = base.sendStatus
+  else if (base.kind === "freeze") status = "frozen"
+  else if (base.kind === "attempt") status = "attempted"
+  else if (base.kind === "close") status = base.result
+  if (
+    base.order !== after.order ||
+    base.draftID !== after.draftID ||
+    base.version !== after.version ||
+    base.count !== after.count ||
+    status !== after.sendStatus
+  )
+    return snapshot("mismatch")
+  return { ...read, kind: "replay", records: records.slice(index) }
+}
 
 function createRecord({ room, head }: Generation, writer: Member, lifetime: string, protocol: "v1" | "v2"): RoomRecord {
   return {
@@ -330,10 +365,11 @@ type Rooms = {
   implementation: typeof SharedText
   live: WeakMap<Map<string, Seat>, Draft>
   liveV2?: WeakMap<Map<string, Seat>, unknown>
-  legacy?: { drain?: Promise<void> }
+  legacy?: { drain?: Promise<void>; activating?: boolean }
   positions?: Map<RoomKey, Position>
   editors?: Map<RoomKey, Set<string>>
   owners?: Map<RoomKey, string>
+  imports?: Map<RoomKey, Promise<Generation>>
   setups?: Map<string, Home>
   sweeps?: Map<string, (room: RoomKey) => Promise<void>>
 }
@@ -345,9 +381,14 @@ rooms.editors ??= new Map()
 rooms.positions ??= new Map()
 rooms.empty ??= new WeakMap()
 rooms.owners ??= new Map()
+rooms.imports ??= new Map()
 rooms.setups ??= new Map()
 rooms.sweeps ??= new Map()
-const { queue, live, editors, positions, empty, owners, setups, sweeps } = rooms
+const { queue, live, editors, positions, empty, owners, imports, setups, sweeps } = rooms
+
+function releaseOwner(room: RoomKey, presence: Presence) {
+  if (!queue.has(room) && !presence.has(room) && !imports.has(room)) owners.delete(room)
+}
 
 function legacyGeneration() {
   rooms.legacy ??= {}
@@ -361,12 +402,20 @@ export function drainLegacySummaries(presence: Presence) {
   generation.drain ??= Promise.all(queue.values()).then(() => {
     // Older modules hold this very WeakMap, even after their positions disappear.
     for (const seats of presence.values()) live.delete(seats)
+    rooms.legacy = {}
+    // An in-place import can resume compatible homes. Old closures stay on the stopped generation.
+    if (generation.activating) {
+      for (const home of setups.values()) {
+        if (home.generation === generation) home.generation = rooms.legacy
+        else home.stop()
+      }
+      return
+    }
     positions.clear()
     editors.clear()
     owners.clear()
     setups.clear()
     sweeps.clear()
-    rooms.legacy = {}
   })
   return generation.drain
 }
@@ -394,6 +443,7 @@ function createHome(
   presence: Presence,
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
+  summaryLog?: (room: RoomKey) => boolean,
 ) {
   const { directory } = ctx.location
   // The server registers its event sink after creating the draft handlers.
@@ -479,6 +529,7 @@ function createHome(
 
   // The room queue holds this check through the last write, including the receipt.
   async function load(room: RoomKey) {
+    if (summaryLog?.(room)) throw new Error("Summary migration requires the new protocol")
     const seats = presence.get(room)
     const position = positions.get(room)
     try {
@@ -575,6 +626,57 @@ function createHome(
 
   const storage = (room: RoomKey) => summaryStorage(ctx.storage, room, directory)
 
+  function requireLog(room: RoomKey) {
+    if (!summaryLog?.(room)) throw new Error("Summary log disabled")
+  }
+
+  function importRoom(room: RoomKey) {
+    // Migration releases our queue tail while the other rooms drain. The setup can change in that gap.
+    async function verifyHome() {
+      if (!installed() || (await home.locate(room)) !== directory || !installed())
+        throw new HomeError("Summary home changed")
+      requireLog(room)
+    }
+    const guarded = summaryStorage(
+      {
+        async get(key) {
+          await verifyHome()
+          return ctx.storage.get(key)
+        },
+        async set(key, value) {
+          await verifyHome()
+          return ctx.storage.set(key, value)
+        },
+      },
+      room,
+      directory,
+    )
+    home.generation.activating = true
+    editors.delete(room)
+    const pending = guarded.migrate(randomUUID(), presence).finally(() => {
+      imports.delete(room)
+      releaseOwner(room, presence)
+    })
+    imports.set(room, pending)
+    return { pending }
+  }
+
+  async function activate(room: RoomKey) {
+    requireLog(room)
+    const pending = imports.get(room)
+    if (pending) return { pending }
+    const source = (await ctx.storage.get(current(room))) as { log?: { streamID?: string } } | undefined
+    if (!installed()) throw replaced
+    if (source !== undefined) {
+      if (source?.log?.streamID && "format" in source.log && "sourceDigest" in source.log) return
+      return importRoom(room)
+    }
+    const prefix = `summary-v2/${encodeURIComponent(room)}/`
+    const staged = await ctx.storage.scan({ prefix, limit: 1 })
+    if (!installed()) throw replaced
+    if (!staged.entries.length) await storage(room).initialize(randomUUID())
+  }
+
   async function begin(room: RoomKey) {
     const transaction = await storage(room).begin()
     if (!installed()) throw replaced
@@ -656,12 +758,43 @@ function createHome(
     return { status: "record", proof: staged.record } as const
   }
 
+  function read({ room, head, checkpoint }: Generation): SummaryRead {
+    const { lifetime, members } = stamp(room).at
+    if (!installed()) throw replaced
+    const open = positions.get(room)?.open
+    const editors = open?.draftID === head.draftID ? members.filter((m) => open.editors.has(m)) : []
+    const summary = head.draftID ? { draftID: head.draftID, ...new SharedText(head.log).view, editors } : null
+    return { protocol: "v2", room, lifetime, members, summary, cursor: cursor(head), floor: cursor(checkpoint) }
+  }
+
+  async function logged(method: Method, request: Request & { after?: SummaryCursor }, seat: Seat) {
+    const { room } = request
+    requireLog(room)
+    if (method === "send") return "draft_sent" as const
+    if (method === "catchUp") {
+      const { current } = await begin(room)
+      const state = read(current)
+      if (state.members.length && !state.members.includes(seat.member)) return "not_member" as const
+      if (!state.members.length && !state.summary) return "draft_sent" as const
+      if (!request.after) throw new Error("Missing replay cursor")
+      return replay(state, current.suffix, request.after)
+    }
+    const result = await commit({ ...request, method, protocol: "v2" } as CommitRequest, seat)
+    if (typeof result === "string") return result
+    if ("read" in result) return result.read
+    if (result.historical) return result
+    if (!installed()) throw replaced
+    if (!stamp(room).at.members.includes(seat.member)) return "not_member" as const
+    return result.reply
+  }
+
   async function commit(request: CommitRequest, seat: Seat) {
     const { room } = request
     const tx = admission(room, seat, await begin(room))
     if (typeof tx === "string") return tx
     const { current, members, lifetime, position, saveRecord } = tx
-    let { head } = current
+    let state = current
+    const { head } = current
     const { send } = head
     if (
       request.method === "open" &&
@@ -670,10 +803,10 @@ function createHome(
       const record = createRecord(current, seat.member, lifetime, request.protocol)
       const retry: Evidence = { highest: {}, recent: [], horizon: 0 }
       if (send && "freeze" in send) retry.pin = { freeze: send.freeze, status: send.status }
-      const saved = await saveRecord(record, retry)
-      head = saved.head
+      state = await saveRecord(record, retry)
+      if (!installed()) throw replaced
     }
-    const { draftID } = head
+    const { draftID } = state.head
     if (!draftID) return "draft_sent" as const
     if (position.open?.draftID !== draftID) {
       const editors = new WeakSet<Member>()
@@ -688,8 +821,11 @@ function createHome(
     const active = (member: Member) => opened.has(member)
     if (request.method === "open") {
       opened.add(seat.member)
-      const editors = roster(presence, room, now()).filter(active)
-      return { reply: { draftID, ...new SharedText(head.log).view, editors } }
+      const snapshot = read(state)
+      if (!snapshot.summary || !snapshot.members.includes(seat.member)) return "not_member" as const
+      const last = state.retry.highestV2?.[seat.member.memberID] ?? -1
+      const nextSeq = last === Number.MAX_SAFE_INTEGER ? null : last + 1
+      return { reply: snapshot.summary, record: undefined, read: { ...snapshot, nextSeq } }
     }
 
     const staged = stageDecision(current, seat, lifetime, request, members.filter(active))
@@ -734,6 +870,7 @@ function createHome(
     const position = positions.get(room)
     if (notify) await notify({ room, ...at })
     if (!installed() || positions.get(room) !== position) return
+    if (summaryLog?.(room)) return
     const ids = editors.get(room)
     if (!ids) return
     const members = active(room, at.members)
@@ -761,7 +898,15 @@ function createHome(
       }
     },
     directory,
+    generation: legacyGeneration(),
     installed,
+    activate,
+    requireLog,
+    logged,
+    async snapshotLog(room: RoomKey) {
+      requireLog(room)
+      return read((await begin(room)).current)
+    },
     ready,
     act,
     prune,
@@ -805,16 +950,17 @@ export function summaryDrafts(
   presence: Presence,
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
+  summaryLog?: (room: RoomKey) => boolean,
 ) {
   const generation = legacyGeneration()
   if (generation.drain) throw new Error("Summary service stopped")
-  const setup = createHome(ctx, presence, now, emit)
+  const setup = createHome(ctx, presence, now, emit, summaryLog)
   const { directory } = setup
   setups.get(directory)?.stop()
   setups.set(directory, setup)
 
   async function route<T>(room: RoomKey, run: (home: Home) => Promise<T>, caller: string = directory) {
-    if (generation.drain) throw new Error("Summary service stopped")
+    if (setup.generation.drain) throw new Error("Summary service stopped")
     try {
       return await serial(room, async () => {
         for (;;) {
@@ -837,20 +983,35 @@ export function summaryDrafts(
         }
       })
     } finally {
-      if (!queue.has(room) && !presence.has(room)) owners.delete(room)
+      releaseOwner(room, presence)
     }
   }
 
-  async function inspect(caller: Credentials, input: Inquiry) {
+  async function activate(room: RoomKey) {
+    const activation = await route(room, (home) => home.activate(room))
+    if (activation) await activation.pending
+  }
+
+  async function inspect(caller: Credentials, input: Inquiry, logged = false) {
     const seat = authenticate(presence, caller, now())
     if (!seat) return "not_member" as const
     if (!setup.installed()) throw new Error("Summary service stopped")
     const { room } = caller
     const query = structuredClone(input)
-    return route(room, (home) => home.inspect(room, seat, query))
+    return route(room, (home) => {
+      if (logged) home.requireLog(room)
+      return home.inspect(room, seat, query)
+    })
   }
 
   return {
+    activate,
+    snapshotLog: (room: RoomKey) => route(room, (home) => home.snapshotLog(room)),
+    query(method: "resolve" | "outcome", input: unknown) {
+      const caller = input as Credentials & { protocol: string; key: SummaryKey | string; request: Original }
+      if (caller.protocol !== "v2") return "invalid_update" as const
+      return inspect(caller, method === "resolve" ? { request: caller.request } : { key: caller.key }, true)
+    },
     outcome: (caller: Credentials, key: SummaryKey | string) => inspect(caller, { key }),
     resolve: (caller: Credentials, request: Original) => inspect(caller, { request }),
     async act(method: Method, input: unknown) {
@@ -858,6 +1019,11 @@ export function summaryDrafts(
       const seat = authenticate(presence, request, now())
       if (!seat) return "not_member" as const
       if (!setup.installed()) throw new Error("Summary service stopped")
+      if ("protocol" in request && request.protocol === "v2") {
+        const copy = structuredClone(request)
+        if (method === "open") await activate(request.room)
+        return route(request.room, (home) => home.logged(method, copy, seat))
+      }
       return route(request.room, (home) => home.act(method, request, seat))
     },
     async commit(input: CommitRequest) {
@@ -886,21 +1052,21 @@ export function summaryDrafts(
     stop: setup.stop,
     async prune(room: RoomKey, notify?: Notify) {
       if (setup.forwarding(room)) return setup.prune(room, notify)
-      if (generation.drain) return
+      if (setup.generation.drain) return
       const owner = owners.get(room)
       if (owner) setups.get(owner)?.stamp(room)
       return route(room, (home) => (notify && home !== setup ? home.forward(room) : home.prune(room, notify)))
     },
     own(announce: (room: RoomKey) => Promise<void>) {
       setup.ready?.resolve()
-      if (generation.drain || !setup.installed()) return
+      if (!setup.installed()) return
       sweeps.set(directory, announce)
     },
     sweep(room: RoomKey) {
-      if (generation.drain || !setup.installed()) return
+      if (setup.generation.drain || !setup.installed()) return
       const owner = owners.get(room)
       if (owner && !setups.has(owner)) {
-        if (!queue.has(room) && !presence.has(room)) owners.delete(room)
+        releaseOwner(room, presence)
         return
       }
       if (owner) setups.get(owner)?.stamp(room)

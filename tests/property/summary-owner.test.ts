@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { beat, expire } from "../../src/presence.ts"
+import { serial } from "../../src/summary-draft.ts"
 import { isolatedRoom } from "./support/isolated-room.ts"
 import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 import { records } from "./support/summary-records.ts"
@@ -357,4 +358,50 @@ test("home changes after a worktree move only when the last heartbeat expires", 
   expect(await other.drafts.snapshot(room)).toMatchObject({ order: 1, members: [{ name: "Ada" }] })
   expect(other.io).toContain(`summary/${room}/`)
   expect(home.io).toEqual([])
+})
+
+test("home registering during migration still announces a forwarded join after the drain", async () => {
+  const room = freshRoom()
+  const remote = freshRoom()
+  let enabled = false
+  const caller = await startRoom(0, undefined, "A", undefined, {
+    summaryLog: (id) => enabled && id === room,
+    directoryFor: (id) => (id === remote ? "B" : "A"),
+  })
+  const ready = Promise.withResolvers<void>()
+  const register = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const starting = startRoom(0, undefined, "B", undefined, {
+    registering: () => {
+      ready.resolve()
+      return register.promise
+    },
+  })
+  try {
+    const ada = await caller.join(room, "Ada")
+    await caller.call("open", ada)
+    await ready.promise
+    const held = serial(freshRoom(), () => release.promise)
+    enabled = true
+    const opening = caller.call("open", { ...ada, protocol: "v2" })
+    await registry().queue.get(room)
+    await expect(caller.snapshot(room)).rejects.toThrow("stopped")
+    register.resolve()
+    const home = await starting
+    release.resolve()
+    await held
+    await opening
+    const bo = await caller.join(remote, "Bo")
+    expect(home.events).toContainEqual({
+      name: "presence",
+      data: { room: remote, members: bo.members, lifetime: bo.lifetime, order: bo.order },
+    })
+    await caller.leave(bo)
+    await caller.leave(ada)
+  } finally {
+    release.resolve()
+    register.resolve()
+    await (await starting).stop()
+    await caller.stop()
+  }
 })
