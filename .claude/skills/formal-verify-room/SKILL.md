@@ -11,12 +11,12 @@ description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use
 ## Run it
 
 ```sh
-tla/check.sh          # everything: 11 passing runs, then 49 mutants that must fail
+tla/check.sh          # everything: 11 passing runs, then 50 mutants that must fail
 tla/check.sh spec     # only the passing runs
 tla/check.sh mutant   # only the mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 16 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
+Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 17 mutants check retry evidence. The other four runs and 22 mutants are the summary and lifetime specs.
 
 It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
 
@@ -46,7 +46,7 @@ The retry model uses two seats, two drafts and up to four requests. Each seat ca
 
 | Config                | Record / reply limits | Distinct states | Depth |
 | --------------------- | --------------------- | --------------- | ----- |
-| `RetryEvidence21.cfg` | 2 / 1                 | 341,951         | 17    |
+| `RetryEvidence21.cfg` | 2 / 1                 | 350,219         | 17    |
 | `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
 
 If a count changes and you did not mean to change the model, find out why before you trust the pass.
@@ -82,7 +82,7 @@ Two constants switch parts of the model on, so each config pays only for what it
 - `UniqueDecision`, `IdentityBinding` and `NoSeatAlias` check one decision per key, its stored identity and the seat that receives a retry result.
 - `FingerprintBinding` checks changed inputs for conflict. An identical retry gets the original reply while retained and historical proof after reply eviction if other evidence survives.
 - `LookupAgreement` compares tuple and ID lookups with records, replies and the latest Send pin derived from durable history.
-- `HorizonCorrect` checks the oldest remaining reply's log length after eviction, monotonicity within a draft and refusal at or below that length. `NoFalseRefusal` catches premature expiry and stale refusals.
+- `HorizonCorrect` checks the oldest remaining reply's log length after eviction, monotonicity within a draft and rejection of bases below the horizon. `NoFalseRefusal` catches premature expiry and stale refusals at or above the horizon.
 - `ReloadPreservesEvidence` checks memory and ceilings after recovery. `LostReplyDurable` checks that dropping an RPC reply preserves the stored effect and evidence.
 - `ResolveAgreement` checks proof before fencing and unknown results with a barrier. A miss alone cannot authorize resubmission. Replay must cover the interval from before dispatch through the barrier and exclude the key. `FenceIrreversible` forbids both a fence and a successful edit for the same key.
 
@@ -131,7 +131,7 @@ A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped i
 
 The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (restart after a lost ack keeps the pre-save view and drops the saved edit → `RestartPreservesA`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`), `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`), `EditLogMutantPresenceVersion.cfg` (presence advances the version → `CheckpointFloor`) and `EditLogMutantDuplicateDelta.cfg` (a retry of a held delta is appended again → `Complete`).
 
-For retry failures, match the config in `tla/check.sh` to its override in `RetryEvidenceMutant.tla`. The delayed edit after a fence uses the 1/2 window so its base can still exceed the horizon after eviction.
+`StaleAtHorizon` rejects the oldest allowed base after eviction. `NoFalseRefusal` must catch it.
 
 ## Coverage record
 

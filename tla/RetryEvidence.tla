@@ -23,6 +23,7 @@ CheckExpired(st, k) == k.seq <= st.ceilings[k.seat]
 CanFence(st, k) == k.seq > st.ceilings[k.seat]
 FenceCeilings(cs, k) == [cs EXCEPT ![k.seat] = k.seq]
 NextHorizon(rs) == rs[1].ver
+Stale(b, horizon) == b < horizon
 KeepSuffix(s) == Trim(s, RecordCap)
 FailedSaveState(cur, nxt) == cur
 ReloadMem(durable, current, lostAck) == durable
@@ -100,7 +101,7 @@ Submit(k) ==
      ELSE IF ~Writable(k) THEN ReadOnly([status |-> "draft_sent", key |-> k])
      ELSE IF CheckExpired(mem, k) THEN ReadOnly([status |-> "request_expired", key |-> k])
      ELSE \/ \E b \in 0..mem.version :
-               Admit(k, Input(k, "update", b), IF mem.evicted /\ b <= mem.horizon THEN "stale_base" ELSE "ok")
+               Admit(k, Input(k, "update", b), IF mem.evicted /\ Stale(b, mem.horizon) THEN "stale_base" ELSE "ok")
           \/ mem.version > 0 /\ Admit(k, Input(k, "send", mem.version), "freeze")
 
 ReplayExcludes(k, start, cursor) ==
@@ -174,14 +175,14 @@ NoFalseRefusal ==
   /\ lastReply.status = "draft_sent" => ~Writable(lastReply.key) /\ ExpectedOutcome(lastReply.key).proof = {}
   /\ Len(Active) > 0 =>
        LET e == Active[Len(Active)] IN e.kind = "stale_base" =>
-         Len(Active) > ReplyCap+1 /\ e.fp.base <= Horizon(SubSeq(Active,1,Len(Active)-1))
+         Len(Active) > ReplyCap+1 /\ e.fp.base < Horizon(SubSeq(Active,1,Len(Active)-1))
 HorizonCorrect ==
   /\ store.evicted = (Len(Active) > ReplyCap) /\ store.horizon = Horizon(Active)
   /\ Len(Active) > ReplyCap =>
        LET prior == Horizon(SubSeq(Active,1,Len(Active)-1))
            e == Active[Len(Active)]
        IN /\ store.horizon = store.replies[1].ver /\ store.horizon >= prior
-          /\ (Len(Active) > ReplyCap+1 /\ e.kind = "ok" => e.fp.base > prior)
+          /\ (Len(Active) > ReplyCap+1 /\ e.kind = "ok" => e.fp.base >= prior)
 LookupAgreement ==
   ~uncertain => \A k \in Key :
     LET want == ExpectedOutcome(k)
