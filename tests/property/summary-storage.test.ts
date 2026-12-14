@@ -141,3 +141,109 @@ test(
       .run(),
   15000,
 )
+
+const migrationEdit = gs.record({
+  insert: gs.sampledFrom(["A", "日", "🦊", "e\u0301"]),
+  replace: gs.booleans(),
+  sequenced: gs.booleans(),
+})
+
+test("migration keeps each prefix, retry hash and first edit across interrupted activation (seed 51629)", () =>
+  new hegel.Hegel(async (tc) => {
+    const edits = tc.draw(gs.arrays(migrationEdit, { maxSize: 8 }), "edits")
+    const legacy = tc.draw(gs.integers({ minValue: 0, maxValue: edits.length }), "old prefix")
+    const stopAfter = tc.draw(gs.sampledFrom(["source", "slot", "verify", "recheck", "marker", "readback"]), "stop")
+    const room = freshRoom()
+    const { storage, stop } = await startRoom(0)
+    try {
+      const source = `summary/${room}/`
+      const seat = join(new Map(), room, "Ada", 0)
+      const doc = new SharedText()
+      let log: TextUpdate[] = []
+      for (const [i, { insert, replace, sequenced }] of edits.entries()) {
+        const { text, version } = doc.view
+        const diff = { start: replace ? 0 : text.length, remove: replace ? text.length : 0, insert }
+        const next = doc.append(log, seat, { version, diff, ...(i >= legacy && sequenced && { seq: i }) })
+        if (!next) throw new Error("Expected a delta")
+        log = next
+      }
+      const old = log.map((entry, i) =>
+        i < legacy && entry.request ? { version: entry.request, update: entry.update } : entry,
+      )
+      await storage.set(source, { draftID: "draft", log: old })
+      const { get, set } = storage
+      let writes = 0
+      let interrupted = false
+      function interrupt(step: string) {
+        if (step !== stopAfter || interrupted) return
+        interrupted = true
+        throw new Error("interrupted")
+      }
+      storage.get = async (key) => {
+        const value = await get(key)
+        if (key === source) interrupt(["source", "recheck", "readback"][writes])
+        else if (writes === 1 && value) interrupt("verify")
+        return value
+      }
+      storage.set = async (key, value) => {
+        await set(key, JSON.parse(JSON.stringify(value)))
+        writes++
+        interrupt(key === source ? "marker" : "slot")
+      }
+      const open = () => summaryStorage(storage, room, "home")
+      await expect(open().migrate("stream", new Map())).rejects.toThrow("interrupted")
+      const prepared = writes > 0
+      const saved = await open().migrate("restart", new Map())
+      expect(writes).toBe(2)
+      expect(saved.streamID).toBe(prepared ? "stream" : "restart")
+      expect(saved.generation).toBe(0)
+      expect(saved.suffix).toEqual([])
+      expect(saved.head).toEqual(saved.checkpoint)
+      expect(saved.head).toMatchObject({
+        draftID: "draft",
+        offset: 0,
+        order: 0,
+        count: log.length,
+        version: doc.view.version,
+      })
+      expect(saved.head.log).toEqual(log)
+
+      const { version, text } = doc.view
+      const diff = { start: text.length, remove: 0, insert: "!" }
+      const change = { version, diff }
+      const expected = new SharedText(old)
+      const next = expected.append(old, seat, change)
+      if (!next) throw new Error("Expected a first edit")
+      const imported = new SharedText(saved.head.log)
+      const delta = imported.append(saved.head.log, seat, change)?.at(-1)
+      expect(delta).toEqual(next.at(-1))
+      if (!delta) throw new Error("Missing edit")
+      const { first } = records(room)
+      const record = {
+        ...first,
+        streamID: saved.streamID,
+        draftID: "draft",
+        offset: 1,
+        writer: seat.member,
+        seat: seat.member.memberID,
+        fingerprint: delta.request ?? null,
+        previousVersion: version,
+        base: version,
+        version: delta.version,
+        count: next.length,
+        ranges: [diff],
+        delta,
+        result: { committedVersion: next.length },
+      }
+      await open().append([record], saved.retry)
+      const restarted = await open().migrate("other", new Map())
+      expect(restarted).toEqual(await open().read())
+      expect(restarted.head).toMatchObject({ offset: 1, order: 1, version: expected.view.version })
+      expect(new SharedText(restarted.head.log).view).toEqual(new SharedText(next).view)
+      expect(writes).toBe(3)
+    } finally {
+      await stop()
+    }
+  })
+    .settings({ seed: 51629 })
+    .run())

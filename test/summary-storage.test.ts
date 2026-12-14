@@ -14,8 +14,8 @@ import { records } from "../tests/property/support/summary-records.ts"
 
 const marker = { log: { format: 2 } }
 
-async function draft() {
-  const server = await startRoom(0)
+async function draft(prompt?: () => Promise<void>) {
+  const server = await startRoom(0, prompt)
   const room = `${freshRoom()}/draft %`
   const seat = await server.join(room)
   const { draftID } = (await server.call("open", seat)) as Summary
@@ -24,6 +24,7 @@ async function draft() {
   const a = await write("", "A", 0)
   return {
     ...server,
+    presence: Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Presence,
     room,
     seat,
     a,
@@ -361,4 +362,161 @@ test("a broken edit or Send link cannot advance either slot", async () => {
     await expect(store.append(invalid, retry)).rejects.toThrow()
     expect([...d.storage.data]).toEqual(before)
   }
+})
+
+// Recorded with df5b9a6. Each version is the request hash for a single edit.
+const oldLog = [
+  {
+    version: "a2672791ce4ef0f9b87b604f6757e0d6159117bf48fe0f05ec2fefa20879ef1f",
+    update: "AQGFv764BQAEAQR0ZXh0BUHwn6aKAA==",
+  },
+  {
+    version: "88432614365701261897169384bd7e009696f146e572b398138c11e15667db6a",
+    update: "AQGFv764BQPEhb++uAUAhb++uAUBAUIBhb++uAUBAAE=",
+  },
+  {
+    version: "fa42a4c8aa0e38f2961b89e80f228d603d4166eab6df46c46c6fb68bcb88c7ab",
+    update: "AAGFv764BQEAAw==",
+  },
+]
+
+test("migration of df5b9a6 keeps request hashes and derives every snapshot version", async () => {
+  await using d = await draft()
+  await d.storage.set(d.key, { draftID: "original", log: oldLog })
+  const store = summaryStorage(d.storage, d.room, "home")
+  const { head } = await store.migrate("stream", d.presence)
+  expect(head).toMatchObject({ draftID: "original", count: 3, version: new SharedText(oldLog).view.version })
+  for (const [i, { update, version: request }] of oldLog.entries()) {
+    const { version, text } = new SharedText(oldLog.slice(0, i + 1)).view
+    expect(text).toBe(["A🦊", "B🦊", "B"][i])
+    expect(head.log[i]).toEqual({ version, request, update })
+  }
+  const seat = join(new Map(), d.room, "Ada", 0)
+  const original = { ...seat, member: { ...seat.member, memberID: "former" } }
+  const doc = new SharedText(head.log)
+  const duplicate = { version: "", diff: { start: 0, remove: 0, insert: "A🦊" } }
+  expect(doc.append(head.log, original, duplicate)).toBe(head.log)
+  expect(doc.view.text).toBe("B")
+})
+
+test("migration of #87 preserves the retry window, ceiling, horizon, original labels and hashes", async () => {
+  await using d = await draft()
+  const { draftID, version } = d.a
+  for (let seq = 0; seq <= 64; seq++) {
+    await d.call("update", {
+      ...d.seat,
+      draftID,
+      version,
+      seq,
+      requestID: "original",
+      expectedVersion: seq === 64 ? "" : version,
+      diff: { start: 1, remove: 0, insert: seq === 63 ? "B" : "" },
+    })
+  }
+  const source = await d.storage.get(d.key)
+  const store = summaryStorage(d.storage, d.room, "home")
+  const saved = await store.migrate("stream", d.presence)
+  expect(saved.sourceDigest).toBe(createHash("sha256").update(JSON.stringify(source)).digest("hex"))
+  expect(source).toEqual({ draftID, log: saved.head.log, ...saved.retry })
+  expect(saved.retry.highest).toEqual({ [d.seat.memberID]: 64 })
+  expect(saved.retry.horizon).toBe(1)
+  expect(saved.retry.recent).toHaveLength(64)
+  expect(saved.retry.recent.at(-1)).toMatchObject({ seq: 64, requestID: "original", committedVersion: null })
+  expect(saved.head.log).toHaveLength(2)
+  expect(saved.head.log[0].request).toBeString()
+  expect(saved.head.log[1].request).toBeUndefined()
+  expect(await store.read()).toEqual(saved)
+  await d.reload()
+  await expect(d.append()).rejects.toThrow(/migration/)
+})
+
+test.each(["absent", "different", "matching"])("migration of a sent draft with receipt %s", async (receipt) => {
+  let prompts = 0
+  await using d = await draft(async () => {
+    prompts++
+  })
+  const { draftID, text, update, version, editors } = d.a
+  const sent = { draftID, text, update, version, sentBy: editors[0] }
+  await d.call("send", { ...d.seat, draftID })
+  const key = `sent/${encodeURIComponent(d.room)}/${draftID}`
+  if (receipt === "absent") await d.storage.remove(key)
+  if (receipt === "different") await d.storage.set(key, { sentBy: sent.sentBy, text: "B" })
+  const store = summaryStorage(d.storage, d.room, "home")
+  const saved = await store.migrate("stream", d.presence)
+  expect(saved.head.send).toEqual({ status: receipt === "matching" ? "delivered" : "attempted", legacy: sent, text })
+  expect(await store.read()).toEqual(saved)
+  expect(prompts).toBe(1)
+})
+
+test("migration refuses divergence before marking and after restart, without exposing the prepared draft", async () => {
+  await using d = await draft()
+  const store = summaryStorage(d.storage, d.room, "home")
+  const original = await d.storage.get(d.key)
+  const { set } = d.storage
+  const changed = { draftID: d.a.draftID, log: oldLog }
+  d.storage.set = async (key, value) => {
+    await set(key, value)
+    if (key !== d.key) await set(d.key, changed)
+  }
+  await expect(store.migrate("stream", d.presence)).rejects.toThrow()
+  expect(await d.storage.get(d.key)).toEqual(changed)
+  const before = structuredClone([...d.storage.data])
+  await expect(store.read()).rejects.toThrow()
+  await expect(store.append([records(d.room).first], retry)).rejects.toThrow()
+  await expect(store.migrate("new", d.presence)).rejects.toThrow()
+  expect([...d.storage.data]).toEqual(before)
+  if (!original) throw new Error("Missing draft")
+  await set(d.key, original)
+  expect((await store.migrate("new", d.presence)).streamID).toBe("stream")
+})
+
+test("migration repairs only a torn marker tied to a verified import", async () => {
+  await using d = await draft()
+  const store = summaryStorage(d.storage, d.room, "home")
+  const { set } = d.storage
+  d.storage.set = async (key, value) => {
+    if (key === d.key && value && typeof value === "object" && "log" in value) {
+      const { sourceDigest } = value.log as { sourceDigest: string }
+      return set(key, { log: { format: 2, sourceDigest } })
+    }
+    await set(key, value)
+  }
+  await expect(store.migrate("stream", d.presence)).rejects.toThrow()
+  d.storage.set = set
+  const torn = await d.storage.get(d.key)
+  const slot = `summary-v2/${encodeURIComponent(d.room)}/0`
+  const saved = await d.storage.get(slot)
+  if (!torn || !saved) throw new Error("Missing preparation")
+  for (const value of [marker, { log: { sourceDigest: "other" } }, { log: { format: 3 } }]) {
+    await set(d.key, value)
+    await expect(store.migrate("other", d.presence)).rejects.toThrow()
+    expect(await d.storage.get(d.key)).toEqual(value)
+  }
+  await set(d.key, torn)
+  await set(slot, { schema: 2 })
+  await expect(store.migrate("other", d.presence)).rejects.toThrow()
+  expect(await d.storage.get(d.key)).toEqual(torn)
+  await set(slot, saved)
+  const active = await store.migrate("other", d.presence)
+  expect(saved).toEqual(await store.read())
+  if (!active.sourceDigest) throw new Error("Missing source digest")
+  expect(await d.storage.get(d.key)).toEqual({
+    log: { format: 2, sourceDigest: active.sourceDigest, streamID: "stream" },
+  })
+})
+
+test("migration stops on unreadable data before either write", async () => {
+  await using d = await draft()
+  const store = summaryStorage(d.storage, d.room, "home")
+  const { get } = d.storage
+  const before = structuredClone([...d.storage.data])
+  for (const bad of [d.slot, d.key]) {
+    d.storage.get = async (key) => (key === bad ? JSON.parse("{") : get(key))
+    await expect(store.migrate("stream", d.presence)).rejects.toThrow(SyntaxError)
+    expect([...d.storage.data]).toEqual(before)
+  }
+  d.storage.get = get
+  await d.storage.set(d.key, { draftID: "draft", log: oldLog.slice(1) })
+  await expect(store.migrate("stream", d.presence)).rejects.toThrow()
+  expect([...d.storage.data.keys()]).toEqual([d.key])
 })
