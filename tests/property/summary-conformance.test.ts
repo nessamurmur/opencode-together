@@ -24,6 +24,7 @@ import {
   type Op,
   type Stamp,
 } from "./support/lifetime-model.ts"
+import { migrationTrace } from "./support/migration-trace.ts"
 import { replayRoom } from "./support/replay-room.ts"
 import { freshPlugin, freshRoom, startRoom } from "./support/room.ts"
 
@@ -730,3 +731,6 @@ test("handler trace checks stored decisions and restart replay (seed 83921)", ()
   })
     .settings({ seed: 83921 })
     .run())
+
+test("migration trace separates duplicate legacy labels from typed requests after restart (seed 77123)", () =>
+  new hegel.Hegel(migrationTrace).settings({ seed: 77123 }).run())
