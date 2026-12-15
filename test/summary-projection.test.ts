@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test"
 import { type Summary, type SummaryRead, summaryRequestID } from "../src/rpc.ts"
+import { decodeSummary } from "../src/summary-ot.ts"
+import { replayRoom } from "../tests/property/support/replay-room.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
+
+test("live summary events in an opted-in room round-trip through the decoder", async () => {
+  await using server = await replayRoom()
+  const ada = await server.enter("Ada")
+  const { cursor } = await server.open(ada)
+  await server.call("update", server.edit(ada, cursor, 0, "A"))
+  const events = server.events.filter(({ name }) => name === "summary")
+  expect(events).toMatchObject([{ data: { summary: { editors: [{ name: "Ada" }] } } }, { data: { op: { seq: 1 } } }])
+  for (const { data } of events) {
+    const wire: unknown = JSON.parse(JSON.stringify(data))
+    expect<unknown>(decodeSummary("summary", server.room, wire)).toEqual(wire)
+  }
+})
 
 test("only listed rooms project the durable summary for terminal clients", async () => {
   const room = freshRoom()
@@ -46,7 +61,7 @@ test("only listed rooms project the durable summary for terminal clients", async
     expect(await call("update", b)).toMatchObject({ text: "AB", logged: true, replayed: false })
     expect(await call("update", b)).toMatchObject({ text: "AB", logged: true, replayed: true })
     expect(events).toMatchObject([
-      { name: "summary", data: { summary: { text: "AB", logged: true }, op: { seq: 1, ranges: [b.diff] } } },
+      { name: "summary", data: { summary: { text: "AB" }, op: { seq: 1, ranges: [b.diff] } } },
     ])
     const plain = await server.join(other, "Cy")
     const draft = (await call("open", plain)) as Summary

@@ -236,7 +236,7 @@ test.each(["with", "without"])("a missed Send %s a receipt locks editing on resy
   }
 })
 
-test("typing during resync stays copyable when the earlier Send is unconfirmed", async () => {
+test.each(["before", "during"])("typing %s resync stays copyable when the earlier Send is unconfirmed", async (at) => {
   const r = room()
   r.saved("Hello")
   await using screen = await testRender(r.render, { width: 56, height: 12 })
@@ -245,15 +245,31 @@ test("typing during resync stays copyable when the earlier Send is unconfirmed",
   if (!snapshot?.summary) throw new Error("Missing shared draft")
   const summary = { ...snapshot.summary, logged: true, sendUncertain: true } as const
   const reply = Promise.withResolvers<void>()
-  Object.assign(r.seat, { snapshot: () => reply.promise.then(() => ({ ...snapshot, summary })) })
-  r.summary.resync()
+  let writes = 0
+  Object.assign(r.seat, {
+    snapshot: () => reply.promise.then(() => ({ ...snapshot, summary })),
+    async update() {
+      writes++
+      throw { type: "draft_sent" }
+    },
+    async open() {
+      throw { type: "send_uncertain" }
+    },
+  })
+  if (at === "during") r.summary.resync()
   await screen.mockInput.typeText("!")
   await screen.flush()
   reply.resolve()
   await screen.flush()
+  if (at === "before") {
+    expect(screen.captureCharFrame()).toContain("Earlier Send unconfirmed")
+    r.summary.resync()
+    await screen.flush()
+  }
   expect(screen.captureCharFrame()).toContain("Earlier Send unconfirmed")
-  expect(screen.captureCharFrame()).toContain("!")
+  expect(screen.captureCharFrame()).toContain("!Hello")
   expect(r.field()).toBeUndefined()
+  expect(writes).toBe(at === "before" ? 1 : 0)
   expect(r.read()).toBe("Hello")
   expect(r.errors).toEqual([])
 })

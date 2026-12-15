@@ -608,7 +608,7 @@ async function trace(steps: Step[], fresh: boolean, note?: (message: string) => 
   let order = 2
   const summaryEvent = (editors: Member[], op?: SummaryOp) => ({
     name: "summary",
-    data: { room, lifetime, order: ++order, summary: { ...model.view, editors, logged: true }, ...(op && { op }) },
+    data: { room, lifetime, order: ++order, summary: { ...model.view, editors }, ...(op && { op }) },
   })
   expect(events.splice(0)).toEqual([summaryEvent([ada])])
 
