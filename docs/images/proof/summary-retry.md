@@ -2,7 +2,7 @@
 
 Linux, Bun 1.4.4, plugin source at `3d68c07`. The terminals use v1. A separate reader calls v2 catchUp from the empty draft cursor, leaves, then rejoins after a server restart. Only the room marked “listed” is included in `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS`.
 
-The test wraps the real plugin storage. After each write it reads the key back and applies the stored Yjs updates to recover the text. It throws once after saving A. A local proxy then closes Ada’s connections. No model provider is enabled. The recording skips the wait for the no-model notice to clear. Both terminals show the default draft locked after Send.
+The test wraps the real plugin storage. After each write it reads the key back and applies the stored Yjs updates to recover the text. It throws once after saving A. A local proxy then closes Ada’s connections. No model provider is enabled. Both terminals show the default draft locked after Send.
 
 These RPC excerpts omit credentials, repeated snapshots and routine heartbeats. Ada opened the editor with seat `4764d6f4` and kept it through reconnect and retry. Seat IDs are abbreviated. The first two updates have the same seat, draft, base and range. The second produces no storage write.
 
