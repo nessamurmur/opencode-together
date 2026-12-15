@@ -69,10 +69,10 @@ export function createDraft(
     const receipt = sent ?? (await seat.snapshot()).summary
     if (stopped) return
     if (!receipt) throw new Error("Could not find the shared draft.")
-    if (text === summary.text) {
+    if (receipt.sendUncertain || text === summary.text) {
       submitted = undefined
+      text = merge(summary.text, receipt.text, text)
       summary = receipt
-      text = summary.text
       note = undefined
       return
     }

@@ -796,7 +796,7 @@ function createHome(
     if (!members.length || !installed()) return
     const { draftID, version, text, update } = draft
     const editors = members.filter((member) => position.open?.editors.has(member))
-    const summary = { draftID, version, text, update, editors, logged: true as const }
+    const summary = { draftID, version, text, update, editors }
     await emit({ room, ...at, summary, ...(op && { op }) })
   }
 
