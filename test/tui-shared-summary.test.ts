@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SummaryEvent } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
 import { openSeat, type SeatRpc } from "../src/tui/seat.ts"
-import { createDraft, type DraftState, moveCursor } from "../src/tui/summary-diff.ts"
+import { createDraft, type DraftState, merge, moveCursor } from "../src/tui/summary-diff.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
 
 type Terminal = Awaited<ReturnType<typeof terminal>>
@@ -173,6 +173,100 @@ test("leaving the session drains queued typing before the old seat leaves", asyn
     expect(latest.summary?.text).toBe("AB")
     expect(latest.members.map((m) => m.name)).toEqual(["Bo"])
   })
+})
+
+test("switching sessions keeps queued typing when its first save fails", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const saved = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(async (...args) => {
+        const result = await update(...args)
+        saved.resolve()
+        await release.promise
+        return result
+      })
+      .mockRejectedValueOnce(new Error("transient disconnect"))
+    ada.draft.change("A")
+    await saved.promise
+    ada.draft.change("AB")
+    const leaving = ada.seat.stop()
+    release.resolve()
+    await leaving
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
+test("switching sessions keeps queued typing once when the server saved A but its reply was lost", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementation(async (...args) => {
+      const saved = await update(...args)
+      if (saved.text === "A") throw new Error("lost reply")
+      return saved
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
+test("a queued insertion stays in its word when both adjacent fragments repeat", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("ct.")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      const next = await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "black " } })
+      await bo.seat.update(draftID, { version: next.version, diff: { start: 8, remove: 1, insert: " at noon!" } })
+      return update(...args)
+    })
+    ada.draft.change("cat.")
+    ada.draft.change("chat.")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("black chat at noon!")
+  })
+})
+
+test("overlapping deletions leave the surviving copy alone", () => {
+  expect(merge("old cat, new cat.", "new cat.", "old , new cat.")).toBe("new cat.")
+  expect(merge("old cat, cat.", "cat.", "old , cat.")).toBe("cat.")
+})
+
+test("an insertion at the start of a replacement stays before it", () => {
+  expect(merge("cat, new cat.", "dog, new cat.", "a cat, new cat.")).toBe("a dog, new cat.")
+})
+
+test("a rejected paste does not block the corrected draft on leaving", async () => {
+  const initial = { draftID: "one", text: "", version: "", editors: [], update: "" }
+  const rejected = Promise.withResolvers<void>()
+  let saved = ""
+  const unexpected = (): never => {
+    throw new Error("Unexpected call")
+  }
+  const editor = createDraft(
+    {
+      open: unexpected,
+      send: unexpected,
+      snapshot: async () => ({ room: "room", members: [], messages: [], summary: initial }),
+      update: async (_, { diff }) => {
+        if (!diff || diff.insert.length > 65_536) throw Object.assign(new Error(), { type: "rpc.invalid_input" })
+        saved = diff.insert
+        return { ...initial, text: saved }
+      },
+    },
+    initial,
+    () => {},
+    () => rejected.resolve(),
+  )
+  editor.change("x".repeat(65_537))
+  await rejected.promise
+  editor.change("shortened draft")
+  await editor.stop()
+  expect(saved).toBe("shortened draft")
 })
 
 test("a queued insertion stays between two remote changes in one reply", async () => {

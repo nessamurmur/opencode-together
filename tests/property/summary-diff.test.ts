@@ -3,7 +3,7 @@ import * as hegel from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import { join } from "../../src/presence.ts"
 import { SharedText, type TextChange } from "../../src/shared-text.ts"
-import { createDraft, moveCursor } from "../../src/tui/summary-diff.ts"
+import { createDraft, merge, moveCursor } from "../../src/tui/summary-diff.ts"
 
 const unicode = gs.oneOf(gs.text({ codec: "utf-8", maxSize: 32 }), gs.sampledFrom(["🦊", "🦁", "e\u0301", "日", "\n"]))
 
@@ -94,4 +94,18 @@ test("separate remote edits keep the cursor inside the unchanged word", () =>
     const before = `(${word})`
     const after = `${prefix}[${word}]${suffix}`
     expect(moveCursor(before, after, offset + 1)).toBe(prefix.length + offset + 1)
+  }))
+
+test("a merge keeps every character both editors kept exactly once and in order", () =>
+  hegel.test((tc) => {
+    const fragment = gs.arrays(gs.sampledFrom(["a", "b", "🦊"]), { minSize: 1, maxSize: 6 })
+    const left = tc.draw(fragment, "left").join("")
+    const right = tc.draw(fragment, "right").join("")
+    const removed = tc.draw(gs.sampledFrom(["", "x", "日"]), "removed")
+    const insert = tc.draw(unicode, "insert")
+    const before = left + removed + right
+    const local = left + insert + right
+    const prefix = `${left} `
+    const suffix = ` ${right}`
+    expect(merge(`${before}.`, prefix + before + suffix, `${local}.`)).toBe(prefix + local + suffix)
   }))
