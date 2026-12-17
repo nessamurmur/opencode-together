@@ -2131,27 +2131,30 @@ function summaryRoom(session, option) {
   let seat, draft, receipt, sending, opening, refresh;
   let pending = Promise.resolve();
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
+  const locked = (value = draft) => !!(value?.sentBy || value?.sendUncertain);
   function draw() {
     const sender = draft?.sentBy;
+    const fixed = locked();
     if (draft)
-      heading.textContent = sender ? `Sent by ${sender.name}` : `Editing · ${draft.editors.map((m) => m.name).join(", ")}`;
+      heading.textContent = draft.sendUncertain ? "Earlier Send unconfirmed. Check the session. Read only." : sender ? `Sent by ${sender.name}` : `Editing · ${draft.editors.map((m) => m.name).join(", ")}`;
     note.hidden = !note.textContent;
-    input.readOnly = !draft || !!sender || sending;
-    send.hidden = !input.value || !!sender;
+    input.readOnly = !draft || fixed || !!sending;
+    send.hidden = !input.value || fixed;
     send.disabled = input.readOnly || !input.value.trim();
-    help.hidden = write.hidden = !draft || !!input.value;
-    hint.textContent = sender ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
+    help.hidden = write.hidden = !draft || fixed || !!input.value;
+    hint.textContent = fixed ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
   }
   async function sync() {
     while (seat) {
       const { draftID, version, text } = draft ?? {};
-      const target = opening && draft && !draft.sentBy ? text : input.value;
+      const target = opening && draft && !locked() ? text : input.value;
+      let base = target;
       let next;
       try {
         if (opening) {
           opening = false;
           next = await call("open");
-        } else if (!draft || draft.sentBy)
+        } else if (!draft || locked())
           break;
         else if (receipt)
           next = receipt;
@@ -2160,7 +2163,7 @@ function summaryRoom(session, option) {
         else if (refresh) {
           refresh = false;
           next = (await call("snapshot")).summary;
-          if (receipt || input.value !== target)
+          if (!next || receipt || !next.sendUncertain && input.value !== target)
             continue;
         } else if (sending) {
           next = await call("send", { draftID, expectedVersion: version });
@@ -2170,15 +2173,25 @@ function summaryRoom(session, option) {
         } else
           break;
       } catch (error) {
-        if (error.type !== "draft_sent")
+        if (error?.type === "send_uncertain") {
+          const summary = (await call("snapshot")).summary;
+          if (!summary)
+            throw error;
+          next = { ...summary, sendUncertain: true };
+          base = text ?? target;
+        } else if (error?.type === "draft_sent") {
+          next = receipt ?? (await call("snapshot")).summary;
+          if (!next)
+            throw error;
+          base = text ?? target;
+        } else
           throw error;
-        next = receipt ?? (await call("snapshot")).summary;
       }
-      if (sending && (next.text !== target || next.sentBy || next.draftID !== draftID)) {
+      if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
         sending = false;
         note.textContent = "The draft changed. Review it before sending.";
       }
-      if (draft && !draft.sentBy && (next.sentBy || next.draftID !== draftID) && input.value !== text) {
+      if (draft && !locked() && !next.sendUncertain && (next.sentBy || next.draftID !== draftID) && input.value !== text) {
         next = await call("open");
         const edit = diff(text, input.value);
         input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join(`
@@ -2186,11 +2199,11 @@ function summaryRoom(session, option) {
         note.textContent = "Your edit moved to a new draft.";
         refresh = true;
       } else
-        merge(input, target, next.text);
+        merge(input, base, next.text);
       draft = next;
-      if (draft.sentBy || draftID !== next.draftID)
+      if (locked() || draftID !== next.draftID)
         receipt = undefined;
-      if (draft.sentBy)
+      if (locked())
         note.textContent = "";
       draw();
     }
@@ -2216,7 +2229,7 @@ function summaryRoom(session, option) {
         return;
       }
       const insert = await summarize(session, option, messages);
-      if (seat && !draft.sentBy && draft.draftID === draftID && !input.value) {
+      if (seat && !locked() && draft.draftID === draftID && !input.value) {
         await call("update", { draftID, version, expectedVersion: version, diff: { start: 0, remove: 0, insert } });
         flush();
       }
@@ -2249,7 +2262,7 @@ function summaryRoom(session, option) {
       write.click();
   };
   const off = client.events.on("summary", ({ data }) => {
-    if (data.room !== room || data.summary.draftID !== draft?.draftID || draft.sentBy)
+    if (data.room !== room || data.summary.draftID !== draft?.draftID || locked())
       return;
     if (data.summary.sentBy)
       receipt = data.summary;
@@ -2261,7 +2274,7 @@ function summaryRoom(session, option) {
       async join(...args) {
         const joined = await client.join(...args);
         seat = { room, memberID: joined.memberID, secret: joined.secret };
-        if (draft && !draft.sentBy)
+        if (draft && !locked())
           opening = true;
         if (opening)
           flush();

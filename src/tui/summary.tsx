@@ -54,7 +54,7 @@ export function createSummary({
     })
     if (owner !== seat() || opening?.memberID !== memberID) return
     openedBy = memberID
-    if (draft()?.draftID === initial.draftID && !initial.sendUncertain) return active?.resync()
+    if (draft()?.draftID === initial.draftID) return active?.resync()
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
