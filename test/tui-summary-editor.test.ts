@@ -273,3 +273,132 @@ test.each(["before", "during"])("typing %s resync stays copyable when the earlie
   expect(r.read()).toBe("Hello")
   expect(r.errors).toEqual([])
 })
+
+test("revisiting the Summary tab after a seat change keeps late typing on an unconfirmed Send", async () => {
+  const id = freshRoom()
+  let enabled = false
+  const server = await startRoom(
+    0,
+    async () => {
+      throw new Error("lost prompt reply")
+    },
+    "home",
+    undefined,
+    { summaryLog: () => enabled },
+  )
+  try {
+    let reader = await server.join(id, "Ada")
+    const sender = await server.join(id, "Bo")
+    const { draftID, version } = (await server.call("open", reader)) as Snapshot
+    await server.call("update", {
+      ...sender,
+      draftID,
+      version,
+      diff: { start: 0, remove: 0, insert: "Hello" },
+    })
+
+    const fake = fakeClient({ reply: "Keep drafts." })
+    const errors: string[] = []
+    const ctx = {
+      client: fake.client,
+      options: {},
+      data: { session: { get() {} } },
+      keymap: { dispatch() {} },
+      ui: {
+        panel: { current() {}, open() {} },
+        toast: { show: ({ message }: { message: string }) => errors.push(message) },
+        router: { current: () => ({ type: "session", sessionID: id }) },
+        model: { current() {} },
+      },
+      theme: {
+        text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
+        background: { raised: { high: "#333333" } },
+      },
+    } as unknown as Plugin.Context
+
+    const unwrap = async <T>(call: Promise<unknown>): Promise<T> => {
+      const result = await call
+      if (result && typeof result === "object" && "type" in result && !("draftID" in result) && !("room" in result)) {
+        throw result
+      }
+      return result as T
+    }
+    const credentials = () => ({ room: id, memberID: reader.memberID, secret: reader.secret })
+    const seat: Partial<Seat> = {
+      get memberID() {
+        return reader.memberID
+      },
+      open: () => unwrap<Snapshot>(server.call("open", credentials())),
+      snapshot: () => server.snapshot(id),
+      update: (targetID, change) =>
+        unwrap<Snapshot>(server.call("update", { ...credentials(), draftID: targetID, ...change })),
+      send: (targetID, expectedVersion) =>
+        unwrap<Snapshot>(server.call("send", { ...credentials(), draftID: targetID, expectedVersion })),
+    }
+    let me = reader.memberID
+    const summary = createSummary({
+      ctx,
+      seat: () => seat as Seat,
+      name: () => "Ada",
+      location: async () => LOCATION,
+      select() {},
+      view: () => ({
+        status: "joined",
+        room: id,
+        me,
+        members: [ada, bo],
+        messages: [],
+      }),
+    })
+    let field: TextareaRenderable | undefined
+    const render = () =>
+      Summary({
+        ctx,
+        focused: true,
+        writing: false,
+        summarize: summary.sendSummary,
+        get draft() {
+          return summary.draft()
+        },
+        mount(editor) {
+          field = editor
+        },
+      })
+    {
+      await using screen = await testRender(render, { width: 56, height: 12 })
+      await summary.sendSummary("visit")
+      await screen.flush()
+      expect(errors).toEqual([])
+      expect(summary.draft()?.text).toBe("Hello")
+      expect(field).toBeDefined()
+
+      await expect(server.call("send", { ...sender, draftID })).rejects.toThrow("lost prompt reply")
+      enabled = true
+      await server.reload()
+      reader = await server.join(id, "Ada")
+      expect(reader.memberID).not.toBe(me)
+      me = reader.memberID
+
+      await screen.mockInput.typeText("!")
+      for (let i = 0; i < 50 && !summary.draft()?.sendUncertain; i++) await Bun.sleep(5)
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain("Earlier Send unconfirmed")
+      expect(screen.captureCharFrame()).toContain("!Hello")
+      expect(field).toBeUndefined()
+    }
+
+    await using revisit = await testRender(render, { width: 56, height: 12 })
+    await summary.sendSummary("visit")
+    await revisit.flush()
+    expect(revisit.captureCharFrame()).toContain("Earlier Send unconfirmed")
+    expect(revisit.captureCharFrame()).toContain("!Hello")
+    expect(summary.draft()?.text).toBe("!Hello")
+    expect(summary.draft()?.sendUncertain).toBe(true)
+    expect(field).toBeUndefined()
+    expect(errors).toEqual([])
+    await server.leave(reader)
+    await server.leave(sender)
+  } finally {
+    await server.stop()
+  }
+})

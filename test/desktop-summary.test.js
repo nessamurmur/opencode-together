@@ -3,7 +3,7 @@ import { createRoom } from "../src/desktop/room.js"
 import { summaryRoom } from "../src/desktop/summary.js"
 import { createPlugin } from "../src/server.ts"
 import { createDraft } from "../src/tui/summary-diff.ts"
-import { freshRoom } from "../tests/property/support/room.ts"
+import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 class Element {
   hidden = false
@@ -13,6 +13,7 @@ class Element {
   style = {}
   append(...children) {
     this.children = children
+    if (children.length === 1 && typeof children[0] === "string") this.textContent = children[0]
   }
   replaceChildren(...children) {
     for (const child of children) child.parentElement = this
@@ -323,4 +324,138 @@ test("holding Enter does not send a draft that appears after the first keypress"
     await Bun.sleep(0)
     expect(prompts).toEqual(["Room summary from Bo\nMeet tomorrow."])
   })
+})
+
+function serverRpc(server) {
+  const rpc = {
+    events: {
+      on() {
+        return () => {}
+      },
+    },
+  }
+  for (const name of ["join", "leave", "beat", "say", "snapshot", "open", "update", "send"]) {
+    rpc[name] = async (input) => {
+      const result = await server.call(name, input)
+      if (result && typeof result === "object" && "type" in result && !("draftID" in result) && !("room" in result)) {
+        throw Object.assign(new Error(result.type), result)
+      }
+      return result
+    }
+  }
+  return rpc
+}
+
+const settle = async (done) => {
+  for (let i = 0; i < 50 && !done(); i++) await Bun.sleep(5)
+}
+
+test("Desktop opens an interrupted Send read-only after opt-in and shows the saved text", async () => {
+  const room = freshRoom()
+  const location = { directory: "/project" }
+  let enabled = false
+  const server = await startRoom(
+    0,
+    async () => {
+      throw new Error("lost prompt reply")
+    },
+    location.directory,
+    undefined,
+    { summaryLog: () => enabled },
+  )
+  const prior = globalThis.document
+  globalThis.document = { createElement: () => new Element() }
+  const rpc = serverRpc(server)
+  const desktop = summaryRoom({ id: room, location, server: { client: { rpc: () => rpc } } })
+  const chat = createRoom({ rpc: desktop.rpc, room, location: { location }, name: "Bo" })
+  try {
+    const ada = await server.join(room, "Ada")
+    const { draftID, version } = await server.call("open", ada)
+    await server.call("update", { ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Hello" } })
+    await expect(server.call("send", { ...ada, draftID })).rejects.toThrow("lost prompt reply")
+    enabled = true
+    await server.reload()
+
+    chat.start()
+    const page = new Element()
+    desktop.visit(page)
+    const [heading, note] = page.children
+    const input = page.children.find((child) => child.ariaLabel === "Room summary")
+    const hint = page.children.at(-2)
+    const send = page.children.at(-1)
+    await settle(() => input.value === "Hello" && heading.textContent !== "Opening summary…")
+
+    expect(heading.textContent).toBe("Earlier Send unconfirmed. Check the session. Read only.")
+    expect(note.textContent).toBe("")
+    expect(input.value).toBe("Hello")
+    expect(input.readOnly).toBe(true)
+    expect(send.hidden).toBe(true)
+    expect(send.disabled).toBe(true)
+    expect(hint.textContent).toBe("")
+    await server.leave(ada)
+  } finally {
+    globalThis.document = prior
+    await desktop.stop()
+    await chat.stop()
+    await server.stop()
+  }
+})
+
+test("Desktop locks an already open draft read-only when snapshot resync reports an unconfirmed Send", async () => {
+  const room = freshRoom()
+  const location = { directory: "/project" }
+  let enabled = false
+  const server = await startRoom(
+    0,
+    async () => {
+      throw new Error("lost prompt reply")
+    },
+    location.directory,
+    undefined,
+    { summaryLog: () => enabled },
+  )
+  const prior = globalThis.document
+  globalThis.document = { createElement: () => new Element() }
+  const rpc = serverRpc(server)
+  const desktop = summaryRoom({ id: room, location, server: { client: { rpc: () => rpc } } })
+  const chat = createRoom({ rpc: desktop.rpc, room, location: { location }, name: "Bo" })
+  try {
+    const ada = await server.join(room, "Ada")
+    chat.start()
+    const page = new Element()
+    desktop.visit(page)
+    const [heading, note] = page.children
+    const input = page.children.find((child) => child.ariaLabel === "Room summary")
+    const hint = page.children.at(-2)
+    const send = page.children.at(-1)
+    await settle(() => heading.textContent.startsWith("Editing"))
+    expect(input.readOnly).toBeFalsy()
+
+    const { draftID, version } = (await server.snapshot(room)).summary
+    await server.call("update", { ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Hello" } })
+    await desktop.rpc.snapshot({ room })
+    await settle(() => input.value === "Hello")
+    expect(input.readOnly).toBeFalsy()
+
+    await expect(server.call("send", { ...ada, draftID })).rejects.toThrow("lost prompt reply")
+    enabled = true
+    await server.reload()
+
+    await desktop.rpc.snapshot({ room })
+    await settle(() => input.readOnly)
+
+    expect(heading.textContent).toBe("Earlier Send unconfirmed. Check the session. Read only.")
+    expect(note.textContent).toBe("")
+    expect(input.value).toBe("Hello")
+    expect(input.readOnly).toBe(true)
+    expect(send.hidden).toBe(true)
+    expect(send.disabled).toBe(true)
+    expect(hint.textContent).toBe("")
+    await server.leave(ada)
+  } finally {
+    globalThis.document = prior
+    await desktop.stop()
+    await chat.stop()
+    await server.stop()
+  }
 })
