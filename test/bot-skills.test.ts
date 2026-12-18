@@ -40,6 +40,39 @@ test("duplicate YAML keys cannot replace a saved skill", async () => {
   }
 })
 
+test("control characters in front matter cannot replace a saved skill", async () => {
+  const store = skills(dir)
+  await store.write("first-train", text)
+  for (const description of ["Timetable\u0001", '"Timetable\\x01"', "\u007fTimetable", "Timetable\u009f"]) {
+    const bad = `---\nname: first-train\ndescription: ${description}\n---\nLeave at ten.`
+    await expect(store.write("first-train", bad)).rejects.toThrow("control characters")
+    expect(await readFile(join(dir, "first-train", "SKILL.md"), "utf8")).toBe(text)
+    expect(await skills(dir).list()).toEqual({ skills: [parseSkill("first-train", text)], errors: [] })
+  }
+  // YAML permits a tab inside plain text.
+  expect(parseSkill("first-train", "---\nname: first-train\ndescription: Timetable\t9\n---\nLeave.").description).toBe(
+    "Timetable\t9",
+  )
+})
+
+test("flat dotted metadata keys are read while nested, duplicate or malformed keys are not", () => {
+  const fields = "name: first-train\ndescription: Timetable\n"
+  expect(parseSkill("first-train", `---\n${fields}meta.version: 2\n---\nLeave at nine.`)).toEqual({
+    name: "first-train",
+    description: "Timetable",
+    body: "Leave at nine.",
+  })
+  for (const extra of [
+    "meta.version: 1\nmeta.version: 2",
+    "meta.version:\n  nested: 2",
+    "meta.version: {nested: 2}",
+    "meta..version: 2",
+    ".meta: 2",
+    "meta.: 2",
+  ])
+    expect(() => parseSkill("first-train", `---\n${fields}${extra}\n---\nLeave at nine.`)).toThrow("unique YAML keys")
+})
+
 test("the loader reports bad files and still reads valid skills in name order", async () => {
   const store = skills(dir)
   for (const name of ["last", "first", "broken", "large"]) await store.write(name, text.replace("first-train", name))
