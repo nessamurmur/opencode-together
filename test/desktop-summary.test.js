@@ -366,6 +366,16 @@ test("Desktop opens an interrupted Send read-only after opt-in and shows the sav
   const prior = globalThis.document
   globalThis.document = { createElement: () => new Element() }
   const rpc = serverRpc(server)
+  let openErrors = 0
+  const open = rpc.open
+  rpc.open = async (input) => {
+    try {
+      return await open(input)
+    } catch (error) {
+      openErrors++
+      throw error
+    }
+  }
   const desktop = summaryRoom({ id: room, location, server: { client: { rpc: () => rpc } } })
   const chat = createRoom({ rpc: desktop.rpc, room, location: { location }, name: "Bo" })
   try {
@@ -385,6 +395,11 @@ test("Desktop opens an interrupted Send read-only after opt-in and shows the sav
     const send = page.children.at(-1)
     await settle(() => input.value === "Hello" && heading.textContent !== "Opening summary…")
 
+    expect(openErrors).toBe(0)
+    expect((await server.call("snapshot", { room, protocol: "v2" })).cursor).toMatchObject({
+      draftID,
+      sendStatus: "delivery_unknown",
+    })
     expect(heading.textContent).toBe("Earlier Send unconfirmed. Check the session. Read only.")
     expect(note.textContent).toBe("")
     expect(input.value).toBe("Hello")
@@ -401,7 +416,7 @@ test("Desktop opens an interrupted Send read-only after opt-in and shows the sav
   }
 })
 
-test("Desktop locks an already open draft read-only when snapshot resync reports an unconfirmed Send", async () => {
+test("Desktop locks an already open draft read-only when server reports delivery_unknown", async () => {
   const room = freshRoom()
   const location = { directory: "/project" }
   let enabled = false
@@ -441,6 +456,11 @@ test("Desktop locks an already open draft read-only when snapshot resync reports
     enabled = true
     await server.reload()
 
+    expect(await server.call("open", ada)).toMatchObject({ draftID, text: "Hello", logged: true, sendUncertain: true })
+    expect((await server.call("snapshot", { room, protocol: "v2" })).cursor).toMatchObject({
+      draftID,
+      sendStatus: "delivery_unknown",
+    })
     await desktop.rpc.snapshot({ room })
     await settle(() => input.readOnly)
 

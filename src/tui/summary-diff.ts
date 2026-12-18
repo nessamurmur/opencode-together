@@ -116,6 +116,7 @@ export function createDraft(
               pending ??= { target, memberID: seat.memberID }
             }
             const result = await seat.update(draftID, { version, diff: diff(summary.text, target) }, pending?.memberID)
+            if (locked()) break
             if (pending) {
               pending = undefined
               note = undefined
@@ -127,6 +128,7 @@ export function createDraft(
             // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
+            if (locked()) break
             if (!latest || sent) continue
             if (!latest.sendUncertain && (submitted ?? text) !== summary.text) continue
             if (latest.sentBy) {
@@ -138,6 +140,7 @@ export function createDraft(
             summary = latest
           } else if (submitted !== undefined) {
             const result = await seat.send(draftID, version)
+            if (locked()) break
             if (result.sentBy) {
               sent = result
               continue
@@ -147,6 +150,7 @@ export function createDraft(
             summary = result
           } else break
         } catch (cause) {
+          if (locked()) break
           const type = errorType(cause)
           const invalid = type === "rpc.invalid_input" || type === "invalid_update"
           if (pending && (invalid || type === "draft_sent")) {
@@ -195,6 +199,29 @@ export function createDraft(
     receive(next: Summary) {
       if (next.draftID !== summary.draftID) return
       if (next.sentBy) sent = next
+      resync()
+    },
+    apply(next: Summary) {
+      if (stopped || next.draftID !== summary.draftID) return
+      if (next.sendUncertain) {
+        submitted = undefined
+        sent = undefined
+        pending = undefined
+        note = undefined
+        text = merge(summary.text, next.text, text)
+        summary = next
+        show()
+        return
+      }
+      if (next.sentBy) {
+        sent = next
+        return resync()
+      }
+      if (!locked() && !busy && !pending && text === summary.text) {
+        summary = next
+        text = next.text
+        show()
+      }
       resync()
     },
     resync,

@@ -46,15 +46,10 @@ export function createSummary({
   const report = (error: unknown) => ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
 
   const open = async (owner: Seat, room: RoomKey, memberID: string) => {
-    const initial = await owner.open().catch(async (cause) => {
-      if (cause?.type !== "send_uncertain") throw cause
-      const summary = (await owner.snapshot()).summary
-      if (!summary) throw cause
-      return { ...summary, sendUncertain: true as const }
-    })
+    const initial = await owner.open()
     if (owner !== seat() || opening?.memberID !== memberID) return
     openedBy = memberID
-    if (draft()?.draftID === initial.draftID) return active?.resync()
+    if (draft()?.draftID === initial.draftID) return active?.apply(initial)
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
@@ -148,13 +143,15 @@ export function createSummary({
           ctx.data.session.get(current.room)?.model ??
           (picked && { providerID: picked.providerID, id: picked.modelID }),
       })
-      if (target !== draft() || target.sentBy || target.text) return
+      if (target !== draft() || target.sentBy || target.sendUncertain || target.text) return
       const latest = (await owner.snapshot()).summary
-      if (!latest || latest.draftID !== draftID || latest.sentBy || latest.text) return active?.resync()
+      if (!latest || latest.draftID !== draftID || latest.sentBy || latest.sendUncertain || latest.text)
+        return latest && latest.draftID === draftID ? active?.apply(latest) : active?.resync()
       if (
         target !== draft() ||
         target.draftID !== draftID ||
         target.sentBy ||
+        target.sendUncertain ||
         target.text ||
         (target.retryOrRefresh && target.note)
       )

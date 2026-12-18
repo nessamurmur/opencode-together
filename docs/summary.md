@@ -6,9 +6,9 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch.
 
-If an earlier Send has no receipt, v1 `open` returns `send_uncertain`. The draft in v1 snapshots and catch-up replies includes `sendUncertain: true`. When you open the editor or reconnect, the terminal shows **Earlier Send unconfirmed** and the saved text is read-only. Check the session before copying it elsewhere. There is no automatic resend or replacement.
+If an earlier Send has no receipt, the server closes it as `delivery_unknown` on `open` without prompting again. The draft in v1 `open`, snapshot, and catch-up replies includes `sendUncertain: true`. When you open the editor or reconnect, the terminal and Desktop show **Earlier Send unconfirmed** and the saved text is read-only. Check the session before copying it elsewhere. There is no automatic resend or replacement.
 
-If the earlier Send has a matching receipt, v1 snapshots and catch-up replies include `sentBy` for that draft. A reconnecting terminal shows who sent it and locks the editor. If a late edit gets `draft_sent`, the editor moves the edit to the next draft.
+If the earlier Send has a matching receipt, v1 snapshots and catch-up replies include `sentBy` for that draft. The terminal and Desktop show who sent it and lock the editor. If a late edit gets `draft_sent`, the editor moves the edit to the next draft.
 
 Start the server with `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS` set to a comma-separated list of exact OpenCode session IDs. For example, replace the sample ID in `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS=ses_example opencode serve`. The plugin reads this setting at startup. Joining or reading the room can migrate its existing draft. **Keep the ID in the list on restart.** Removing it blocks access to the migrated room. It does not undo the migration.
 

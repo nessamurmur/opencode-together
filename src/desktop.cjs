@@ -2173,19 +2173,12 @@ function summaryRoom(session, option) {
         } else
           break;
       } catch (error) {
-        if (error?.type === "send_uncertain") {
-          const summary = (await call("snapshot")).summary;
-          if (!summary)
-            throw error;
-          next = { ...summary, sendUncertain: true };
-          base = text ?? target;
-        } else if (error?.type === "draft_sent") {
-          next = receipt ?? (await call("snapshot")).summary;
-          if (!next)
-            throw error;
-          base = text ?? target;
-        } else
+        if (error?.type !== "draft_sent")
           throw error;
+        next = receipt ?? (await call("snapshot")).summary;
+        if (!next)
+          throw error;
+        base = text ?? target;
       }
       if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
         sending = false;

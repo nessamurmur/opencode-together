@@ -153,14 +153,24 @@ test("an imported Send without a receipt keeps its text and refuses a writable o
     enabled = true
     await server.reload()
     const bo = await server.join(room, "Bo")
+    const opened = (await call("open", bo)) as Summary
+    expect(opened).toMatchObject({ draftID, text: "A", editors: [], logged: true, sendUncertain: true })
+    expect(opened.sentBy).toBeUndefined()
+    expect(await call("snapshot", { room, protocol: "v2" })).toMatchObject({
+      cursor: { draftID, offset: 1, order: 0, sendStatus: "delivery_unknown" },
+    })
     const bytes = structuredClone([...server.storage.data])
-    expect(await call("open", bo)).toMatchObject({ type: "send_uncertain" })
+    expect(await call("open", bo)).toMatchObject({ draftID, text: "A", editors: [], logged: true, sendUncertain: true })
     expect(
       await call("update", { ...bo, draftID, version: "", diff: { start: 0, remove: 0, insert: "B" } }),
     ).toMatchObject({ type: "draft_sent" })
+    expect(await call("send", { ...bo, draftID })).toMatchObject({ type: "send_disabled" })
     const snapshot = await server.snapshot(room)
-    expect(snapshot.summary).toMatchObject({ draftID, text: "A", editors: [] })
+    expect(snapshot.summary).toMatchObject({ draftID, text: "A", editors: [], logged: true, sendUncertain: true })
     expect(snapshot.summary?.sentBy).toBeUndefined()
+    expect(await call("catchUp", { ...bo, draftID, version: "" })).toMatchObject({
+      summary: { draftID, text: "A", editors: [], logged: true, sendUncertain: true },
+    })
     expect([...server.storage.data]).toEqual(bytes)
     expect(prompts).toBe(1)
     await server.leave(bo)
