@@ -17,6 +17,18 @@ A pull request is ready when all of these are true:
 - The branch is named `nes-<n>-short-slug`, or `docs/<slug>` for docs-only changes.
 - Titles and commit messages carry no ticket IDs.
 
+## Run the checks before you push
+
+Turn on the repo hooks once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+`bun run check` runs the local CI checks: vendor check, desktop build diff, lint, complexity, unit tests and property tests. The pre-push hook runs the same command, so a broken push stops before it leaves your machine.
+
+To skip the hook once, run `SKIP_CHECK=1 git push`.
+
 ## Keep it public
 
 Everything in this repo is public. Do not commit secrets, local paths, hostnames, email addresses or links to private trackers or chats.

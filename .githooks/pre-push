@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Runs the local CI checks before a push. Skip once with: SKIP_CHECK=1 git push
+set -euo pipefail
+
+cat > /dev/null # git sends the refs being pushed on stdin; we do not need them
+
+if [ "${SKIP_CHECK:-}" = "1" ]; then
+  echo "pre-push: check skipped (SKIP_CHECK=1)"
+  exit 0
+fi
+
+if ! bash scripts/check.sh; then
+  echo "pre-push: check failed; fix it or push with --no-verify to skip."
+  exit 1
+fi
