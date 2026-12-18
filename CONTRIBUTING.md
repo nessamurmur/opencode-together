@@ -6,9 +6,12 @@ Thanks for helping. This project is early, so please open an issue before a larg
 
 A pull request is ready when all of these are true:
 
+- Lint passes with zero new warnings (`bun run lint`, CI `lint` job).
+- Complexity check passes with no new or regressed over-threshold functions (`bun run complexity`, CI `complexity` job).
+- Unit tests pass (`bun test test/`, CI `test` job).
+- Property and formal verification checks pass (`bun run test:property`, CI `property` job, and TLA+ `room-protocol`).
 - Every review finding from Devin Review is fixed or answered with a reason.
-- CI is green.
-- The branch is up to date with `main`.
+- All other required CI workflows are green, and the branch is up to date with `main`.
 - Docs are still true for someone who has never seen the project.
 - User-visible changes have a line in [CHANGELOG.md](CHANGELOG.md).
 - The branch is named `nes-<n>-short-slug`, or `docs/<slug>` for docs-only changes.

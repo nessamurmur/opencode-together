@@ -8,6 +8,10 @@
       "includes": ["site/style.css"],
       "formatter": { "enabled": false },
       "linter": { "rules": { "style": { "noDescendingSpecificity": "off" } } }
+    },
+    {
+      "includes": ["src/desktop.cjs"],
+      "linter": { "rules": { "complexity": { "noCommaOperator": "off" } } }
     }
   ]
 }
