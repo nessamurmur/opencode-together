@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer"
-import { constants, open, readdir } from "node:fs/promises"
+import { constants, lstat, open, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { botSpec, type Vm, type VmBackend } from "../vm/index.ts"
 
@@ -11,6 +11,7 @@ export type HandCall =
 
 const opts = { timeoutMs: 30_000 }
 const maxBytes = 8 << 20
+const maxRead = 1 << 20
 const unsupportedPath = /[\\:]/
 
 // Bun.Archive writes every buffer as 0644. Keep each file with its own header, including any long-path record.
@@ -36,25 +37,29 @@ async function snapshot(directory: string) {
     // Anchor each lookup to the open directory even if the checkout changes during the copy.
     await using parent = await open(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW)
     const base = `/proc/self/fd/${parent.fd}`
-    for (const item of await readdir(base, { withFileTypes: true })) {
-      const { name } = item
-      if (name === ".git" || name === "node_modules" || name.startsWith(".env")) continue
-      if (!item.isDirectory() && !item.isFile()) continue
-      if (unsupportedPath.test(name)) {
+    for (const name of await readdir(base, { encoding: "buffer" })) {
+      if (!isUtf8(name)) {
+        skipped = true
+        continue
+      }
+      const nameStr = name.toString("utf8")
+      if (nameStr === ".git" || nameStr === "node_modules" || nameStr.startsWith(".env")) continue
+      if (unsupportedPath.test(nameStr)) {
         skipped = true
         continue
       }
       if (++entries > 1024) throw new Error("Project exceeds 1024 entries")
-      const path = join(base, name)
-      if (item.isDirectory()) {
-        await visit(path, `${prefix}${name}/`)
+      const path = join(base, nameStr)
+      const info = await lstat(path)
+      if (!info.isDirectory() && !info.isFile()) continue
+      if (info.isDirectory()) {
+        await visit(path, `${prefix}${nameStr}/`)
         continue
       }
-      await using file = await open(path, constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      const info = await file.stat()
-      if (!info.isFile() || info.nlink !== 1) continue
+      if (info.nlink !== 1) continue
       if (bytes + info.size > maxBytes) throw new Error("Project exceeds 8 MiB")
-      const entry = await tarEntry(prefix + name, await file.readFile(), info.mode)
+      await using file = await open(path, constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      const entry = await tarEntry(prefix + nameStr, await file.readFile(), info.mode)
       bytes += entry.length
       if (bytes > maxBytes) throw new Error("Project archive exceeds 8 MiB")
       files.push(entry)
@@ -69,6 +74,23 @@ function components(path: string) {
   if (!path || path.startsWith("/") || unsupportedPath.test(path) || path.includes("\0") || parts.includes(".."))
     throw new Error("Expected a relative project path")
   return parts
+}
+
+function escapeName(name: string) {
+  return name
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t")
+    .replace(/\0/g, "\\0")
+}
+
+function formatListing(parts: string[], encoded: string) {
+  const data = Buffer.from(encoded, "base64").toString("utf8")
+  const entries = data.split("\0").filter(Boolean)
+  const expect = parts.length === 0 ? "./" : `${parts.join("/")}/`
+  const names = entries.map((entry) => (entry.startsWith(expect) ? entry.slice(expect.length) : entry)).sort()
+  return names.map(escapeName).join("\n")
 }
 
 // The guest agent starts each shell in "project" relative to its own working directory.
@@ -100,9 +122,18 @@ async function run(backend: VmBackend, vm: Vm, call: HandCall, parts: string[]) 
 
   if (call.name === "vm_bash") return shell(call.command)
   if (call.name === "vm_read") {
-    return shell(`${guard}
-      if [ -d "$path" ]; then exec ls -1A "$path"; fi
-      [ -f "$path" ] && exec cat "$path"`)
+    const output = await shell(
+      `${guard}
+if [ -d "$path" ]; then printf 'dir:'; find "$path" -maxdepth 1 -mindepth 1 -print0 | base64 -w 0; exit 0; fi
+[ -f "$path" ] || { echo 'Expected a file or directory' >&2; exit 1; }
+size=$(stat -c %s "$path")
+[ "$size" -le ${maxRead} ] || { echo "File is \${size} bytes, read limit is ${maxRead}" >&2; exit 1; }
+exec cat "$path"`,
+      undefined,
+      maxRead,
+    )
+    if (output.startsWith("dir:")) return formatListing(parts, output.slice(4))
+    return output
   }
   let content: string
   if (call.name === "vm_write") {
@@ -153,7 +184,7 @@ export function botHands(backend: VmBackend) {
       const output = await run(backend, vm, call, parts)
       if (!state.checkout.skipped) return output
       state.checkout.skipped = false
-      return `Skipped files or directories with a colon or backslash in the name when copying the project.\n${output}`
+      return `Skipped files or directories with unsupported names when copying the project.\n${output}`
     })
     state.tail = result.then(
       () => {},
