@@ -25,7 +25,7 @@ Turn on the repo hooks once per clone:
 git config core.hooksPath .githooks
 ```
 
-`bun run check` runs the local CI checks: vendor check, desktop build diff, lint, complexity, unit tests and property tests. The pre-push hook runs the same command, so a broken push stops before it leaves your machine.
+`bun run check` runs the local CI checks: dependency install from the lockfile, vendor check, desktop build diff, lint, complexity, unit tests and property tests. The pre-push hook runs the same command on each commit being pushed, in a temporary worktree, so a broken push stops before it leaves your machine.
 
 To skip the hook once, run `SKIP_CHECK=1 git push`.
 

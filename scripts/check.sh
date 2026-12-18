@@ -4,11 +4,6 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-if [ ! -d node_modules ]; then
-  echo "==> install"
-  bun install --frozen-lockfile
-fi
-
 step() {
   local name="$1"
   shift
@@ -19,8 +14,30 @@ step() {
   fi
 }
 
+# Install from the lockfile every time, so a branch switch that adds
+# dependencies cannot leave stale packages behind. This is quick when
+# node_modules is already current.
+step "install" bun install --frozen-lockfile
 step "vendor-check" scripts/vendor-check
-step "build:desktop" bash -c 'bun run build:desktop && git diff --exit-code -- src/desktop.cjs'
+
+# Rebuild the desktop bundle and compare it with the committed one, then put
+# the committed file back so the check never changes the checkout.
+desktop_build_is_committed() {
+  local saved status=0
+  saved="$(mktemp)"
+  cp src/desktop.cjs "$saved"
+  bun run build:desktop || status=$?
+  if [ "$status" -eq 0 ] && ! cmp -s "$saved" src/desktop.cjs; then
+    echo "src/desktop.cjs is not the bundle built from src/desktop/plugin.js."
+    echo "Run bun run build:desktop and commit src/desktop.cjs."
+    status=1
+  fi
+  cp "$saved" src/desktop.cjs
+  rm -f "$saved"
+  return "$status"
+}
+step "build:desktop" desktop_build_is_committed
+
 step "lint" bun run lint
 step "complexity" bun run complexity
 step "test" bun test test/
