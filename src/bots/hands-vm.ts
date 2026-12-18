@@ -48,10 +48,10 @@ async function snapshot(directory: string) {
         skipped = true
         continue
       }
-      if (++entries > 1024) throw new Error("Project exceeds 1024 entries")
       const path = join(base, nameStr)
       const info = await lstat(path)
       if (!info.isDirectory() && !info.isFile()) continue
+      if (++entries > 1024) throw new Error("Project exceeds 1024 entries")
       if (info.isDirectory()) {
         await visit(path, `${prefix}${nameStr}/`)
         continue
@@ -88,7 +88,7 @@ function escapeName(name: string) {
 function formatListing(parts: string[], encoded: string) {
   const data = Buffer.from(encoded, "base64").toString("utf8")
   const entries = data.split("\0").filter(Boolean)
-  const expect = parts.length === 0 ? "./" : `${parts.join("/")}/`
+  const expect = parts.length === 0 ? "./" : `./${parts.join("/")}/`
   const names = entries.map((entry) => (entry.startsWith(expect) ? entry.slice(expect.length) : entry)).sort()
   return names.map(escapeName).join("\n")
 }
@@ -128,11 +128,12 @@ if [ -d "$path" ]; then printf 'dir:'; find "$path" -maxdepth 1 -mindepth 1 -pri
 [ -f "$path" ] || { echo 'Expected a file or directory' >&2; exit 1; }
 size=$(stat -c %s "$path")
 [ "$size" -le ${maxRead} ] || { echo "File is \${size} bytes, read limit is ${maxRead}" >&2; exit 1; }
-exec cat "$path"`,
+printf 'file:'; exec cat "$path"`,
       undefined,
-      maxRead,
+      maxRead + 5,
     )
     if (output.startsWith("dir:")) return formatListing(parts, output.slice(4))
+    if (output.startsWith("file:")) return output.slice(5)
     return output
   }
   let content: string

@@ -61,6 +61,23 @@ for (const backend of [guest, localBackend()]) {
     expect(await run({ name: "vm_read", path: "." })).toBe("readable")
   })
 
+  projectTest("reads a regular file whose content starts with the dir tag literally", async (dir, run) => {
+    await writeFile(join(dir, "word"), "dir:aGVsbG8=")
+    expect(await run({ name: "vm_read", path: "word" })).toBe("dir:aGVsbG8=")
+  })
+
+  projectTest("does not count skipped symlinks toward the entry limit", async (dir, run) => {
+    for (let i = 0; i < 1024; i++) await writeFile(join(dir, `f${i}`), `${i}`)
+    await symlink(join(dir, "f0"), join(dir, "link"))
+    expect(await run({ name: "vm_read", path: "f0" })).toBe("0")
+  })
+
+  projectTest("lists a nested directory without the parent prefix", async (dir, run) => {
+    await mkdir(join(dir, "src"))
+    await writeFile(join(dir, "src", "word"), "hi")
+    expect(await run({ name: "vm_read", path: "src" })).toBe("word")
+  })
+
   projectTest("lists filenames unambiguously when they contain newlines", async (dir, run) => {
     await writeFile(join(dir, "a\nb"), "one")
     await writeFile(join(dir, "a"), "two")
