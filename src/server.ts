@@ -74,12 +74,13 @@ export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chat
       }
 
       const upgrade = "Upgrade Together to send a version and a range edit."
+      const rooms = new Set(process.env.OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS?.split(",").map((id) => id.trim()))
       const summaries = summaryDrafts(
         ctx,
         presence,
         now,
         (event) => registration.events.emit("summary", event),
-        summaryLog,
+        summaryLog ?? ((room) => rooms.has(room)),
       )
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({
@@ -174,6 +175,7 @@ export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chat
         send: async (input, { error }) => {
           const result = await summaries.act("send", input)
           if (result === "not_member") return error(result, "Not in this room; join again")
+          if (result === "send_disabled") return error(result, "Send is disabled for rooms with the summary log")
           if (result === "draft_sent") return error(result, "This draft was already sent")
           return typeof result === "string" ? error("empty_draft", "Write a summary before sending") : result
         },

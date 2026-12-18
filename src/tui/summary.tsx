@@ -16,8 +16,15 @@ export type Draft = {
   readonly draftID?: string
   readonly editors?: string
   readonly note?: string
+  readonly retryOrRefresh?: () => void
   readonly sentBy?: string
+  readonly sendUncertain?: boolean
   finish: (value?: string) => void
+}
+
+// A draft that is sent, unconfirmed, non-empty, or waiting on a retry note cannot take a generated summary.
+function holdsText(target: Draft) {
+  return !!(target.sentBy || target.sendUncertain || target.text || (target.retryOrRefresh && target.note))
 }
 
 export function createSummary({
@@ -47,7 +54,7 @@ export function createSummary({
     const initial = await owner.open()
     if (owner !== seat() || opening?.memberID !== memberID) return
     openedBy = memberID
-    if (draft()?.draftID === initial.draftID) return active?.resync()
+    if (draft()?.draftID === initial.draftID) return active?.apply(initial)
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const editor = createDraft(owner, initial, render, report)
@@ -55,6 +62,10 @@ export function createSummary({
     active = editor
     editor.resync()
     setDraft({
+      get retryOrRefresh() {
+        const { logged, sendUncertain } = state().summary
+        return logged && !sendUncertain ? editor.retryOrRefresh : undefined
+      },
       get text() {
         return state().text
       },
@@ -72,6 +83,9 @@ export function createSummary({
       get sentBy() {
         return state().summary.sentBy?.name
       },
+      get sendUncertain() {
+        return state().summary.sendUncertain
+      },
       get note() {
         return state().note
       },
@@ -85,6 +99,20 @@ export function createSummary({
     })
   }
 
+  const ensureOpen = async (owner: Seat, room: RoomKey, memberID: string) => {
+    const shown = draft()
+    if (shown && !shown.sentBy && openedBy === memberID) return
+    if (opening?.memberID !== memberID) {
+      const ready = open(owner, room, memberID)
+        .catch(report)
+        .finally(() => {
+          if (opening?.memberID === memberID) opening = undefined
+        })
+      opening = { memberID, ready }
+    }
+    await opening.ready
+  }
+
   const sendSummary = async (mode?: "visit" | "write") => {
     const current = view()
     const owner = seat()
@@ -96,19 +124,9 @@ export function createSummary({
       if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
       setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
     }
-    if (!draft() || draft()?.sentBy || openedBy !== current.me) {
-      if (opening?.memberID !== current.me) {
-        const ready = open(owner, current.room, current.me)
-          .catch(report)
-          .finally(() => {
-            if (opening?.memberID === current.me) opening = undefined
-          })
-        opening = { memberID: current.me, ready }
-      }
-      await opening.ready
-    }
+    await ensureOpen(owner, current.room, current.me)
     const target = draft()
-    if (mode === "visit" || owner !== seat() || !target || target.text || writing()) return
+    if (mode === "visit" || owner !== seat() || !target || holdsText(target) || writing()) return
     if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
     const draftID = target.draftID
     setWriting(true)
@@ -125,10 +143,11 @@ export function createSummary({
           ctx.data.session.get(current.room)?.model ??
           (picked && { providerID: picked.providerID, id: picked.modelID }),
       })
-      if (target !== draft() || target.sentBy || target.text) return
+      if (target !== draft() || holdsText(target)) return
       const latest = (await owner.snapshot()).summary
-      if (!latest || latest.draftID !== draftID || latest.sentBy || latest.text) return active?.resync()
-      if (target !== draft() || target.draftID !== draftID || target.sentBy || target.text) return
+      if (!latest || latest.draftID !== draftID || latest.sentBy || latest.sendUncertain || latest.text)
+        return latest && latest.draftID === draftID ? active?.apply(latest) : active?.resync()
+      if (target !== draft() || target.draftID !== draftID || holdsText(target)) return
       await owner.update(latest.draftID, {
         version: latest.version,
         expectedVersion: latest.version,
@@ -179,11 +198,15 @@ export function Summary(props: {
     >
       {(draft: Draft) => (
         <Show
-          when={!draft.sentBy}
+          when={!draft.sentBy && !draft.sendUncertain}
           fallback={
             <box gap={1} paddingY={1} flexGrow={1}>
               <text fg={accent(ctx)}>
-                <b>Sent by {draft.sentBy}</b>
+                <b>
+                  {draft.sendUncertain
+                    ? "Earlier Send unconfirmed. Check the session. Read only."
+                    : `Sent by ${draft.sentBy}`}
+                </b>
               </text>
               <scrollbox>
                 <text fg={theme.text.base}>{draft.text}</text>
@@ -268,7 +291,11 @@ function SummaryEditor(props: {
         ]}
         onSubmit={() => (editor.plainText ? draft.finish(editor.plainText) : props.summarize())}
       />
-      <text fg={accent(ctx)}>{draft.text && "Enter sends · "}Shift+Enter new line · Esc leaves</text>
+      <text fg={accent(ctx)}>
+        {draft.retryOrRefresh
+          ? "Edit log · Send off · Ctrl+R retry or refresh"
+          : `${draft.text ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`}
+      </text>
     </box>
   )
 }

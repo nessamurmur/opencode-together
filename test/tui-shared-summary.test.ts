@@ -265,3 +265,151 @@ test("two generated summaries based on the same empty draft save only the first"
     expect((await bo.seat.snapshot()).summary?.text).toBe("Monday")
   })
 })
+
+test("logged draft waits for an explicit same-seat retry and keeps later typing separate", async () => {
+  const initial = { logged: true, draftID: "one", version: "", text: "", update: "", editors: [] } as const
+  const calls: unknown[] = []
+  const errors: unknown[] = []
+  let latest: DraftState["summary"] = initial
+  let state: DraftState = { summary: initial, text: "" }
+  let memberID = "ada"
+  const draft = createDraft(
+    {
+      get memberID() {
+        return memberID
+      },
+      async update(id, change, member) {
+        calls.push([id, change, member])
+        if (calls.length === 1) throw new Error("lost acknowledgement")
+        latest = { ...initial, version: change.diff.insert, text: latest.text + change.diff.insert }
+        return latest
+      },
+      async snapshot() {
+        return { lifetime: "one", order: 1, room: "room", members: [], messages: [], summary: latest }
+      },
+      async open() {
+        return initial
+      },
+      async send() {
+        throw new Error("Send should be disabled")
+      },
+    },
+    initial,
+    (next) => {
+      state = next
+    },
+    (error) => errors.push(error),
+  )
+  draft.change("A")
+  await Bun.sleep(0)
+  draft.resync()
+  draft.receive(initial)
+  draft.change("AB")
+  draft.send()
+  await Bun.sleep(0)
+  expect(calls).toHaveLength(1)
+  expect(state.note).toContain("retry")
+  memberID = "bo"
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(calls).toHaveLength(1)
+  memberID = "ada"
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(calls).toEqual([
+    ["one", { version: "", diff: { start: 0, remove: 0, insert: "A" } }, "ada"],
+    calls[0],
+    ["one", { version: "A", diff: { start: 1, remove: 0, insert: "B" } }, "ada"],
+  ])
+  expect(state.text).toBe("AB")
+  latest = { ...latest, text: "ABC" }
+  draft.retryOrRefresh()
+  await Bun.sleep(0)
+  expect(state.text).toBe("ABC")
+  expect(errors).toHaveLength(1)
+  await draft.stop()
+})
+
+for (const type of ["rpc.invalid_input", "invalid_update"]) {
+  test(`a logged draft can correct a rejected paste after ${type}`, async () => {
+    const initial = { logged: true, draftID: "one", version: "", text: "", update: "", editors: [] } as const
+    const calls: number[] = []
+    const errors: unknown[] = []
+    let state: DraftState = { summary: initial, text: "" }
+    const draft = createDraft(
+      {
+        memberID: "ada",
+        async update(_, { diff }) {
+          calls.push(diff.insert.length)
+          if (diff.insert.length > 65_536) throw { type }
+          return { ...initial, version: "saved", text: diff.insert }
+        },
+        async snapshot() {
+          throw new Error("Unexpected snapshot")
+        },
+        async open() {
+          return initial
+        },
+        async send() {
+          throw new Error("Send should be disabled")
+        },
+      },
+      initial,
+      (next) => {
+        state = next
+      },
+      (cause) => errors.push(cause),
+    )
+    const paste = "A".repeat(65_537)
+    draft.change(paste)
+    await Bun.sleep(0)
+    expect(state.text).toBe(paste)
+    expect(errors).toEqual([{ type }])
+    draft.change("Short note")
+    await draft.stop()
+    expect(calls).toEqual([65_537, 10])
+    expect(state.summary.text).toBe("Short note")
+    expect(state.note).toBeUndefined()
+  })
+}
+
+test("a logged draft moves late typing after draft_sent without retrying the old edit", async () => {
+  const initial = { logged: true, draftID: "one", version: "v1", text: "Hello", update: "", editors: [] } as const
+  let latest: DraftState["summary"] = { ...initial, draftID: "two", version: "", text: "" }
+  const writes: string[] = []
+  const errors: unknown[] = []
+  let state: DraftState = { summary: initial, text: initial.text }
+  const draft = createDraft(
+    {
+      memberID: "ada",
+      async update(id, { diff }) {
+        writes.push(id)
+        if (id === initial.draftID) throw { type: "draft_sent" }
+        latest = { ...latest, text: diff.insert }
+        return latest
+      },
+      async snapshot() {
+        return { lifetime: "one", order: 1, room: "room", members: [], messages: [], summary: latest }
+      },
+      async open() {
+        return latest
+      },
+      async send() {
+        throw new Error("Send should be disabled")
+      },
+    },
+    initial,
+    (next) => {
+      state = next
+    },
+    (error) => errors.push(error),
+  )
+  draft.change("Hello!")
+  await Bun.sleep(0)
+  draft.retryOrRefresh()
+  await draft.stop()
+  expect(writes).toEqual(["one", "two"])
+  expect(state.summary.text).toBe("!")
+  expect(state.note ?? "").not.toContain("Save unconfirmed")
+  expect(errors).toEqual([])
+})
