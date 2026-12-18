@@ -5,8 +5,13 @@ import type { BotListRequest } from "./rpc.ts"
 import type { botHandlers } from "./server.ts"
 import { skillLimit, skills } from "./skills.ts"
 
-const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
-const files = (id: string) => skills(join(data, "opencode", "together", "bots", id, "skills"))
+const files = (id: string) =>
+  skills(
+    join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode", "together", "bots", id, "skills"),
+  )
+
+// Drops the blank lines around the instructions. The first line may be indented code, so keep its spaces.
+const instructions = (body: string) => body.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/(?:\r?\n[ \t]*)+$/, "")
 
 export async function withSkills(ctx: Plugin.Context, handlers: ReturnType<typeof botHandlers>) {
   async function owner({ sessionID, agent }: { sessionID: string; agent: string }) {
@@ -56,7 +61,7 @@ export async function withSkills(ctx: Plugin.Context, handlers: ReturnType<typeo
     }
     const { skills } = await store.list()
     for (const { name, description, body } of skills) {
-      request.system.push({ type: "text", text: `Skill: ${name}\nWhen to use: ${description}\n${body}` })
+      request.system.push({ type: "text", text: `Skill: ${name}\nWhen to use: ${description}\n${instructions(body)}` })
     }
   })
 
@@ -68,7 +73,7 @@ export async function withSkills(ctx: Plugin.Context, handlers: ReturnType<typeo
       if (skillsFor === undefined) return result
       if (!result.bots.some((bot) => bot.id === skillsFor)) throw new Error("Bot deleted.")
       const { skills, errors } = await files(skillsFor).list()
-      const entries = skills.map(({ name, description, body }) => `${name} · ${description}\n${body.trim()}`)
+      const entries = skills.map(({ name, description, body }) => `${name} · ${description}\n${instructions(body)}`)
       return { ...result, skills: [...errors, ...entries].join("\n\n") }
     },
   }

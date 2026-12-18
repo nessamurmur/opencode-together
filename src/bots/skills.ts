@@ -26,12 +26,17 @@ export function parseSkill(name: string, text: string): Skill {
   }
   // Bun keeps the last duplicate key. In a flat block mapping each field must add one key.
   const fields = match[1].split(/[\r\n]/).filter((line) => line && !/^[ #]/.test(line))
+  // Dots are part of a flat key, so `meta.version: 2` is one field.
   if (
-    fields.some((line) => !/^(["']?)[\w-]+\1 *:/.test(line)) ||
+    fields.some((line) => !/^(["']?)[\w-]+(?:\.[\w-]+)*\1 *:/.test(line)) ||
     fields.length !== Object.keys(header ?? {}).length ||
     Object.values(header ?? {}).some((value) => value !== null && typeof value === "object")
   )
     throw new Error("Use unique YAML keys on separate unindented lines with scalar values in SKILL.md.")
+  // YAML forbids control characters other than tab and the line breaks LF, CR and U+0085, but the parser
+  // accepts all of them.
+  if (Object.values(header ?? {}).some((value) => typeof value === "string" && /(?![\t\n\r\u0085])\p{Cc}/u.test(value)))
+    throw new Error("Remove control characters from the SKILL.md front matter.")
   const { name: declared, description } = (header ?? {}) as Partial<Skill>
   if (declared !== name) throw new Error(`The SKILL.md name must match the folder "${name}".`)
   if (typeof description !== "string" || !description.trim()) throw new Error("Add a description to SKILL.md.")
