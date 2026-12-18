@@ -1,7 +1,6 @@
 {
   "threshold": 15,
   "entries": {
-    "src/bots/skills.ts::parseSkill": 16,
     "src/desktop/bot-chat.js::botChat.refresh": 21,
     "src/desktop/host.js::withHost.main.open": 16,
     "src/desktop/panel.js::createView.draw": 16,
