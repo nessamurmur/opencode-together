@@ -39,12 +39,12 @@ function merge(before: string, remote: string, local: string) {
   )
 }
 
-function draftSent(error: unknown) {
-  return typeof error === "object" && error !== null && "type" in error && error.type === "draft_sent"
+function errorType(error: unknown) {
+  if (typeof error === "object" && error !== null && "type" in error) return error.type
 }
 
 export function createDraft(
-  seat: Pick<Seat, "update" | "send" | "open" | "snapshot">,
+  seat: Pick<Seat, "memberID" | "update" | "send" | "open" | "snapshot">,
   initial: Summary,
   render: (state: DraftState) => void,
   error: (error: unknown) => void,
@@ -54,10 +54,12 @@ export function createDraft(
   let note: string | undefined
   let submitted: string | undefined
   let sent: Summary | undefined
+  let pending: { target: string; memberID: string } | undefined
   let refresh = false
   let busy = false
   let saving: Promise<void> | undefined
   let stopped = false
+  const locked = () => stopped || summary.sentBy || summary.sendUncertain
   const show = () => {
     if (!stopped) render({ summary, text, note })
   }
@@ -67,10 +69,10 @@ export function createDraft(
     const receipt = sent ?? (await seat.snapshot()).summary
     if (stopped) return
     if (!receipt) throw new Error("Could not find the shared draft.")
-    if (text === summary.text) {
+    if (receipt.sendUncertain || text === summary.text) {
       submitted = undefined
+      text = merge(summary.text, receipt.text, text)
       summary = receipt
-      text = summary.text
       note = undefined
       return
     }
@@ -86,8 +88,8 @@ export function createDraft(
     refresh = true
   }
 
-  function flush() {
-    if (!busy && !stopped && !summary.sentBy) saving = save()
+  function flush(retry = false) {
+    if ((!pending || retry) && !busy && !locked()) saving = save()
   }
 
   function review() {
@@ -95,50 +97,114 @@ export function createDraft(
     note = "The draft changed. Review it before sending."
   }
 
+  type SaveStep = "show" | "skip" | "break" | "return"
+
+  // A logged draft keeps the exact target so a lost reply can be retried verbatim.
+  function holdPending(target: string): boolean {
+    if (!summary.logged) return true
+    if (!seat.memberID || (pending && pending.memberID !== seat.memberID)) {
+      note = "Seat changed. Copy your edits before reopening the room."
+      show()
+      return false
+    }
+    pending ??= { target, memberID: seat.memberID }
+    return true
+  }
+
+  function savedEdit(result: Summary, target: string): SaveStep {
+    if (locked()) return "break"
+    if (pending) {
+      pending = undefined
+      note = undefined
+    }
+    if (submitted !== undefined && target !== result.text) review()
+    text = merge(target, result.text, text)
+    summary = result
+    return "show"
+  }
+
+  function refreshed(latest: Summary | null | undefined, draftID: string): SaveStep {
+    if (locked()) return "break"
+    if (!latest || sent) return "skip"
+    if (!latest.sendUncertain && (submitted ?? text) !== summary.text) return "skip"
+    if (latest.sentBy) {
+      sent = latest
+      return "skip"
+    }
+    if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
+    text = merge(summary.text, latest.text, text)
+    summary = latest
+    return "show"
+  }
+
+  function submittedSend(result: Summary): SaveStep {
+    if (locked()) return "break"
+    if (result.sentBy) {
+      sent = result
+      return "skip"
+    }
+    review()
+    text = merge(summary.text, result.text, text)
+    summary = result
+    return "show"
+  }
+
+  function failedSave(cause: unknown, target: string): SaveStep | "rethrow" | "afterSend" {
+    if (locked()) return "break"
+    const type = errorType(cause)
+    const invalid = type === "rpc.invalid_input" || type === "invalid_update"
+    if (pending && (invalid || type === "draft_sent")) {
+      pending = undefined
+      note = undefined
+      show()
+      if (invalid && text !== target) return "skip"
+    }
+    if (type !== "draft_sent") return "rethrow"
+    return "afterSend"
+  }
+
   async function save() {
     busy = true
     try {
-      while (!stopped && !summary.sentBy) {
-        const target = submitted ?? text
+      while (!locked()) {
+        const target = pending?.target ?? submitted ?? text
         const { draftID, version } = summary
         try {
           if (sent) {
             await afterSend()
           } else if (target !== summary.text) {
-            const result = await seat.update(draftID, { version, diff: diff(summary.text, target) })
-            if (submitted !== undefined && target !== result.text) review()
-            text = merge(target, result.text, text)
-            summary = result
+            if (!holdPending(target)) return
+            const result = await seat.update(draftID, { version, diff: diff(summary.text, target) }, pending?.memberID)
+            const step = savedEdit(result, target)
+            if (step === "break") break
           } else if (refresh) {
             // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
-            if (!latest || sent || (submitted ?? text) !== summary.text) continue
-            if (latest.sentBy) {
-              sent = latest
-              continue
-            }
-            if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
-            text = merge(summary.text, latest.text, text)
-            summary = latest
+            const step = refreshed(latest, draftID)
+            if (step === "break") break
+            if (step === "skip") continue
           } else if (submitted !== undefined) {
             const result = await seat.send(draftID, version)
-            if (result.sentBy) {
-              sent = result
-              continue
-            }
-            review()
-            text = merge(summary.text, result.text, text)
-            summary = result
+            const step = submittedSend(result)
+            if (step === "break") break
+            if (step === "skip") continue
           } else break
         } catch (cause) {
-          if (!draftSent(cause)) throw cause
+          const step = failedSave(cause, target)
+          if (step === "break") break
+          if (step === "skip") continue
+          if (step === "rethrow") throw cause
           await afterSend()
         }
         show()
       }
     } catch (cause) {
       submitted = undefined
+      if (pending) {
+        note = "Save unconfirmed. Ctrl+R to retry."
+        show()
+      }
       if (!stopped) error(cause)
     } finally {
       busy = false
@@ -151,19 +217,46 @@ export function createDraft(
   }
   return {
     change(next: string) {
-      if (stopped || summary.sentBy || text === next) return
+      if (locked() || text === next) return
       text = next
       show()
       flush()
     },
+    retryOrRefresh() {
+      refresh = true
+      flush(true)
+    },
     send() {
-      if (submitted !== undefined || stopped || summary.sentBy || sent) return
+      if (summary.logged || submitted !== undefined || locked() || sent) return
       submitted = text
       resync()
     },
     receive(next: Summary) {
       if (next.draftID !== summary.draftID) return
       if (next.sentBy) sent = next
+      resync()
+    },
+    apply(next: Summary) {
+      if (stopped || next.draftID !== summary.draftID) return
+      if (next.sendUncertain) {
+        submitted = undefined
+        sent = undefined
+        pending = undefined
+        note = undefined
+        text = merge(summary.text, next.text, text)
+        summary = next
+        show()
+        return
+      }
+      if (next.sentBy) {
+        sent = next
+        return resync()
+      }
+      if (!locked() && !busy && !pending && text === summary.text) {
+        summary = next
+        text = next.text
+        show()
+      }
       resync()
     },
     resync,

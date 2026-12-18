@@ -267,6 +267,11 @@ export function Chat(props: {
       },
       { bind: "pageup", enabled: tab() === "Chat", run: () => log.scrollBy(-1, "viewport") },
       { bind: "pagedown", enabled: tab() === "Chat", run: () => log.scrollBy(1, "viewport") },
+      {
+        bind: "ctrl+r",
+        enabled: tab() === "Summary" && !!props.draft?.retryOrRefresh,
+        run: () => props.draft?.retryOrRefresh?.(),
+      },
       { bind: "return", enabled: tab() === "Summary" && !props.draft, run: props.summarize },
     ],
   }))

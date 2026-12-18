@@ -4,13 +4,11 @@
     "src/desktop/bot-chat.js::botChat.refresh": 21,
     "src/desktop/host.js::withHost.main.open": 16,
     "src/desktop/panel.js::createView.draw": 16,
-    "src/desktop/summary.js::summaryRoom.sync": 32,
     "src/host.ts::networks": 17,
     "src/shared-text.ts::SharedText.append": 18,
     "src/summary-draft.ts::createHome.act": 22,
-    "src/summary-draft.ts::createHome.commit": 23,
     "src/summary-draft.ts::createHome.inspect": 23,
-    "src/summary-draft.ts::createHome.load": 18,
+    "src/summary-draft.ts::createHome.load": 17,
     "src/summary-draft.ts::createHome.stamp": 24,
     "src/summary-draft.ts::createHome.update": 23,
     "src/summary-draft.ts::lookup": 38,
@@ -27,8 +25,8 @@
     "src/summary-storage.ts::verify": 16,
     "src/tui/host.tsx::registerHost.run": 22,
     "src/tui/join.ts::join": 18,
-    "src/tui/summary-diff.ts::createDraft.save": 23,
-    "src/tui/summary.tsx::createSummary.sendSummary": 33,
+    "src/tui/summary-diff.ts::createDraft.save": 21,
+    "src/tui/summary.tsx::createSummary.sendSummary": 30,
     "src/vm/index.ts::vmBackend.exchange": 22
   }
 }

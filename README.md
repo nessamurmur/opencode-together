@@ -110,6 +110,8 @@ Open **Diff** to see lines added and removed per file as the agent works. Diff c
 
 ### Send a chat summary to the agent
 
+If the host [enabled the summary edit log](docs/summary.md#opt-in-to-the-summary-edit-log) for this room, Send is disabled in both the terminal and Desktop. If an earlier Send has no receipt, both clients show it read-only. In the terminal, press Ctrl+R to retry an unconfirmed edit or refresh the draft.
+
 In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
 If you write a client, see the [shared summary API](docs/summary.md) for range edits and retries.
