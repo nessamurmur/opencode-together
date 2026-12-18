@@ -11,6 +11,7 @@
     "build:desktop": "bun build src/desktop/plugin.js --format=cjs --packages=external --banner=\"// biome-ignore-all format lint/suspicious/noAssignInExpressions: Generated from src/desktop/plugin.js. Rebuild with bun run build:desktop.\" --outfile=src/desktop.cjs",
     "lint": "biome check --error-on-warnings . && tsc --noEmit",
     "complexity": "bun scripts/complexity-check.ts",
+    "check": "bash scripts/check.sh",
     "test": "bun test",
     "test:property": "bun test tests/property/",
     "e2e": "bun scripts/two-clients.ts"

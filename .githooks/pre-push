@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Runs the local CI checks on each commit being pushed, in a temporary worktree,
+# so uncommitted changes and other checked-out branches cannot change the result.
+# Skip once with: SKIP_CHECK=1 git push
+set -uo pipefail
+
+# Git sets GIT_DIR and related variables for hooks. Clear them so each
+# temporary worktree uses its own checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
+if [ "${SKIP_CHECK:-}" = "1" ]; then
+  echo "pre-push: check skipped (SKIP_CHECK=1)"
+  exit 0
+fi
+
+root="$(git rev-parse --show-toplevel)"
+tmp="$(mktemp -d)"
+trees=()
+cleanup() {
+  for tree in "${trees[@]}"; do
+    git -C "$root" worktree remove --force "$tree" >/dev/null 2>&1 || true
+  done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+status=0
+checked=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # A deleted ref has an all-zero local sha; there is nothing to check.
+  case "$local_sha" in
+    "" | *[!0]*) ;;
+    *) continue ;;
+  esac
+  case " $checked " in
+    *" $local_sha "*) continue ;;
+  esac
+  checked="$checked $local_sha"
+  tree="$tmp/${local_sha}"
+  trees+=("$tree")
+  echo "pre-push: checking ${local_ref} at ${local_sha}"
+  if ! git -C "$root" worktree add --quiet --detach "$tree" "$local_sha"; then
+    echo "pre-push: could not create a temporary worktree for ${local_sha}"
+    status=1
+    break
+  fi
+  # The temporary worktree starts without hooks or dependencies of its own.
+  if ! (cd "$tree" && bash scripts/check.sh); then
+    status=1
+    break
+  fi
+done
+
+if [ "$status" -ne 0 ]; then
+  echo "pre-push: check failed; fix it or push with --no-verify to skip."
+fi
+exit "$status"
