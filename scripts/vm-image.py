@@ -38,8 +38,8 @@ archive = download("https://github.com/firecracker-microvm/firecracker/releases/
                    "1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd")
 kernel = download("https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261209-90f750c9a2cf-0/x86_64/vmlinux-6.1.188",
                   "0ed783f139dd83c27807d35bf5c3817f96cbd9724c2aa3feee998975fb8a9910")
-apk = download("https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-static-1.37.0-r21.apk",
-               "e2a8dd5f0d83411b35cb0d6940e160d43060e8687379757ef9f7ad610955f99b")
+apk = download("https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-static-1.37.0-r24.apk",
+               "df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22")
 with tempfile.TemporaryDirectory(dir=cache) as work:
     tmp = Path(work)
     with tarfile.open(fileobj=io.BytesIO(archive)) as fc:
