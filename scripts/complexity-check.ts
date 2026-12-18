@@ -5,14 +5,23 @@ import {
   computeLineStarts,
   type FunctionLikeDeclaration,
   getTokenPosOfNode,
+  isArrowFunction,
+  isAssignmentOperator,
   isBinaryExpression,
+  isBindingElement,
+  isCallExpression,
   isClassDeclaration,
   isClassExpression,
   isIdentifier,
+  isNewExpression,
   isNumericLiteral,
+  isParameterDeclaration,
+  isParenthesizedExpression,
   isPrivateIdentifier,
+  isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
+  isReturnStatement,
   isStringLiteral,
   isVariableDeclaration,
   type Node,
@@ -28,14 +37,23 @@ export const DEFAULT_BASELINE_PATH = "scripts/complexity-baseline.json"
 export type FunctionComplexity = { file: string; line: number; name: string; key: string; score: number }
 export type ComplexityBaseline = { threshold: number; entries: Record<string, number> }
 export type ComplexityViolation = { fn: FunctionComplexity; limit: number; reason: "new" | "regressed" }
+export type StaleBaselineEntry = {
+  key: string
+  baseline: number
+  score?: number
+  fn?: FunctionComplexity
+  reason: "improved" | "resolved" | "deleted"
+}
 export type ComplexityReport = {
   threshold: number
   checkedFiles: number
   checkedFunctions: number
   violations: ComplexityViolation[]
+  stale: StaleBaselineEntry[]
 }
 
-const SOURCE_RE = /\.(ts|tsx|js|jsx|mts|mjs)$/
+const SOURCE_RE = /\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$/
+const DECL_RE = /\.d\.[cm]?ts$/
 const EXCLUDED = new Set(["src/desktop.cjs"])
 
 const FUNCTION_KINDS = new Set<SyntaxKind>([
@@ -76,7 +94,7 @@ function walkPath(target: string, cwd: string, out: string[]): void {
   const stat = statSync(abs)
   if (stat.isFile()) {
     const rel = toPosix(relative(cwd, abs))
-    if (!EXCLUDED.has(rel) && !rel.endsWith(".d.ts") && !rel.endsWith(".d.cts") && SOURCE_RE.test(rel)) out.push(rel)
+    if (!EXCLUDED.has(rel) && !DECL_RE.test(rel) && SOURCE_RE.test(rel)) out.push(rel)
     return
   }
   if (!stat.isDirectory()) return
@@ -111,19 +129,53 @@ function nameText(node: Node | undefined): string | undefined {
   return undefined
 }
 
+function unwrapContextParent(node: Node): { child: Node; parent: Node | undefined } {
+  let child: Node = node
+  let parent = node.parent
+  while (parent && isParenthesizedExpression(parent)) {
+    child = parent
+    parent = parent.parent
+  }
+  return { child, parent }
+}
+
+function calleeName(expr: Node): string | undefined {
+  if (isIdentifier(expr)) return expr.text
+  if (isPropertyAccessExpression(expr)) return expr.name.text
+  return undefined
+}
+
+function bindingContextName(child: Node, parent: Node, sourceFile: SourceFile): string | undefined {
+  if (isVariableDeclaration(parent) || isPropertyAssignment(parent) || isPropertyDeclaration(parent)) {
+    return nameText(parent.name)
+  }
+  if ((isParameterDeclaration(parent) || isBindingElement(parent)) && parent.initializer === child) {
+    const paramName = nameText(parent.name)
+    return paramName ? `param:${paramName}(<anonymous>)` : "param(<anonymous>)"
+  }
+  if (isBinaryExpression(parent) && isAssignmentOperator(parent.operatorToken.kind) && parent.right === child) {
+    return sourceFile.text.slice(getTokenPosOfNode(parent.left, sourceFile), parent.left.end).trim() || undefined
+  }
+  return undefined
+}
+
+function callOrReturnContextName(child: Node, parent: Node): string | undefined {
+  if (isReturnStatement(parent) && parent.expression === child) return "return <anonymous>"
+  if (isArrowFunction(parent) && parent.body === child) return "return <anonymous>"
+  if ((isCallExpression(parent) || isNewExpression(parent)) && parent.arguments?.some((arg) => arg === child)) {
+    const callee = calleeName(parent.expression)
+    return callee ? `${callee}(<anonymous>)` : undefined
+  }
+  return undefined
+}
+
 function localFunctionName(node: FunctionLikeDeclaration, sourceFile: SourceFile): string {
   if (node.kind === SyntaxKind.Constructor) return "constructor"
   const own = "name" in node ? nameText(node.name) : undefined
   if (own) return own
-  const parent = node.parent
-  if (parent && (isVariableDeclaration(parent) || isPropertyAssignment(parent) || isPropertyDeclaration(parent))) {
-    return nameText(parent.name) ?? "<anonymous>"
-  }
-  if (parent && isBinaryExpression(parent) && parent.right === node) {
-    const left = sourceFile.text.slice(getTokenPosOfNode(parent.left, sourceFile), parent.left.end).trim()
-    if (left) return left
-  }
-  return "<anonymous>"
+  const { child, parent } = unwrapContextParent(node)
+  if (!parent) return "<anonymous>"
+  return bindingContextName(child, parent, sourceFile) ?? callOrReturnContextName(child, parent) ?? "<anonymous>"
 }
 
 function scoreFunctionBody(fnNode: FunctionLikeDeclaration): number {
@@ -134,6 +186,7 @@ function scoreFunctionBody(fnNode: FunctionLikeDeclaration): number {
     else if (isBinaryExpression(node) && LOGICAL_OPS.has(node.operatorToken.kind)) score += 1
     node.forEachChild(walk)
   }
+  for (const parameter of fnNode.parameters) walk(parameter)
   if (fnNode.body) walk(fnNode.body)
   return score
 }
@@ -200,14 +253,25 @@ export function evaluateComplexity(
   checkedFiles: number,
 ): ComplexityReport {
   const violations: ComplexityViolation[] = []
+  const byKey = new Map<string, FunctionComplexity>()
   for (const fn of functions) {
+    byKey.set(fn.key, fn)
     if (fn.score <= baseline.threshold) continue
     const allowed = baseline.entries[fn.key]
     if (allowed === undefined) violations.push({ fn, limit: baseline.threshold, reason: "new" })
     else if (fn.score > allowed) violations.push({ fn, limit: allowed, reason: "regressed" })
   }
+  const stale: StaleBaselineEntry[] = []
+  for (const [key, allowed] of Object.entries(baseline.entries)) {
+    const fn = byKey.get(key)
+    if (!fn) stale.push({ key, baseline: allowed, reason: "deleted" })
+    else if (fn.score <= baseline.threshold)
+      stale.push({ key, baseline: allowed, score: fn.score, fn, reason: "resolved" })
+    else if (fn.score < allowed) stale.push({ key, baseline: allowed, score: fn.score, fn, reason: "improved" })
+  }
   violations.sort((a, b) => b.fn.score - a.fn.score || a.fn.file.localeCompare(b.fn.file) || a.fn.line - b.fn.line)
-  return { threshold: baseline.threshold, checkedFiles, checkedFunctions: functions.length, violations }
+  stale.sort((a, b) => a.key.localeCompare(b.key))
+  return { threshold: baseline.threshold, checkedFiles, checkedFunctions: functions.length, violations, stale }
 }
 
 export function buildBaseline(
@@ -231,18 +295,42 @@ export function loadBaseline(path: string): ComplexityBaseline {
   return { threshold: parsed.threshold, entries: parsed.entries }
 }
 
+function formatStaleEntry(entry: StaleBaselineEntry, threshold: number): string {
+  if (!entry.fn) return `  ${entry.key}  deleted (remove baseline ${entry.baseline})`
+  const loc = `${entry.fn.file}:${entry.fn.line}  ${entry.fn.name}`
+  if (entry.reason === "resolved") {
+    return `  ${loc}  complexity ${entry.score} <= threshold ${threshold} (remove baseline ${entry.baseline})`
+  }
+  return `  ${loc}  complexity ${entry.score} < baseline ${entry.baseline} (tighten baseline)`
+}
+
 export function formatReport(report: ComplexityReport): string {
-  if (report.violations.length === 0) {
+  if (report.violations.length === 0 && report.stale.length === 0) {
     return `Complexity check passed: ${report.checkedFunctions} functions across ${report.checkedFiles} files (threshold ${report.threshold}).`
   }
-  const rows = report.violations.map(({ fn, limit, reason }) => {
-    const label = reason === "regressed" ? `baseline ${limit}` : `limit ${limit}`
-    return `  ${fn.file}:${fn.line}  ${fn.name}  complexity ${fn.score} > ${label} (${reason})`
-  })
-  return [
-    `Complexity check failed: ${report.violations.length} violation(s) (threshold ${report.threshold}):`,
-    ...rows,
-  ].join("\n")
+  const sections: string[] = []
+  if (report.violations.length > 0) {
+    const rows = report.violations.map(({ fn, limit, reason }) => {
+      const label = reason === "regressed" ? `baseline ${limit}` : `limit ${limit}`
+      return `  ${fn.file}:${fn.line}  ${fn.name}  complexity ${fn.score} > ${label} (${reason})`
+    })
+    sections.push(
+      [
+        `Complexity check failed: ${report.violations.length} violation(s) (threshold ${report.threshold}):`,
+        ...rows,
+      ].join("\n"),
+    )
+  }
+  if (report.stale.length > 0) {
+    const rows = report.stale.map((entry) => formatStaleEntry(entry, report.threshold))
+    sections.push(
+      [
+        `Complexity baseline is stale: ${report.stale.length} entry/entries out of date (run \`bun scripts/complexity-check.ts --update-baseline\`):`,
+        ...rows,
+      ].join("\n"),
+    )
+  }
+  return sections.join("\n")
 }
 
 export async function runCli(
@@ -279,7 +367,7 @@ export async function runCli(
     : { threshold: thresholdOverride ?? DEFAULT_THRESHOLD, entries: {} }
   if (thresholdOverride !== undefined) baseline.threshold = thresholdOverride
   const report = evaluateComplexity(functions, baseline, files.length)
-  if (report.violations.length > 0) {
+  if (report.violations.length > 0 || report.stale.length > 0) {
     io.error(formatReport(report))
     return 1
   }

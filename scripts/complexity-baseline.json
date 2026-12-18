@@ -23,7 +23,7 @@
     "src/summary-ot.ts::followSummary.replay": 20,
     "src/summary-ot.ts::matches": 16,
     "src/summary-ot.ts::methods.valid": 47,
-    "src/summary-ot.ts::verifiedCounts.<anonymous>": 17,
+    "src/summary-ot.ts::verifiedCounts.return <anonymous>": 17,
     "src/summary-storage.ts::fold": 51,
     "src/summary-storage.ts::verify": 16,
     "src/tui/host.tsx::registerHost.run": 22,
