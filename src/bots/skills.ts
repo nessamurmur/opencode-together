@@ -33,8 +33,9 @@ export function parseSkill(name: string, text: string): Skill {
     Object.values(header ?? {}).some((value) => value !== null && typeof value === "object")
   )
     throw new Error("Use unique YAML keys on separate unindented lines with scalar values in SKILL.md.")
-  // YAML forbids control characters other than tab and line breaks, but the parser accepts them.
-  if (Object.values(header ?? {}).some((value) => typeof value === "string" && /(?![\t\n\r])\p{Cc}/u.test(value)))
+  // YAML forbids control characters other than tab and the line breaks LF, CR and U+0085, but the parser
+  // accepts all of them.
+  if (Object.values(header ?? {}).some((value) => typeof value === "string" && /(?![\t\n\r\u0085])\p{Cc}/u.test(value)))
     throw new Error("Remove control characters from the SKILL.md front matter.")
   const { name: declared, description } = (header ?? {}) as Partial<Skill>
   if (declared !== name) throw new Error(`The SKILL.md name must match the folder "${name}".`)

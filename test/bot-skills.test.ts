@@ -49,7 +49,14 @@ test("control characters in front matter cannot replace a saved skill", async ()
     expect(await readFile(join(dir, "first-train", "SKILL.md"), "utf8")).toBe(text)
     expect(await skills(dir).list()).toEqual({ skills: [parseSkill("first-train", text)], errors: [] })
   }
-  // YAML permits a tab inside plain text.
+  // YAML permits a tab and the line break U+0085, written literally or as the escape \N.
+  const nextLine = "Platform\u0085Check times"
+  expect(parseSkill("first-train", `---\nname: first-train\ndescription: ${nextLine}\n---\nLeave.`).description).toBe(
+    nextLine,
+  )
+  expect(
+    parseSkill("first-train", '---\nname: first-train\ndescription: "Platform\\NCheck times"\n---\nLeave.').description,
+  ).toBe(nextLine)
   expect(parseSkill("first-train", "---\nname: first-train\ndescription: Timetable\t9\n---\nLeave.").description).toBe(
     "Timetable\t9",
   )
