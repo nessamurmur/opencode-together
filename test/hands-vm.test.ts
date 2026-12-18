@@ -49,7 +49,49 @@ for (const backend of [guest, localBackend()]) {
     const result = await run({ name: "vm_read", path: "word" })
     expect(result).toContain("readable")
     expect(result).toMatch(/skipped/i)
-    expect(await run({ name: "vm_read", path: "." })).toBe("word\n")
+    expect(await run({ name: "vm_read", path: "." })).toBe("word")
+  })
+
+  projectTest("skips invalid UTF-8 filenames and keeps valid neighbours readable", async (dir, run) => {
+    await writeFile(join(dir, "readable"), "kept")
+    await writeFile(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0x61, 0xff, 0x62])]), "bad")
+    const result = await run({ name: "vm_read", path: "readable" })
+    expect(result).toContain("kept")
+    expect(result).toMatch(/skipped/i)
+    expect(await run({ name: "vm_read", path: "." })).toBe("readable")
+  })
+
+  projectTest("reads a regular file whose content starts with the dir tag literally", async (dir, run) => {
+    await writeFile(join(dir, "word"), "dir:aGVsbG8=")
+    expect(await run({ name: "vm_read", path: "word" })).toBe("dir:aGVsbG8=")
+  })
+
+  projectTest("does not count skipped symlinks toward the entry limit", async (dir, run) => {
+    for (let i = 0; i < 1024; i++) await writeFile(join(dir, `f${i}`), `${i}`)
+    await symlink(join(dir, "f0"), join(dir, "link"))
+    expect(await run({ name: "vm_read", path: "f0" })).toBe("0")
+  })
+
+  projectTest("lists a nested directory without the parent prefix", async (dir, run) => {
+    await mkdir(join(dir, "src"))
+    await writeFile(join(dir, "src", "word"), "hi")
+    expect(await run({ name: "vm_read", path: "src" })).toBe("word")
+  })
+
+  projectTest("lists filenames unambiguously when they contain newlines", async (dir, run) => {
+    await writeFile(join(dir, "a\nb"), "one")
+    await writeFile(join(dir, "a"), "two")
+    await writeFile(join(dir, "b"), "three")
+    const listing = await run({ name: "vm_read", path: "." })
+    expect(listing.split("\n").sort()).toEqual(["a", "a\\nb", "b"])
+  })
+
+  projectTest("refuses to read a 3 MiB file and destroys promptly", async (dir, run, id) => {
+    await writeFile(join(dir, "huge"), Buffer.alloc(3 << 20, 0))
+    await expect(run({ name: "vm_read", path: "huge" })).rejects.toThrow(/limit/i)
+    const destroyStart = performance.now()
+    await backend.destroy(await backend.create(botSpec(id), opts), opts)
+    expect(performance.now() - destroyStart).toBeLessThan(5000)
   })
 
   projectTest("rejects a patch without changing the Latin-1 bytes in the VM", async (dir, run) => {
