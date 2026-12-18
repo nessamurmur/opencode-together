@@ -12,20 +12,15 @@ function checkName(name: string) {
     throw new Error("Use 1 to 64 lowercase letters or digits with single hyphens between words.")
 }
 
-export function parseSkill(name: string, text: string): Skill {
-  checkName(name)
-  if (typeof text !== "string" || !text.isWellFormed()) throw new Error("Provide SKILL.md as UTF-8 text.")
-  if (Buffer.byteLength(text) > skillLimit) throw new Error(tooLarge)
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
-  if (!match) throw new Error("Start SKILL.md with YAML front matter between two --- lines.")
+function parseHeader(text: string): unknown {
   let header: unknown
   try {
-    header = Bun.YAML.parse(match[1])
+    header = Bun.YAML.parse(text)
   } catch {
     throw new Error("Invalid YAML in SKILL.md front matter.")
   }
   // Bun keeps the last duplicate key. In a flat block mapping each field must add one key.
-  const fields = match[1].split(/[\r\n]/).filter((line) => line && !/^[ #]/.test(line))
+  const fields = text.split(/[\r\n]/).filter((line) => line && !/^[ #]/.test(line))
   // Dots are part of a flat key, so `meta.version: 2` is one field.
   if (
     fields.some((line) => !/^(["']?)[\w-]+(?:\.[\w-]+)*\1 *:/.test(line)) ||
@@ -37,6 +32,16 @@ export function parseSkill(name: string, text: string): Skill {
   // accepts all of them.
   if (Object.values(header ?? {}).some((value) => typeof value === "string" && /(?![\t\n\r\u0085])\p{Cc}/u.test(value)))
     throw new Error("Remove control characters from the SKILL.md front matter.")
+  return header
+}
+
+export function parseSkill(name: string, text: string): Skill {
+  checkName(name)
+  if (typeof text !== "string" || !text.isWellFormed()) throw new Error("Provide SKILL.md as UTF-8 text.")
+  if (Buffer.byteLength(text) > skillLimit) throw new Error(tooLarge)
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
+  if (!match) throw new Error("Start SKILL.md with YAML front matter between two --- lines.")
+  const header = parseHeader(match[1])
   const { name: declared, description } = (header ?? {}) as Partial<Skill>
   if (declared !== name) throw new Error(`The SKILL.md name must match the folder "${name}".`)
   if (typeof description !== "string" || !description.trim()) throw new Error("Add a description to SKILL.md.")
