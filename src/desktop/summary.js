@@ -101,9 +101,14 @@ export function summaryRoom(session, option) {
   const help = el("p", "", "Type together or let a separate model summarize the room chat.")
   const write = el("button", "more", "Summarize chat · Enter")
   let seat, draft, receipt, sending, opening, refresh
-  let pending = Promise.resolve()
-  const call = (name, data) => client[name]({ ...seat, ...data }, { location })
   const locked = (value = draft) => !!(value?.sentBy || value?.sendUncertain)
+  let pending = Promise.resolve()
+
+  // The local draft was editable, and the reply shows it was sent or replaced by a newer draft.
+  function movedOn(draft, next, draftID) {
+    return !!draft && !locked(draft) && !next.sendUncertain && !!(next.sentBy || next.draftID !== draftID)
+  }
+  const call = (name, data) => client[name]({ ...seat, ...data }, { location })
   function draw() {
     const sender = draft?.sentBy
     const fixed = locked()
@@ -121,55 +126,74 @@ export function summaryRoom(session, option) {
     hint.textContent = fixed ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`
   }
 
+  async function requestNext(draftID, version, text, target) {
+    if (opening) {
+      opening = false
+      return { next: await call("open") }
+    }
+    if (!draft || locked()) return { stop: "break" }
+    if (receipt) return { next: receipt }
+    if (target !== text) return { next: await call("update", { draftID, version, diff: diff(text, target) }) }
+    if (refresh) {
+      refresh = false
+      const next = (await call("snapshot")).summary
+      if (!next || receipt || (!next.sendUncertain && input.value !== target)) return { stop: "continue" }
+      return { next }
+    }
+    if (sending) {
+      const next = await call("send", { draftID, expectedVersion: version })
+      sending = false
+      if (!next.sentBy) note.textContent = "The draft changed. Review it before sending."
+      return { next }
+    }
+    return { stop: "break" }
+  }
+
+  async function recoverSent(error, text, target) {
+    if (error?.type !== "draft_sent") throw error
+    const next = receipt ?? (await call("snapshot")).summary
+    if (!next) throw error
+    return { next, base: text ?? target }
+  }
+
+  // One pass of the sync loop: ask the server, then fold the reply into the editor.
+  async function syncOnce() {
+    const { draftID, version, text } = draft ?? {}
+    const target = opening && draft && !locked(draft) ? text : input.value
+    let base = target
+    let next
+    try {
+      const step = await requestNext(draftID, version, text, target)
+      if (step.stop) return step.stop
+      next = step.next
+    } catch (error) {
+      ;({ next, base } = await recoverSent(error, text, target))
+    }
+    await applyReply(next, base, { draftID, text, target })
+    return "continue"
+  }
+
+  async function applyReply(next, base, { draftID, text, target }) {
+    if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
+      sending = false
+      note.textContent = "The draft changed. Review it before sending."
+    }
+    if (movedOn(draft, next, draftID) && input.value !== text) {
+      next = await call("open")
+      const edit = diff(text, input.value)
+      input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join("\n")
+      note.textContent = "Your edit moved to a new draft."
+      refresh = true
+    } else merge(input, base, next.text)
+    draft = next
+    if (locked() || draftID !== next.draftID) receipt = undefined
+    if (locked()) note.textContent = ""
+    draw()
+  }
+
   async function sync() {
     while (seat) {
-      const { draftID, version, text } = draft ?? {}
-      const target = opening && draft && !locked() ? text : input.value
-      let base = target
-      let next
-      try {
-        if (opening) {
-          opening = false
-          next = await call("open")
-        } else if (!draft || locked()) break
-        else if (receipt) next = receipt
-        else if (target !== text) next = await call("update", { draftID, version, diff: diff(text, target) })
-        else if (refresh) {
-          refresh = false
-          next = (await call("snapshot")).summary
-          if (!next || receipt || (!next.sendUncertain && input.value !== target)) continue
-        } else if (sending) {
-          next = await call("send", { draftID, expectedVersion: version })
-          sending = false
-          if (!next.sentBy) note.textContent = "The draft changed. Review it before sending."
-        } else break
-      } catch (error) {
-        if (error?.type !== "draft_sent") throw error
-        next = receipt ?? (await call("snapshot")).summary
-        if (!next) throw error
-        base = text ?? target
-      }
-      if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
-        sending = false
-        note.textContent = "The draft changed. Review it before sending."
-      }
-      if (
-        draft &&
-        !locked() &&
-        !next.sendUncertain &&
-        (next.sentBy || next.draftID !== draftID) &&
-        input.value !== text
-      ) {
-        next = await call("open")
-        const edit = diff(text, input.value)
-        input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join("\n")
-        note.textContent = "Your edit moved to a new draft."
-        refresh = true
-      } else merge(input, base, next.text)
-      draft = next
-      if (locked() || draftID !== next.draftID) receipt = undefined
-      if (locked()) note.textContent = ""
-      draw()
+      if ((await syncOnce()) === "break") break
     }
   }
   function flush() {

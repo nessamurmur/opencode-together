@@ -97,6 +97,72 @@ export function createDraft(
     note = "The draft changed. Review it before sending."
   }
 
+  type SaveStep = "show" | "skip" | "break" | "return"
+
+  // A logged draft keeps the exact target so a lost reply can be retried verbatim.
+  function holdPending(target: string): boolean {
+    if (!summary.logged) return true
+    if (!seat.memberID || (pending && pending.memberID !== seat.memberID)) {
+      note = "Seat changed. Copy your edits before reopening the room."
+      show()
+      return false
+    }
+    pending ??= { target, memberID: seat.memberID }
+    return true
+  }
+
+  function savedEdit(result: Summary, target: string): SaveStep {
+    if (locked()) return "break"
+    if (pending) {
+      pending = undefined
+      note = undefined
+    }
+    if (submitted !== undefined && target !== result.text) review()
+    text = merge(target, result.text, text)
+    summary = result
+    return "show"
+  }
+
+  function refreshed(latest: Summary | null | undefined, draftID: string): SaveStep {
+    if (locked()) return "break"
+    if (!latest || sent) return "skip"
+    if (!latest.sendUncertain && (submitted ?? text) !== summary.text) return "skip"
+    if (latest.sentBy) {
+      sent = latest
+      return "skip"
+    }
+    if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
+    text = merge(summary.text, latest.text, text)
+    summary = latest
+    return "show"
+  }
+
+  function submittedSend(result: Summary): SaveStep {
+    if (locked()) return "break"
+    if (result.sentBy) {
+      sent = result
+      return "skip"
+    }
+    review()
+    text = merge(summary.text, result.text, text)
+    summary = result
+    return "show"
+  }
+
+  function failedSave(cause: unknown, target: string): SaveStep | "rethrow" | "afterSend" {
+    if (locked()) return "break"
+    const type = errorType(cause)
+    const invalid = type === "rpc.invalid_input" || type === "invalid_update"
+    if (pending && (invalid || type === "draft_sent")) {
+      pending = undefined
+      note = undefined
+      show()
+      if (invalid && text !== target) return "skip"
+    }
+    if (type !== "draft_sent") return "rethrow"
+    return "afterSend"
+  }
+
   async function save() {
     busy = true
     try {
@@ -107,59 +173,28 @@ export function createDraft(
           if (sent) {
             await afterSend()
           } else if (target !== summary.text) {
-            if (summary.logged) {
-              if (!seat.memberID || (pending && pending.memberID !== seat.memberID)) {
-                note = "Seat changed. Copy your edits before reopening the room."
-                show()
-                return
-              }
-              pending ??= { target, memberID: seat.memberID }
-            }
+            if (!holdPending(target)) return
             const result = await seat.update(draftID, { version, diff: diff(summary.text, target) }, pending?.memberID)
-            if (locked()) break
-            if (pending) {
-              pending = undefined
-              note = undefined
-            }
-            if (submitted !== undefined && target !== result.text) review()
-            text = merge(target, result.text, text)
-            summary = result
+            const step = savedEdit(result, target)
+            if (step === "break") break
           } else if (refresh) {
             // Versions are opaque. Read the latest snapshot even when events arrive out of order.
             refresh = false
             const latest = (await seat.snapshot()).summary
-            if (locked()) break
-            if (!latest || sent) continue
-            if (!latest.sendUncertain && (submitted ?? text) !== summary.text) continue
-            if (latest.sentBy) {
-              sent = latest
-              continue
-            }
-            if (submitted !== undefined && (latest.text !== submitted || latest.draftID !== draftID)) review()
-            text = merge(summary.text, latest.text, text)
-            summary = latest
+            const step = refreshed(latest, draftID)
+            if (step === "break") break
+            if (step === "skip") continue
           } else if (submitted !== undefined) {
             const result = await seat.send(draftID, version)
-            if (locked()) break
-            if (result.sentBy) {
-              sent = result
-              continue
-            }
-            review()
-            text = merge(summary.text, result.text, text)
-            summary = result
+            const step = submittedSend(result)
+            if (step === "break") break
+            if (step === "skip") continue
           } else break
         } catch (cause) {
-          if (locked()) break
-          const type = errorType(cause)
-          const invalid = type === "rpc.invalid_input" || type === "invalid_update"
-          if (pending && (invalid || type === "draft_sent")) {
-            pending = undefined
-            note = undefined
-            show()
-            if (invalid && text !== target) continue
-          }
-          if (type !== "draft_sent") throw cause
+          const step = failedSave(cause, target)
+          if (step === "break") break
+          if (step === "skip") continue
+          if (step === "rethrow") throw cause
           await afterSend()
         }
         show()

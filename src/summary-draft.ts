@@ -836,6 +836,36 @@ function createHome(
     await emit({ room, ...at, summary, ...(op && { op }) })
   }
 
+  function loggedCatchUp(
+    current: Generation,
+    state: SummaryRead,
+    request: Request,
+    at: ReturnType<typeof stamp>["at"],
+  ) {
+    if (!state.summary) return "draft_sent" as const
+    const { draftID } = state.summary
+    const boundary = current.suffix.findLastIndex((r) => r.lifetime !== at.lifetime || r.draftID !== draftID)
+    const ops = current.suffix
+      .slice(boundary + 1)
+      .filter((r) => r.kind === "edit")
+      .slice(-64)
+      .map(operation)
+    return catchUp(loggedSummary(state.summary, current.head), request, at, current.head.send ? undefined : ops)
+  }
+
+  function loggedReply(reply: Summary, room: RoomKey, seat: Seat, request: Request, protocol: "v1" | "v2") {
+    if (!installed()) throw replaced
+    const { members } = stamp(room).at
+    if (!members.includes(seat.member)) return "not_member" as const
+    if (protocol === "v2") return reply
+    return v1Reply(reply, request, members)
+  }
+
+  function v1Reply(reply: Summary, request: Request, members: readonly Member[]) {
+    const editors = request.seq === undefined ? reply.editors.filter((m) => members.includes(m)) : reply.editors
+    return { ...reply, editors, logged: true as const }
+  }
+
   async function logged(
     method: Method,
     request: Request & { after?: SummaryCursor },
@@ -852,17 +882,7 @@ function createHome(
       const state = read(current, at)
       if (state.members.length && !state.members.includes(seat.member)) return "not_member" as const
       if (!state.members.length && !state.summary) return "draft_sent" as const
-      if (protocol === "v1") {
-        if (!state.summary) return "draft_sent" as const
-        const { draftID } = state.summary
-        const boundary = current.suffix.findLastIndex((r) => r.lifetime !== at.lifetime || r.draftID !== draftID)
-        const ops = current.suffix
-          .slice(boundary + 1)
-          .filter((r) => r.kind === "edit")
-          .slice(-64)
-          .map(operation)
-        return catchUp(loggedSummary(state.summary, current.head), request, at, current.head.send ? undefined : ops)
-      }
+      if (protocol === "v1") return loggedCatchUp(current, state, request, at)
       if (!request.after) throw new Error("Missing replay cursor")
       return replay(state, current.suffix, request.after)
     }
@@ -870,13 +890,57 @@ function createHome(
     if (typeof result === "string") return result
     if ("read" in result) return protocol === "v2" ? result.read : loggedSummary(result.reply, result.head)
     if (result.historical) return result
-    if (!installed()) throw replaced
-    const { members } = stamp(room).at
-    if (!members.includes(seat.member)) return "not_member" as const
-    if (protocol === "v2") return result.reply
-    const editors =
-      request.seq === undefined ? result.reply.editors.filter((m) => members.includes(m)) : result.reply.editors
-    return { ...result.reply, editors, logged: true as const }
+    return loggedReply(result.reply, room, seat, request, protocol)
+  }
+
+  type SaveRecord = (record: RoomRecord, retry: RetryState) => Promise<Generation>
+
+  // Opening closes an imported Send without a receipt as delivery_unknown, or starts a new draft after a closed Send.
+  async function prepareOpen(
+    request: CommitRequest,
+    current: Generation,
+    seat: Seat,
+    lifetime: string,
+    saveRecord: SaveRecord,
+  ) {
+    const { head } = current
+    const { send } = head
+    if (request.method !== "open") return current
+    if (send && "legacy" in send && send.status === "attempted") {
+      const state = await saveRecord(closeLegacyRecord(current, seat.member, lifetime, request.protocol), current.retry)
+      if (!installed()) throw replaced
+      return state
+    }
+    if (
+      !head.draftID ||
+      send?.status === "delivered" ||
+      (send?.status === "delivery_unknown" && request.protocol === "v2" && !("legacy" in send))
+    ) {
+      const record = createRecord(current, seat.member, lifetime, request.protocol)
+      const retry: Evidence = { highest: {}, recent: [], horizon: 0 }
+      if (send && "freeze" in send) retry.pin = { freeze: send.freeze, status: send.status }
+      const state = await saveRecord(record, retry)
+      if (!installed()) throw replaced
+      return state
+    }
+    return current
+  }
+
+  async function openReply(room: RoomKey, position: Position, state: Generation, seat: Seat, opened: Set<Member>) {
+    let snapshot = read(state)
+    if (!state.head.send) {
+      const joined = !opened.has(seat.member)
+      opened.add(seat.member)
+      snapshot = read(state)
+      if (joined && snapshot.summary && snapshot.members.includes(seat.member)) {
+        await publish(room, position, snapshot.summary)
+        snapshot = read(state)
+      }
+    }
+    if (!snapshot.summary || !snapshot.members.includes(seat.member)) return "not_member" as const
+    const last = state.retry.highestV2?.[seat.member.memberID] ?? -1
+    const nextSeq = last === Number.MAX_SAFE_INTEGER ? null : last + 1
+    return { reply: snapshot.summary, head: state.head, record: undefined, read: { ...snapshot, nextSeq } }
   }
 
   async function commit(request: CommitRequest, seat: Seat) {
@@ -884,24 +948,7 @@ function createHome(
     const tx = admission(room, seat, await begin(room))
     if (typeof tx === "string") return tx
     const { current, members, lifetime, position, saveRecord } = tx
-    let state = current
-    const { head } = current
-    const { send } = head
-    if (request.method === "open" && send && "legacy" in send && send.status === "attempted") {
-      state = await saveRecord(closeLegacyRecord(current, seat.member, lifetime, request.protocol), current.retry)
-      if (!installed()) throw replaced
-    } else if (
-      request.method === "open" &&
-      (!head.draftID ||
-        send?.status === "delivered" ||
-        (send?.status === "delivery_unknown" && request.protocol === "v2" && !("legacy" in send)))
-    ) {
-      const record = createRecord(current, seat.member, lifetime, request.protocol)
-      const retry: Evidence = { highest: {}, recent: [], horizon: 0 }
-      if (send && "freeze" in send) retry.pin = { freeze: send.freeze, status: send.status }
-      state = await saveRecord(record, retry)
-      if (!installed()) throw replaced
-    }
+    const state = await prepareOpen(request, current, seat, lifetime, saveRecord)
     const { draftID } = state.head
     if (!draftID) return "draft_sent" as const
     if (position.open?.draftID !== draftID) {
@@ -915,22 +962,7 @@ function createHome(
     }
     const opened = position.open.editors
     const active = (member: Member) => opened.has(member)
-    if (request.method === "open") {
-      let snapshot = read(state)
-      if (!state.head.send) {
-        const joined = !opened.has(seat.member)
-        opened.add(seat.member)
-        snapshot = read(state)
-        if (joined && snapshot.summary && snapshot.members.includes(seat.member)) {
-          await publish(room, position, snapshot.summary)
-          snapshot = read(state)
-        }
-      }
-      if (!snapshot.summary || !snapshot.members.includes(seat.member)) return "not_member" as const
-      const last = state.retry.highestV2?.[seat.member.memberID] ?? -1
-      const nextSeq = last === Number.MAX_SAFE_INTEGER ? null : last + 1
-      return { reply: snapshot.summary, head: state.head, record: undefined, read: { ...snapshot, nextSeq } }
-    }
+    if (request.method === "open") return openReply(room, position, state, seat, opened)
 
     const staged = stageDecision(current, seat, lifetime, request, members.filter(active))
     if (typeof staged !== "string" && staged.record) {
@@ -943,7 +975,6 @@ function createHome(
   async function act(method: Method, request: Request, seat: Seat) {
     const { room, draftID } = request
     if (method === "update" && "update" in request) return "version_mismatch" as const
-    if (summaryLog?.(room)) return logged(method, request, seat, "v1")
     const draft = await load(room)
     if (!installed()) throw replaced
     const position = stamp(room, false, draft)
@@ -1162,6 +1193,8 @@ export function summaryDrafts(
         if (method === "open") await activate(request.room)
         return route(request.room, (home) => home.logged(method, copy, seat))
       }
+      if (summaryLog?.(request.room))
+        return project(request.room, (home) => home.logged(method, structuredClone(request), seat, "v1"))
       return project(request.room, (home) => home.act(method, request, seat))
     },
     async commit(input: CommitRequest) {

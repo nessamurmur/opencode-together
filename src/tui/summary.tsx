@@ -22,6 +22,11 @@ export type Draft = {
   finish: (value?: string) => void
 }
 
+// A draft that is sent, unconfirmed, non-empty, or waiting on a retry note cannot take a generated summary.
+function holdsText(target: Draft) {
+  return !!(target.sentBy || target.sendUncertain || target.text || (target.retryOrRefresh && target.note))
+}
+
 export function createSummary({
   ctx,
   view,
@@ -94,6 +99,20 @@ export function createSummary({
     })
   }
 
+  const ensureOpen = async (owner: Seat, room: RoomKey, memberID: string) => {
+    const shown = draft()
+    if (shown && !shown.sentBy && openedBy === memberID) return
+    if (opening?.memberID !== memberID) {
+      const ready = open(owner, room, memberID)
+        .catch(report)
+        .finally(() => {
+          if (opening?.memberID === memberID) opening = undefined
+        })
+      opening = { memberID, ready }
+    }
+    await opening.ready
+  }
+
   const sendSummary = async (mode?: "visit" | "write") => {
     const current = view()
     const owner = seat()
@@ -105,28 +124,9 @@ export function createSummary({
       if (ctx.ui.panel.current()?.name !== PANEL) ctx.ui.panel.open(PANEL)
       setTimeout(() => ctx.keymap.dispatch("pane.focus.right"))
     }
-    if (!draft() || draft()?.sentBy || openedBy !== current.me) {
-      if (opening?.memberID !== current.me) {
-        const ready = open(owner, current.room, current.me)
-          .catch(report)
-          .finally(() => {
-            if (opening?.memberID === current.me) opening = undefined
-          })
-        opening = { memberID: current.me, ready }
-      }
-      await opening.ready
-    }
+    await ensureOpen(owner, current.room, current.me)
     const target = draft()
-    if (
-      mode === "visit" ||
-      owner !== seat() ||
-      !target ||
-      target.sendUncertain ||
-      target.text ||
-      (target.retryOrRefresh && target.note) ||
-      writing()
-    )
-      return
+    if (mode === "visit" || owner !== seat() || !target || holdsText(target) || writing()) return
     if (!current.messages.length) return ctx.ui.toast.show({ message: "No room chat to summarize yet." })
     const draftID = target.draftID
     setWriting(true)
@@ -143,19 +143,11 @@ export function createSummary({
           ctx.data.session.get(current.room)?.model ??
           (picked && { providerID: picked.providerID, id: picked.modelID }),
       })
-      if (target !== draft() || target.sentBy || target.sendUncertain || target.text) return
+      if (target !== draft() || holdsText(target)) return
       const latest = (await owner.snapshot()).summary
       if (!latest || latest.draftID !== draftID || latest.sentBy || latest.sendUncertain || latest.text)
         return latest && latest.draftID === draftID ? active?.apply(latest) : active?.resync()
-      if (
-        target !== draft() ||
-        target.draftID !== draftID ||
-        target.sentBy ||
-        target.sendUncertain ||
-        target.text ||
-        (target.retryOrRefresh && target.note)
-      )
-        return
+      if (target !== draft() || target.draftID !== draftID || holdsText(target)) return
       await owner.update(latest.draftID, {
         version: latest.version,
         expectedVersion: latest.version,
