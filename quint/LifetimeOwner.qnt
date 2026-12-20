@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// One room shared by two plugin copies, as in tla/LifetimeOwner.tla.
+// Multi-copy lifetime owner model: one room shared by two plugin copies.
 // Only home serves requests. Either timer can sweep the shared seat map.
 module LifetimeOwnerModel {
   const Steps: int
@@ -270,7 +270,7 @@ module LifetimeOwnerModel {
     s' = s,
   }
 
-  // Invariants from LifetimeOwner.tla. Empty rooms report order zero.
+  // Lifetime owner invariants. Empty rooms report order zero.
   val I1Lifetime = s.out.kind != "none" implies (s.out.life == s.seen and not(s.old.contains(s.seen)))
   val I2OrderResets = s.out.kind != "none" implies s.out.order == (if (s.out.occ) s.oOrder else 0)
   val I3OneLifetime = (s.out.kind == "catchUp" and s.out.occ) implies s.out.ops == s.oHist

@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Shared room state and transitions from tla/Room.tla.
+// Shared room state and transitions: presence, chat storage, client views and liveness.
 module RoomModel {
   pure val Clients = Set("c1", "c2")
   pure val Intruder = "eve"
@@ -71,7 +71,7 @@ module RoomModel {
   pure def Without(f: Seats, m: Member): Seats =
     f.keys().exclude(Set(m)).mapBy(k => f.get(k))
 
-  // Message ids stay one-based like DOMAIN said[r] in Room.tla.
+  // Message ids are one-based indices into said[r].
   pure def Ascending(ids: Set[int]): List[int] =
     range(1, MaxSaid + 1).select(i => ids.contains(i))
   pure def Range(v: List[int]): Set[int] = v.indices().map(p => v.nth(p))
@@ -270,7 +270,7 @@ module RoomModel {
     Intrude, Expire, ChatSweep, Tick,
   }
 
-  // Fairness is part of Spec in Room.tla. Quint checks it as a premise.
+  // Fairness assumptions checked as the premise of SilentMemberRemoved.
   temporal Fairness = and {
     Tick.strongFair(Set(s)),
     Expire.weakFair(Set(s)),
@@ -283,7 +283,7 @@ module RoomModel {
   temporal SilentMemberRemoved = Fairness implies
     Rooms.forall(r => Ids.forall(m => always(Silent(r, m) implies eventually(not(Silent(r, m))))))
 
-  // Rules from Room.tla. Status and breach are also checked by Quint's types.
+  // Room safety invariants. Status and breach are also checked by Quint's types.
   val TypeOK = and {
     Rooms.forall(r => s.seats.get(r).keys().subseteq(Ids)),
     Rooms.forall(r => s.seats.get(r).keys().forall(m => s.seats.get(r).get(m).in(0.to(ExpiryTicks)))),
@@ -365,7 +365,7 @@ module RoomView {
     .then(SayTrim("c1")).expect(s.view.get("c1") == [1])
 }
 
-// The default module runs RoomLiveness.cfg for the standalone temporal check.
+// The default module uses the liveness bounds for the standalone temporal check.
 module Room {
   import RoomModel(Rooms = Set("r1", "r2"), Cap = 3, MaxJoins = 2, MaxSaid = 0,
     StopRaces = false, ShowChat = false, Mutant = "none").*

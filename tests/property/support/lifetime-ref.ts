@@ -1,4 +1,4 @@
-// One function per action in LifetimeOwner.tla and LifetimeQueue.tla.
+// One function per action in quint/LifetimeOwner.qnt and quint/LifetimeQueue.qnt.
 // Each returns only the variables that action primes.
 
 export type Pos = { map: number; owner: string; life: number; order: number }
@@ -217,7 +217,7 @@ export type OwnerAction = keyof typeof ownerDefined
 type Patch = Partial<Owner>
 type Announcer = (s: Owner, copy: string) => string
 
-// The oracle's view of an owed sweep event, as Watch in LifetimeOwner.tla. Sweep
+// The oracle's view of an owed sweep event, matching Watch in quint/LifetimeOwner.qnt. Sweep
 // sets owed and told itself.
 function watch(s: Owner, n: Owner): Patch {
   const ev = n.out

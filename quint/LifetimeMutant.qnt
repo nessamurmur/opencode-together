@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// One replacement from tla/LifetimeMutant.tla per config.
+// Each instance injects one lifetime bug into LifetimeModel.
 module LifetimeMutantStamp {
   import LifetimeModel(Changes = 3, Mutant = "PreviousOrder").* from "./Lifetime"
 }

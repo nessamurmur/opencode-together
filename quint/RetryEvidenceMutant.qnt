@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each instance selects one operator replacement from tla/RetryEvidenceMutant.tla.
+// Each instance injects one retry-evidence bug into RetryEvidenceModel.
 module RetryEvidenceMutantDecideTwice {
   import RetryEvidenceModel(RecordCap = 2, ReplyCap = 1, MaxSeq = 3, MaxSteps = 4,
     Mutant = "SkipCeilingCheck").* from "./RetryEvidence"

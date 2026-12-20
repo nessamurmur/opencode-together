@@ -5,7 +5,7 @@ import { step, type View } from "../src/tui/view.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 
 // Two says in the same millisecond can finish, and send their chat events, in the other order: the say handler
-// awaits storage between storing a message and announcing it. tla/RoomMutantOrder.cfg shows the interleaving.
+// awaits storage between storing a message and announcing it. RoomMutantOrder in quint/RoomMutant.qnt shows the interleaving.
 test("Desktop shows two messages from one millisecond in send order when their events arrive reversed", async () => {
   const server = await startRoom(1_800_000_000_000)
   try {

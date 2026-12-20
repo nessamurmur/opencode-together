@@ -561,7 +561,7 @@ const machine: hegel.stateful.StateMachine<Room> = {
   invariants: { outputs: { alwaysCheck: true, check: (_, r) => r.check() } },
 }
 
-test("server events and replies follow Lifetime.tla", () =>
+test("server events and replies follow the lifetime model", () =>
   hegel.testAsync(async (tc) => {
     await using r = await start()
     await hegel.stateful.runAsync(tc, machine, r, { stepCount: 24 })

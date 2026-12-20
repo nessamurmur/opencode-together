@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each instance selects one replacement from tla/LifetimeQueueMutant.tla.
+// Each instance injects one queue-anchor bug into LifetimeQueueModel.
 module LifetimeQueueMutantForget {
   import LifetimeQueueModel(Steps = 9, Mutant = "NeverRecords").* from "./LifetimeQueue"
 }
