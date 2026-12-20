@@ -1,21 +1,20 @@
-import { authenticate, EXPIRY_MS, expire, join, leave, type Presence, roster, type Seat } from "../../../src/presence.ts"
-import type {
-  Cursor,
-  PresenceEvent,
-  SummaryAck,
-  SummaryCatchUp,
-  SummaryEvent,
-  SummaryOp,
-} from "../../../src/rpc.ts"
+import {
+  authenticate,
+  EXPIRY_MS,
+  expire,
+  join,
+  leave,
+  type Presence,
+  roster,
+  type Seat,
+} from "../../../src/presence.ts"
+import type { Joined, PresenceEvent, SummaryAck, SummaryCatchUp, SummaryEvent, SummaryOp } from "../../../src/rpc.ts"
 import { serial } from "../../../src/summary-draft.ts"
 import type { ItfAdapter, ItfStep } from "./itf-driver.ts"
+import { LifetimeIds } from "./itf-lifetime-ids.ts"
 import { freshPlugin, freshRoom, startRoom } from "./room.ts"
 
-type LifetimeOpModel = {
-  readonly version: number
-  readonly previousVersion: number
-  readonly source: number
-}
+type Op = { readonly version: number; readonly previousVersion: number; readonly source: number }
 
 export type LifetimeState = {
   readonly seats: Set<string>
@@ -23,7 +22,7 @@ export type LifetimeState = {
   readonly life: number
   readonly order: number
   readonly issued: number
-  readonly history: readonly LifetimeOpModel[]
+  readonly history: readonly Op[]
   readonly pending: boolean
   readonly joining: { readonly stage: string; readonly expected: number; readonly sent: number }
   readonly method: string
@@ -36,7 +35,7 @@ export type LifetimeState = {
     readonly members: Set<string>
     readonly source: number
     readonly status: string
-    readonly ops: readonly LifetimeOpModel[]
+    readonly ops: readonly Op[]
     readonly version: number
   }
   readonly changes: number
@@ -47,534 +46,310 @@ export type LifetimeState = {
   readonly preserved: boolean
 }
 
-type SummaryRegistry = {
+type Server = Awaited<ReturnType<typeof startRoom>>
+type Stamp = { lifetime: number; order: number }
+type Versions = { previousVersion: number; version: number }[]
+
+// What a client sees of an output. Acks and refusals carry no cursor or roster, and operations carry no lifetime.
+type Observed = {
+  kind: string
+  status: string
+  at?: Stamp
+  members?: string[]
+  ops?: Versions
+  version?: number
+}
+
+export function observe(output: LifetimeState["output"]): Observed {
+  const { kind, status, at, version } = output
+  const members = [...output.members].sort()
+  const ops = output.ops.map((op) => ({ previousVersion: op.previousVersion, version: op.version }))
+  if (kind === "presence") return { kind, status, at, members }
+  if (kind === "join" || (kind === "catchUp" && status === "snapshot")) return { kind, status, at, members, version }
+  if (kind === "catchUp" && status === "ops") return { kind, status, at, members, ops, version }
+  if (kind === "summary") return { kind, status, at, ops, version }
+  if (kind === "ack") return { kind, status, version }
+  return { kind, status }
+}
+
+const NOTHING: Observed = { kind: "none", status: "none" }
+
+type Registry = {
   queue: Map<string, Promise<void>>
-  positions: Map<string, { cursor: Cursor }>
-  setups: Map<
-    string,
-    {
-      act(method: "open" | "update" | "send" | "catchUp", request: unknown, seat: Seat): Promise<unknown>
-    }
-  >
+  positions: Map<string, { cursor: { lifetime: string; order: number } }>
+  setups: Map<string, { act(method: "catchUp" | "update", request: unknown, seat: Seat): Promise<unknown> }>
   sweeps: Map<string, (room: string) => Promise<void>>
 }
 
-type Gate = {
-  entered: PromiseWithResolvers<void>
-  release: PromiseWithResolvers<void>
-}
-
 const presence = () => Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Presence
-const registry = () => Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as SummaryRegistry
+const registry = () => Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as Registry
 
-function makeGate(): Gate {
-  return { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+async function settle() {
+  for (let i = 0; i < 8; i++) await Promise.resolve()
 }
 
-async function flushMicrotasks(rounds = 8) {
-  for (let i = 0; i < rounds; i++) await Promise.resolve()
-}
-
-class LifetimeBinder {
-  private readonly ids = new Map<string, number>()
-  private readonly used = new Map<number, string>()
-
-  bind(uuid: string | undefined, expected: number, allowFreshDrainedEmpty = false): number {
-    if (!uuid) return 0
-    const known = this.ids.get(uuid)
-    if (known !== undefined) return known
-    if (expected > 0 && (!this.used.has(expected) || allowFreshDrainedEmpty)) {
-      this.ids.set(uuid, expected)
-      if (!this.used.has(expected)) this.used.set(expected, uuid)
-      return expected
-    }
-    return -1
-  }
-}
-
-type ObservedOutput = {
-  kind: string
-  at: { lifetime: number; order: number }
-  members: string[]
-  status: string
-  ops: { version: number; previousVersion: number; source: number }[]
-  version: number
-}
-
-const NO_OUTPUT: ObservedOutput = {
-  kind: "none",
-  at: { lifetime: 0, order: 0 },
-  members: [],
-  status: "none",
-  ops: [],
-  version: 0,
-}
-
-export function createLifetimeAdapter(): ItfAdapter<LifetimeState> {
-  let server: Awaited<ReturnType<typeof startRoom>> | undefined
+// Lifetime.qnt replayed through one room server. Join, Leave, Heartbeat and Expire change the seat map the way the
+// join, leave and beat handlers do. EmitPresence runs the announcement those handlers queue, and JoinReply reads
+// the snapshot the join handler returns. A storage write that waits until Publish holds each save.
+export function createLifetimeAdapter(): ItfAdapter<LifetimeState, { seats: string[]; output: Observed }> {
+  let server: Server | undefined
   let room = ""
   let directory = ""
   let draftID = ""
-  const seats = new Map<string, { room: string; memberID: string; secret: string }>()
-  const copies: Awaited<ReturnType<typeof startRoom>>[] = []
-  const versions: string[] = [""]
-  const binder = new LifetimeBinder()
   let seq = 0
-  let initialOrderOffset = 0
-  let lastOutput: ObservedOutput = NO_OUTPUT
+  // Start fixes order 5 for lifetime 1. Setup reaches a smaller order, so lifetime 1 orders shift by the difference.
+  let offset = 0
+  const seats = new Map<string, { room: string; memberID: string; secret: string }>()
+  const copies: Server[] = []
+  const versions = [""]
+  const ids = new LifetimeIds()
+  let output = NOTHING
+  let save: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined
+  let saving: Promise<unknown> | undefined
+  let admitted: Seat | undefined
+  let ack: SummaryAck | undefined
+  let reloads = 0
 
-  let saveSetWait: Gate | undefined
-  let activeSaveGate: Gate | undefined
-  let saveDone: Promise<unknown> | undefined
-  let reqSeat: Seat | undefined
-  let reqAck: SummaryAck | undefined
-
-  function requireServer() {
+  const srv = () => {
     if (!server) throw new Error("Lifetime adapter not initialized")
     return server
   }
+  const seat = (name: string) => {
+    const found = seats.get(name)
+    if (!found) throw new Error(`No seat ${name}`)
+    return found
+  }
+  const index = (version: string) => {
+    if (!versions.includes(version)) versions.push(version)
+    return versions.indexOf(version)
+  }
+  const names = (members: readonly { name: string }[]) => members.map((m) => m.name).sort()
+  const live = () => names(roster(presence(), room, srv().clock.now))
+  // Without a seat map or a queue tail the code holds no cursor for the room, so a fresh lifetime is correct.
+  const unanchored = (model: LifetimeState) =>
+    model.seats.size === 0 && !presence().has(room) && !registry().queue.has(room)
+  const stamp = (lifetime: string, order: number, model: LifetimeState): Stamp => {
+    const life = ids.bind(lifetime, model.output.at.lifetime, unanchored(model))
+    return { lifetime: life, order: life === 1 ? order + offset : order }
+  }
+  const ops = (list: readonly SummaryOp[]) =>
+    list.map((op) => ({ previousVersion: index(op.previousVersion), version: index(op.version) }))
 
-  function isDrainedEmpty(model: LifetimeState): boolean {
-    return model.seats.size === 0 && !presence().has(room) && !registry().queue.has(room)
+  // A seat that joins or beats must outlast every seat that has not, so Expire can keep exactly the fresh ones.
+  function outlast(model: LifetimeState) {
+    let stale = -1
+    for (const entry of presence().get(room)?.values() ?? []) {
+      if (!model.fresh.has(entry.member.name)) stale = Math.max(stale, entry.lastSeen)
+    }
+    if (stale >= srv().clock.now) srv().clock.now = stale + 1_000
   }
 
-  function orderForModel(actualOrder: number, modelLife: number): number {
-    return modelLife === 1 ? actualOrder + initialOrderOffset : actualOrder
+  // Start an edit and wait until its storage write has completed and is held.
+  async function edit(version: number) {
+    save = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
+    const held = save
+    saving = srv().call("update", {
+      ...seat("A"),
+      draftID,
+      version: versions[version],
+      seq: ++seq,
+      diff: { start: version, remove: 0, insert: "Y" },
+    })
+    await held.entered.promise
   }
 
-  function versionIndex(ver: string): number {
-    const idx = versions.indexOf(ver)
-    return idx >= 0 ? idx : -1
+  // A request admitted at Request still runs if its seat has gone since, as it does behind the room queue.
+  async function request(method: "catchUp" | "update", input: object) {
+    const credentials = seat("A")
+    if (authenticate(presence(), credentials, srv().clock.now)) return srv().call(method, { ...credentials, ...input })
+    const home = registry().setups.get(directory)
+    if (!home || !admitted) throw new Error("No admitted request")
+    const by = admitted
+    // The handlers turn a refusal string into an error reply.
+    const result = await serial(room, () => home.act(method, { ...credentials, ...input }, by))
+    return typeof result === "string" ? { type: result } : result
   }
 
-  function recordVersion(ver: string): number {
-    const existing = versions.indexOf(ver)
-    if (existing >= 0) return existing
-    versions.push(ver)
-    return versions.length - 1
-  }
-
-  function mapOps(ops: readonly SummaryOp[] | undefined, sourceLife: number) {
-    if (!ops) return []
-    return ops.map((op) => ({
-      version: recordVersion(op.version),
-      previousVersion: versionIndex(op.previousVersion),
-      source: sourceLife,
-    }))
-  }
-
-  function installStorageHooks(srv: Awaited<ReturnType<typeof startRoom>>) {
-    const origSet = srv.storage.set
-    srv.storage.set = async (key, value) => {
-      await origSet(key, value)
-      if (key.startsWith("summary/") && saveSetWait) {
-        const gate = saveSetWait
-        saveSetWait = undefined
-        gate.entered.resolve()
-        await gate.release.promise
+  async function reply(model: LifetimeState, prev: LifetimeState): Promise<Observed> {
+    const kind = prev.method
+    if (kind === "edit") {
+      if (model.phase === "saving") {
+        await edit(prev.version)
+        return { kind, status: "accepted" }
       }
+      const refused = await request("update", {
+        draftID,
+        version: versions.at(-1),
+        seq: ++seq,
+        diff: { start: prev.version, remove: 0, insert: "Y" },
+      })
+      return { kind, status: (refused as { type?: string }).type ?? "accepted" }
+    }
+    const result = (await request("catchUp", { draftID, version: "" })) as SummaryCatchUp | { type: string }
+    if ("type" in result) return { kind, status: result.type }
+    const at = stamp(result.lifetime, result.order, model)
+    const members = names(result.members)
+    if ("ops" in result)
+      return { kind, status: "ops", at, members, ops: ops(result.ops), version: index(result.version) }
+    return { kind, status: "snapshot", at, members, version: result.summary ? index(result.summary.version) : 0 }
+  }
+
+  async function publish(model: LifetimeState, prev: LifetimeState): Promise<Observed> {
+    save?.release.resolve()
+    save = undefined
+    const done = (await saving) as SummaryAck
+    saving = undefined
+    index(done.version)
+    if (prev.phase === "saving") ack = done
+    const event = srv()
+      .events.splice(0)
+      .find((e) => e.name === "summary")
+    if (!event) return NOTHING
+    const data = event.data as SummaryEvent
+    return {
+      kind: "summary",
+      status: "event",
+      at: stamp(data.lifetime, data.order, model),
+      ops: data.op ? ops([data.op]) : [],
+      version: index(data.summary.version),
     }
   }
 
-  function currentRosterNames(srv: Awaited<ReturnType<typeof startRoom>>): string[] {
-    return roster(presence(), room, srv.clock.now)
-      .map((m) => m.name)
-      .sort()
-  }
-
-  async function drainQueue() {
-    await registry().queue.get(room)
-    await flushMicrotasks(6)
-  }
-
-  function armSaveGate(): Gate {
-    const gate = makeGate()
-    saveSetWait = gate
-    activeSaveGate = gate
-    return gate
-  }
-
-  function startEditCall(srv: Awaited<ReturnType<typeof startRoom>>, textLen: number) {
-    const seatA = seats.get("A")
-    if (!seatA) throw new Error("Missing seat A for edit")
-    return srv.call("update", {
-      ...seatA,
-      draftID,
-      version: versions.at(-1),
-      seq: ++seq,
-      diff: { start: textLen, remove: 0, insert: "Y" },
-    })
-  }
+  const actions: Record<string, (model: LifetimeState, prev: LifetimeState, step: ItfStep<LifetimeState>) => unknown> =
+    {
+      Join(model) {
+        outlast(model)
+        const joined = join(presence(), room, "C", srv().clock.now)
+        seats.set("C", { room, memberID: joined.member.memberID, secret: joined.secret })
+      },
+      Leave(_model, _prev, step) {
+        leave(presence(), seat(step.picks.m as string))
+      },
+      async Heartbeat(model) {
+        outlast(model)
+        const beat = await srv().beat(seat("A"))
+        if ("type" in (beat as object)) throw new Error(`Heartbeat refused: ${JSON.stringify(beat)}`)
+      },
+      Expire(_model, prev, step) {
+        const remaining = step.picks.remaining as Set<string>
+        let dropped = srv().clock.now - EXPIRY_MS
+        for (const entry of presence().get(room)?.values() ?? []) {
+          if (!remaining.has(entry.member.name)) dropped = Math.max(dropped, entry.lastSeen)
+        }
+        if (remaining.size < prev.seats.size) srv().clock.now = Math.max(srv().clock.now, dropped + EXPIRY_MS)
+      },
+      // The model does not say whether the reload evaluates a fresh module, so alternate.
+      Reload: () => srv().reload(reloads++ % 2 === 0),
+      async ForgetIdle() {
+        expire(presence(), srv().clock.now)
+        await registry().queue.get(room)
+        await settle()
+      },
+      async EmitPresence(model) {
+        const announce = registry().sweeps.get(directory)
+        if (!announce) throw new Error("No registered announcer")
+        await announce(room)
+        const event = srv()
+          .events.splice(0)
+          .find((e) => e.name === "presence")
+        if (!event) return NOTHING
+        const data = event.data as PresenceEvent
+        return {
+          kind: "presence",
+          status: "event",
+          at: stamp(data.lifetime, data.order, model),
+          members: names(data.members),
+        }
+      },
+      async JoinReply(model) {
+        const snap = await srv().snapshot(room)
+        const at = stamp(snap.lifetime, snap.order, model)
+        const version = snap.summary ? index(snap.summary.version) : 0
+        return { kind: "join", status: "snapshot", at, members: names(snap.members), version }
+      },
+      DelaySave: (_model, prev) => edit(prev.version),
+      async LoadCopy() {
+        copies.push(await startRoom(srv().clock.now, undefined, `copy-${copies.length}-${room}`, await freshPlugin()))
+      },
+      // Uncache and Publish. The held write has already removed the live document, so Uncache needs no action.
+      Step: (model, prev) => (prev.cache === "restored" ? publish(model, prev) : undefined),
+      Request() {
+        admitted = authenticate(presence(), seat("A"), srv().clock.now)
+        if (!admitted) throw new Error("Request without a live seat A")
+        ack = undefined
+      },
+      // The request holds the room queue from its load to its reply, and announcements wait behind it. The adapter
+      // runs it whole at EmitReply, where the model checks the live roster.
+      Authenticate() {},
+      Dequeue() {},
+      ReadRoster() {},
+      EmitReply: (model, prev) => reply(model, prev),
+      EditReply() {
+        if (!ack) throw new Error("EditReply without a committed edit")
+        return { kind: "ack", status: "saved", version: ack.committedVersion ?? -1 }
+      },
+    }
 
   return {
     name: "Lifetime",
     stateVar: "s",
 
-    async init(step: ItfStep<LifetimeState>) {
+    async init(step) {
       room = freshRoom()
       directory = `life-${room}`
-      const initialMembers = [...step.model.seats].sort()
       server = await startRoom(0, undefined, directory, await freshPlugin())
-      installStorageHooks(server)
-
-      // Seed an empty draft with zero editors so Lifetime.qnt (which omits editor cleanup)
-      // starts with an open draft and empty editors set.
-      const seeder = await server.join(room, "Seed")
-      const opened = (await server.call("open", seeder)) as { draftID: string; version: string }
-      draftID = opened.draftID
-      await server.leave(seeder)
-      await drainQueue()
-
-      // Build life = 1 with version 1 ("X") and matching order.
-      // With editors = {} and 1 edit, {A, B} reaches order 5 directly; {A} has even parity (order 4),
-      // so initialOrderOffset = 1 aligns life 1 and resets to 0 on any turnover.
-      const seatA = await server.join(room, "A")
-      seats.set("A", { room, memberID: seatA.memberID, secret: seatA.secret })
-      if (initialMembers.includes("B")) {
-        const seatB = await server.join(room, "B")
-        seats.set("B", { room, memberID: seatB.memberID, secret: seatB.secret })
-        initialOrderOffset = 0
-      } else {
-        initialOrderOffset = 1
+      const { set } = server.storage
+      server.storage.set = async (key, value) => {
+        await set(key, value)
+        const held = save
+        if (!key.startsWith("summary/") || !held) return
+        held.entered.resolve()
+        await held.release.promise
       }
-      const filler = await server.join(room, "Filler")
-      await server.leave(filler)
-      const edit1 = (await server.call("update", {
-        ...seats.get("A")!,
+      // Lifetime.qnt has no editor cleanup, so the draft starts with no editors: its opener leaves first.
+      const opener = await server.join(room, "Opener")
+      draftID = ((await server.call("open", opener)) as { draftID: string }).draftID
+      await server.leave(opener)
+      for (const name of [...step.model.seats].sort()) {
+        const joined: Joined = await server.join(room, name)
+        seats.set(name, { room, memberID: joined.memberID, secret: joined.secret })
+      }
+      const first = (await server.call("update", {
+        ...seat("A"),
         draftID,
         version: "",
         seq: ++seq,
         diff: { start: 0, remove: 0, insert: "X" },
       })) as SummaryAck
-      recordVersion(edit1.version)
-      await drainQueue()
+      index(first.version)
+      await registry().queue.get(room)
       server.events.length = 0
-
-      const pos = registry().positions.get(room)
-      if (!pos) throw new Error("Setup left no room position")
-      binder.bind(pos.cursor.lifetime, 1)
-      lastOutput = NO_OUTPUT
+      const position = registry().positions.get(room)
+      if (!position) throw new Error("Setup left no room position")
+      ids.bind(position.cursor.lifetime, 1)
+      offset = step.model.order - position.cursor.order
     },
 
-    async step(step: ItfStep<LifetimeState>) {
-      const srv = requireServer()
-      const { action, picks, prevModel, model } = step
-      if (!prevModel) throw new Error("Missing prevModel")
+    async step(step) {
+      const { action, prevModel, model } = step
+      if (!prevModel) throw new Error("Missing previous state")
       if (action === "" || action === "Restore") return
-      if (action === "Step" && prevModel.cache === "live" && model.cache === "uncached") return
-      lastOutput = NO_OUTPUT
-
-      switch (action) {
-        case "Join": {
-          // Ensure C has a strictly larger lastSeen than any currently non-fresh seat without expiring live seats.
-          const map = presence().get(room)
-          let maxNonFresh = -1
-          for (const entry of map?.values() ?? []) {
-            if (!prevModel.fresh.has(entry.member.name)) maxNonFresh = Math.max(maxNonFresh, entry.lastSeen)
-          }
-          if (maxNonFresh >= srv.clock.now) srv.clock.now = maxNonFresh + 1_000
-          const created = join(presence(), room, "C", srv.clock.now)
-          seats.set("C", { room, memberID: created.member.memberID, secret: created.secret })
-          return
-        }
-
-        case "Leave": {
-          const m = picks.m as string
-          const seat = seats.get(m)
-          if (!seat) throw new Error(`Leave called for unknown seat ${m}`)
-          leave(presence(), seat)
-          return
-        }
-
-        case "Heartbeat": {
-          const map = presence().get(room)
-          let maxNonFresh = -1
-          for (const entry of map?.values() ?? []) {
-            if (!prevModel.fresh.has(entry.member.name)) maxNonFresh = Math.max(maxNonFresh, entry.lastSeen)
-          }
-          if (maxNonFresh >= srv.clock.now) srv.clock.now = maxNonFresh + 1_000
-          const seatA = seats.get("A")
-          if (!seatA) throw new Error("Heartbeat called without seat A")
-          const reply = await srv.beat(seatA)
-          if ("type" in (reply as object)) throw new Error(`Heartbeat failed: ${JSON.stringify(reply)}`)
-          return
-        }
-
-        case "Expire": {
-          const remaining = picks.remaining as Set<string>
-          if (remaining.size === 0) {
-            srv.clock.now += EXPIRY_MS
-          } else if (remaining.size < prevModel.seats.size) {
-            const map = presence().get(room)
-            let maxDropped = -1
-            for (const entry of map?.values() ?? []) {
-              if (!remaining.has(entry.member.name)) maxDropped = Math.max(maxDropped, entry.lastSeen)
-            }
-            if (maxDropped >= 0) srv.clock.now = Math.max(srv.clock.now, maxDropped + EXPIRY_MS)
-          }
-          return
-        }
-
-        case "Reload": {
-          await srv.reload(true)
-          return
-        }
-
-        case "ForgetIdle": {
-          if (presence().has(room)) expire(presence(), srv.clock.now)
-          await drainQueue()
-          return
-        }
-
-        case "EmitPresence": {
-          const announce = registry().sweeps.get(directory)
-          if (!announce) throw new Error("Missing registered announce callback")
-          await announce(room)
-          const ev = srv.events.splice(0).find((e) => e.name === "presence")
-          if (!ev) throw new Error("Expected presence event on EmitPresence")
-          const data = ev.data as PresenceEvent
-          const lifeNum = binder.bind(data.lifetime, model.output.at.lifetime, isDrainedEmpty(model))
-          lastOutput = {
-            kind: "presence",
-            at: { lifetime: lifeNum, order: orderForModel(data.order, model.life) },
-            members: data.members.map((m) => m.name).sort(),
-            status: "event",
-            ops: [],
-            version: model.version,
-          }
-          return
-        }
-
-        case "JoinReply": {
-          const snap = await srv.snapshot(room)
-          const lifeNum = binder.bind(snap.lifetime, model.output.at.lifetime, isDrainedEmpty(model))
-          lastOutput = {
-            kind: "join",
-            at: { lifetime: lifeNum, order: orderForModel(snap.order, model.life) },
-            members: snap.members.map((m) => m.name).sort(),
-            status: "snapshot",
-            ops: [],
-            version: snap.summary ? versionIndex(snap.summary.version) : 0,
-          }
-          return
-        }
-
-        case "DelaySave": {
-          const gate = armSaveGate()
-          saveDone = startEditCall(srv, prevModel.version)
-          await gate.entered.promise
-          return
-        }
-
-        case "LoadCopy": {
-          const entry = await freshPlugin()
-          const copy = await startRoom(srv.clock.now, undefined, `copy-${room}-${copies.length}`, entry)
-          copies.push(copy)
-          return
-        }
-
-        case "Restore":
-          return
-
-        case "Step": {
-          if (prevModel.cache === "live" && model.cache === "uncached") return
-          if (prevModel.cache === "restored" && model.cache === "live") {
-            if (activeSaveGate) {
-              const g = activeSaveGate
-              activeSaveGate = undefined
-              saveSetWait = undefined
-              g.release.resolve()
-            }
-            if (saveDone) {
-              const ack = (await saveDone) as SummaryAck
-              if (ack && "version" in ack) recordVersion(ack.version)
-              if (prevModel.phase === "saving") reqAck = ack
-              saveDone = undefined
-            }
-            const ev = srv.events.splice(0).find((e) => e.name === "summary")
-            if (ev) {
-              const data = ev.data as SummaryEvent
-              const lifeNum = binder.bind(data.lifetime, model.output.at.lifetime)
-              if (data.summary.version) recordVersion(data.summary.version)
-              lastOutput = {
-                kind: "summary",
-                at: { lifetime: lifeNum, order: orderForModel(data.order, model.life) },
-                members: currentRosterNames(srv),
-                status: "event",
-                ops: data.op ? mapOps([data.op], lifeNum) : [],
-                version: versionIndex(data.summary.version),
-              }
-            }
-            return
-          }
-          throw new Error(`Unexpected Step transition: ${prevModel.cache} -> ${model.cache}`)
-        }
-
-        case "Request": {
-          // Authenticate seat A while it is live at request admission (matching src/summary-draft.ts:1185).
-          const seatA = seats.get("A")
-          if (!seatA) throw new Error("Request called without seat A")
-          reqSeat = authenticate(presence(), seatA, srv.clock.now)
-          if (!reqSeat) throw new Error("Seat A failed admission authentication at Request")
-          reqAck = undefined
-          return
-        }
-
-        case "Authenticate":
-        case "Dequeue":
-        case "ReadRoster":
-          return
-
-        case "EmitReply": {
-          const kind = prevModel.method
-          const seatA = seats.get("A")
-          if (!seatA || !reqSeat) throw new Error("EmitReply without admitted request")
-          const liveNow = authenticate(presence(), seatA, srv.clock.now) !== undefined
-          if (kind === "edit") {
-            if (model.phase === "saving") {
-              const gate = armSaveGate()
-              saveDone = startEditCall(srv, prevModel.version)
-              await gate.entered.promise
-              const pos = registry().positions.get(room)
-              const lifeNum = binder.bind(pos?.cursor.lifetime, model.output.at.lifetime)
-              lastOutput = {
-                kind: "edit",
-                at: { lifetime: lifeNum, order: orderForModel(pos?.cursor.order ?? 0, model.life) },
-                members: currentRosterNames(srv),
-                status: "accepted",
-                ops: [],
-                version: model.version,
-              }
-              return
-            }
-            // Rejected edit (A departed or expired after Request admission).
-            const home = registry().setups.get(directory)
-            if (!home) throw new Error("Missing home setup")
-            const reqPayload = {
-              ...seatA,
-              draftID,
-              version: versions.at(-1),
-              seq: ++seq,
-              diff: { start: prevModel.version, remove: 0, insert: "Y" },
-            }
-            const res = liveNow
-              ? await srv.call("update", reqPayload)
-              : await serial(room, () => home.act("update", reqPayload, reqSeat!))
-            const status = typeof res === "string" ? res : ((res as { type?: string }).type ?? "unknown")
-            const snap = await srv.snapshot(room)
-            const lifeNum = binder.bind(snap.lifetime, model.output.at.lifetime, isDrainedEmpty(model))
-            lastOutput = {
-              kind: "edit",
-              at: { lifetime: lifeNum, order: orderForModel(snap.order, model.life) },
-              members: snap.members.map((m) => m.name).sort(),
-              status,
-              ops: [],
-              version: snap.summary ? versionIndex(snap.summary.version) : 0,
-            }
-            return
-          }
-
-          // catchUp
-          const reqPayload = { ...seatA, draftID, version: "" }
-          const home = registry().setups.get(directory)
-          if (!home) throw new Error("Missing home setup")
-          const res = liveNow
-            ? await srv.call("catchUp", reqPayload)
-            : await serial(room, () => home.act("catchUp", reqPayload, reqSeat!))
-          if (typeof res === "string" || (typeof res === "object" && res !== null && "type" in res)) {
-            const status = typeof res === "string" ? res : (res as { type: string }).type
-            const snap = await srv.snapshot(room)
-            const lifeNum = binder.bind(snap.lifetime, model.output.at.lifetime, isDrainedEmpty(model))
-            lastOutput = {
-              kind: "catchUp",
-              at: { lifetime: lifeNum, order: orderForModel(snap.order, model.life) },
-              members: snap.members.map((m) => m.name).sort(),
-              status,
-              ops: [],
-              version: snap.summary ? versionIndex(snap.summary.version) : 0,
-            }
-            return
-          }
-          const reply = res as SummaryCatchUp
-          const lifeNum = binder.bind(reply.lifetime, model.output.at.lifetime, isDrainedEmpty(model))
-          if ("ops" in reply) {
-            lastOutput = {
-              kind: "catchUp",
-              at: { lifetime: lifeNum, order: orderForModel(reply.order, model.life) },
-              members: reply.members.map((m) => m.name).sort(),
-              status: "ops",
-              ops: mapOps(reply.ops, lifeNum),
-              version: versionIndex(reply.version),
-            }
-          } else {
-            lastOutput = {
-              kind: "catchUp",
-              at: { lifetime: lifeNum, order: orderForModel(reply.order, model.life) },
-              members: reply.members.map((m) => m.name).sort(),
-              status: "snapshot",
-              ops: [],
-              version: reply.summary ? versionIndex(reply.summary.version) : 0,
-            }
-          }
-          return
-        }
-
-        case "EditReply": {
-          if (!reqAck || typeof reqAck !== "object" || !("committedVersion" in reqAck)) {
-            throw new Error(`Expected SummaryAck on EditReply, got ${JSON.stringify(reqAck)}`)
-          }
-          recordVersion(reqAck.version)
-          const snap = await srv.snapshot(room)
-          const lifeNum = binder.bind(snap.lifetime, model.output.at.lifetime)
-          lastOutput = {
-            kind: "ack",
-            at: { lifetime: lifeNum, order: orderForModel(snap.order, model.life) },
-            members: snap.members.map((m) => m.name).sort(),
-            status: "saved",
-            ops: [],
-            version: reqAck.committedVersion ?? -1,
-          }
-          return
-        }
-
-        default:
-          throw new Error(`Unhandled Lifetime action: ${action}`)
-      }
+      const run = actions[action]
+      if (!run) throw new Error(`Unmapped Lifetime action ${action}`)
+      const seen = (await run(model, prevModel, step)) as Observed | undefined
+      // Uncache, like Restore and the stutter step, keeps the previous output.
+      if (action !== "Step" || prevModel.cache !== "live") output = seen ?? NOTHING
     },
 
-    projectModel(model: LifetimeState) {
-      return {
-        seats: [...model.seats].sort(),
-        output: {
-          kind: model.output.kind,
-          at: model.output.at,
-          members: [...model.output.members].sort(),
-          status: model.output.status,
-          ops: model.output.ops,
-          version: model.output.version,
-        },
-      }
-    },
-
-    projectCode() {
-      const srv = requireServer()
-      return {
-        seats: currentRosterNames(srv),
-        output: lastOutput,
-      }
-    },
+    projectModel: (model) => ({ seats: [...model.seats].sort(), output: observe(model.output) }),
+    projectCode: () => ({ seats: live(), output }),
 
     async cleanup() {
-      activeSaveGate?.release.resolve()
-      activeSaveGate = undefined
-      saveSetWait = undefined
-      await Promise.allSettled([saveDone].filter(Boolean))
-      if (server) {
-        for (const s of seats.values()) await server.leave(s).catch(() => {})
-        await server.stop()
-        server = undefined
-      }
+      save?.release.resolve()
+      await Promise.allSettled([saving])
+      await server?.stop()
       for (const copy of copies.splice(0)) await copy.stop()
+      server = undefined
     },
   }
 }

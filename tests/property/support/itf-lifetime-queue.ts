@@ -1,6 +1,7 @@
 import { EXPIRY_MS, type Presence, roster } from "../../../src/presence.ts"
-import type { Cursor, Joined } from "../../../src/rpc.ts"
+import type { Cursor } from "../../../src/rpc.ts"
 import type { ItfAdapter, ItfStep } from "./itf-driver.ts"
+import { LifetimeIds } from "./itf-lifetime-ids.ts"
 import { freshRoom, startRoom } from "./room.ts"
 
 export type LifetimeQueueState = {
@@ -27,27 +28,6 @@ type SummaryRegistry = {
 const presence = () => Reflect.get(globalThis, Symbol.for("opencode-together/presence@1")) as Presence
 const registry = () => Reflect.get(globalThis, Symbol.for("opencode-together/summary@1")) as SummaryRegistry
 
-class LifetimeBinder {
-  private readonly ids = new Map<string, number>()
-  private readonly used = new Map<number, string>()
-
-  bind(uuid: string | undefined, expected: number): number {
-    if (!uuid) return 0
-    const known = this.ids.get(uuid)
-    if (known !== undefined) return known
-    if (expected > 0 && !this.used.has(expected)) {
-      this.ids.set(uuid, expected)
-      this.used.set(expected, uuid)
-      return expected
-    }
-    return -1
-  }
-
-  known(uuid: string | undefined): number {
-    return uuid ? (this.ids.get(uuid) ?? -1) : 0
-  }
-}
-
 type Gate = {
   entered: PromiseWithResolvers<void>
   release: PromiseWithResolvers<void>
@@ -67,13 +47,17 @@ function currentSeat(room: string) {
   return undefined
 }
 
+// LifetimeQueue.qnt replayed through one room server. Leave, Sweep, Join and Enqueue each queue a real job: the leave
+// handler, the sweep timer, the join handler and an empty-room snapshot. Gates on the presence emit, the session
+// lookup and the draft read hold each job, and Drain releases the oldest. mapCur and tailCur are the empty-room
+// cursors the code keeps on the seat map and on the queue tail. seenE, past, carried, dropped and kept are the
+// model's oracle for I7 and I8. Reusing a lifetime already bound fails mapCur or tailCur instead.
 export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
   let server: Awaited<ReturnType<typeof startRoom>> | undefined
   let sweepFn: (() => void) | undefined
   let room = ""
   let memberSeq = 0
-  let seenE = 0
-  const binder = new LifetimeBinder()
+  const binder = new LifetimeIds()
   const pendingJobs: {
     kind: "leave" | "sweep" | "join" | "enqueue"
     pauseAt: "emit" | "locate" | "scan"
@@ -200,10 +184,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
           gate.done = srv.leave(seat).catch(() => {})
           if (pendingJobs.length === 1) await waitForHeadPaused()
           else await waitForQueueTailChange(prevTail)
-          const tailCur = registry().queue.get(room)
-            ? registry().empty.get(registry().queue.get(room)!)?.lifetime
-            : undefined
-          if (seenE === 0 && tailCur) seenE = binder.bind(tailCur, model.seenE)
           return
         }
 
@@ -218,10 +198,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
           sweepFn()
           if (pendingJobs.length === 1) await waitForHeadPaused()
           else await waitForQueueTailChange(prevTail)
-          const tailCur = registry().queue.get(room)
-            ? registry().empty.get(registry().queue.get(room)!)?.lifetime
-            : undefined
-          seenE = binder.bind(tailCur, model.seenE)
           return
         }
 
@@ -238,7 +214,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
           gate.done = srv.join(room, `M${++memberSeq}`).catch(() => {})
           if (pendingJobs.length === 1) await waitForHeadPaused()
           else await waitForQueueTailChange(prevTail)
-          seenE = 0
           return
         }
 
@@ -277,18 +252,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
           }
           if (pendingJobs.length > 0) await waitForHeadPaused()
           else await flushMicrotasks(8)
-
-          if (!model.live) {
-            const curMap = presence().get(room)
-            const curTail = registry().queue.get(room)
-            const mapUuid = curMap ? registry().empty.get(curMap)?.lifetime : undefined
-            const tailUuid = curTail ? registry().empty.get(curTail)?.lifetime : undefined
-            if (pendingJobs.length === 0 && !curMap) {
-              seenE = 0
-            } else if (seenE === 0) {
-              seenE = binder.bind(mapUuid ?? tailUuid, model.seenE)
-            }
-          }
           return
         }
 
@@ -304,7 +267,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
         q: model.q,
         mapCur: model.mapCur,
         tailCur: model.tailCur,
-        seenE: model.seenE,
       }
     },
 
@@ -318,9 +280,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
       const tailUuid = tail ? registry().empty.get(tail)?.lifetime : undefined
       const mapCur = binder.bind(mapUuid, model.mapCur)
       const tailCur = binder.bind(tailUuid, model.tailCur)
-      if (!live && seenE === 0 && model.seenE !== 0 && (mapCur > 0 || tailCur > 0)) {
-        seenE = mapCur > 0 ? mapCur : tailCur
-      }
       const q = tail ? pendingJobs.length : 0
       return {
         live,
@@ -328,7 +287,6 @@ export function createLifetimeQueueAdapter(): ItfAdapter<LifetimeQueueState> {
         q,
         mapCur,
         tailCur,
-        seenE,
       }
     },
 
