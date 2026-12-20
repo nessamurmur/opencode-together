@@ -36,5 +36,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Check summary and lifetime models and catch their counterexamples
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
+      - name: Check summary and lifetime models, replay their traces and catch their counterexamples
         run: bash quint/check-lifetime.sh

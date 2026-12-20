@@ -55,7 +55,7 @@ npx --prefix quint quint verify quint/Room.qnt --main Room --backend tlc --tempo
 
 ## What passing looks like
 
-Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). The `jupiter` suite also requires every named witness to appear in at least one trace and runs `JupiterSource` (`quint/Jupiter_test.qnt`) to compare 5,088 enumerated transform cases against `transformSummary` in `src/summary-ot.ts`. The `delivery` and `summary-draft` suites also generate `--mbt` ITF traces and replay them through the real TypeScript implementation via `bun tests/property/support/itf-replay.ts` (`0 mismatches`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). At the end, `bash quint/check.sh` verifies all counts and prints:
+Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). The `jupiter` suite also requires every named witness to appear in at least one trace and runs `JupiterSource` (`quint/Jupiter_test.qnt`) to compare 5,088 enumerated transform cases against `transformSummary` in `src/summary-ot.ts`. The `delivery`, `summary-draft` and `lifetime` suites also generate `--mbt` ITF traces and replay them through the real TypeScript implementation via `bun tests/property/support/itf-replay.ts` (`0 mismatches`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). At the end, `bash quint/check.sh` verifies all counts and prints:
 
 ```text
 Totals: 14 passing configs checked, 96 mutants caught (110 total).
@@ -251,7 +251,7 @@ Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The ch
 
 ### Run the replay
 
-`bash quint/check.sh delivery` runs `RetryEvidence12`, `RetryEvidence21` and `SendDelivery` trace generation and replay automatically; `bash quint/check.sh summary-draft` runs `SummaryDraft` trace generation and replay. Both require `npm ci --prefix quint` and `bun install --frozen-lockfile`.
+`bash quint/check.sh delivery` runs `RetryEvidence12`, `RetryEvidence21` and `SendDelivery` trace generation and replay automatically; `bash quint/check.sh summary-draft` runs `SummaryDraft` trace generation and replay; `bash quint/check.sh lifetime` runs `Lifetime`, `LifetimeOwner` and `LifetimeQueue` trace generation and replay (600 traces each, seed 42). All require `npm ci --prefix quint` and `bun install --frozen-lockfile`.
 
 To generate and replay one model standalone:
 
@@ -264,7 +264,7 @@ bun tests/property/support/itf-replay.ts SendDelivery "$tmp"
 rm -rf "$tmp"
 ```
 
-Valid model names for `tests/property/support/itf-replay.ts` are `SendDelivery`, `RetryEvidence12`, `RetryEvidence21` and `SummaryDraft`.
+Valid model names for `tests/property/support/itf-replay.ts` are `SendDelivery`, `RetryEvidence12`, `RetryEvidence21`, `SummaryDraft`, `Lifetime`, `LifetimeOwner` and `LifetimeQueue`. `LifetimeOwner` traces come from `quint/LifetimeReplay.qnt` (`--main LifetimeOwnerReplay --step replayStep`), which leaves out the two interleavings listed under the gaps below. The lifetime runners also print how many non-stutter actions ran, how many traces had at least 10, and a line per named scenario (`ok: ...` or `MISSING: ...`); a missing scenario fails the run.
 
 ### Action-to-code mapping
 
@@ -305,6 +305,24 @@ Valid model names for `tests/property/support/itf-replay.ts` are `SendDelivery`,
 | `SummaryDraft`  | `Deliver`                                                         | Verifies the real `ctx.session.prompt` call (`src/summary.ts` `forAgent`) and durable `sent/<room>/<draftID>` receipt                                                                                                                                  |
 | `SummaryDraft`  | `OpenNextDraft(c)`                                                | `src/server.ts` `open` handler -> `src/summary-draft.ts` `act("open")` (creates blank draft 2)                                                                                                                                                         |
 
+| `Lifetime` | init | `tests/property/support/room.ts` `startRoom`; a first member opens the draft and leaves, then the initial seats join and `A` commits one edit through the `update` handler |
+| `Lifetime` | `Join`, `Leave(m)`, `Heartbeat` | `src/presence.ts` `join`, `leave`; `src/server.ts` `beat` handler |
+| `Lifetime` | `Expire` | Test clock advance so exactly the picked seats pass `EXPIRY_MS`; `src/presence.ts` `expire` runs at the next sweep or request |
+| `Lifetime` | `Reload`, `LoadCopy` | `tests/property/support/room.ts` `reload` (alternating a fresh and a cached module) and a second `startRoom` with a fresh plugin copy |
+| `Lifetime` | `ForgetIdle` | `src/presence.ts` `expire`, then the room queue drains (`src/summary-draft.ts` `serial`) |
+| `Lifetime` | `EmitPresence` | The registered sweep announcer (`src/summary-draft.ts` `sweep` -> `prune` -> `stamp`), then the `presence` event |
+| `Lifetime` | `JoinReply` | `src/server.ts` `snapshot` handler (`src/summary-draft.ts` `snapshot`) |
+| `Lifetime` | `DelaySave`, `Step` (`Uncache`, `Publish`) | `update` handler with the `summary/` storage write held; `Publish` releases it and reads the `summary` event. `Uncache` needs no action: the held write has already dropped the live document |
+| `Lifetime` | `Request(kind)`, `EmitReply`, `EditReply` | `src/presence.ts` `authenticate` at `Request`; `update` or `catchUp` through the RPC (or `summaries.act` inside `serial` when the seat has gone) at `EmitReply`; the stored ack at `EditReply` |
+| `Lifetime` | `Authenticate`, `Dequeue`, `ReadRoster`, `Restore` | No separate code step (see gaps) |
+| `LifetimeOwner` | init, `Setup(c)`, `Stop(c)` | Two plugin copies (`home`, `other`) on one room, each `startRoom` with its own sweep timer; `stop` and `start(fresh)` on one copy |
+| `LifetimeOwner` | `Join`, `Leave`, `Expire` | `src/server.ts` `join` and `leave` handlers, test clock and `src/presence.ts` `beat` so only the picked editors or non-editors expire |
+| `LifetimeOwner` | `Sweep(c)`, `Announce`, `Cleanup` | Copy `c`'s sweep timer callback (`src/summary-draft.ts` `sweep` -> `route` -> `forward` -> `prune`), held at the session lookup until `Announce` and at the `summary-v2/` scan (editor cleanup in `load`) until `Cleanup` |
+| `LifetimeOwner` | `AdmitEdit`, `ReleaseSave` | `update` handler with the `summary/` write held, then released |
+| `LifetimeOwner` | `CatchUp`, `Snapshot` | `src/server.ts` `catchUp` handler from the version before the first expected op, or `snapshot` when no seat is live |
+| `LifetimeQueue` | `Leave`, `Sweep`, `Join`, `Enqueue` | `src/server.ts` `leave` handler, the sweep timer, the `join` handler and an empty-room `snapshot`, each queued on the room queue and held at the presence emit, session lookup or `summary-v2/` scan |
+| `LifetimeQueue` | `Drain`, `Expire` | Releases the oldest held job; test clock past `EXPIRY_MS` |
+
 ### Replay gaps and abstractions
 
 - **Test-only seams in `src/`:** `createPlugin`, `summaryDrafts`, `createHome`, `stageDecision` and `summaryStorage` accept optional `maxReplies` (default `64`) and `window` (default `256`) parameters so `RetryEvidence12` (`window=1, maxReplies=2`) and `RetryEvidence21` (`window=2, maxReplies=1`) exercise real eviction and horizon logic without changing production behavior.
@@ -313,6 +331,15 @@ Valid model names for `tests/property/support/itf-replay.ts` are `SendDelivery`,
 - **`RetryEvidence` non-decision records in small windows:** `RetryEvidence.qnt` stores only decision records in `suffix`, whereas `src/summary-storage.ts` counts `create`, `attempt` and `close` in the same `window` ring buffer. Before `Lifecycle`, `suffix` matches strictly; after `Lifecycle` appends `attempt`/`close`/`create` into a 1- or 2-record window, a found `freeze` proof is served via `retry.pin` (`historical`) instead of `suffix` (`record`), and replay exclusion via `catchUp` is verified directly only before `Lifecycle`.
 - **`RetryEvidence` flat `Fingerprint` abstraction:** `RetryEvidence.qnt` sets `expectedVersion = base` on `update` without modeling `condition` records, and `RetryInputs` perturbs `base` and `ranges` even on `method: "send"` (where real `decisionHash` rejects `version`/`diff` fields). The adapter omits `expectedVersion` on fresh `update` requests so `SharedText.append` exercises stale-base merge vs `stale_base` rejection, and maps `send`-retry fingerprint mutations onto `expectedVersion` so `decisionHash` tests conflict detection on schema-valid requests.
 - **`SummaryDraft` atomic v1 freeze and delivery:** In the v1 `act("send")` path (`src/summary-draft.ts:574, 1006`), `save()` runs `deliver()` (`ctx.session.prompt` and receipt write) inside the same `serial(room)` turn as persisting `stored.sent`. `Send` executes freeze and prompt delivery together in the real server, and `Deliver` verifies the captured prompt text and storage receipt. Client-side UI state (`Disconnect`, `Review`, `TypeEdit` pending buffer) is modeled in the adapter and checked against server state on every RPC.
+- **Lifetime projection:** the replay compares each output the model emits: its kind, status, lifetime and order, members, ops and version, through a bijection from server lifetime ids to model lifetime numbers. Op `source` is not compared (`SummaryOp` carries no lifetime), nor the cursor on an ack or refusal. Cursor state between outputs is checked through the next output that reads it.
+- **Lifetime request phases:** `Authenticate`, `Dequeue` and `ReadRoster` are not separate code steps. The request holds the room queue from its draft load to its reply, and announcements wait behind it, so the adapter runs it whole at `EmitReply`. The roster checks inside `summaries.act` are covered; an authentication made at the wrong moment by the RPC wrapper is not. `Restore` has no code counterpart.
+- **Not in `Lifetime.qnt`:** Send, rooms without a draft, editor lists, draft text, op sequence numbers and writers, `not_member` on heartbeat and the exact expiry boundaries. `tests/property/summary-conformance.test.ts` keeps literal tests for a queued catch-up without a draft, a retried save that commits after the lifetime ends, Send during expiry and the cap on cached positions.
+- **LifetimeOwner projection:** `live` (roster count), `phys` (seat map size) and `out` (each event and reply). `owner`, `editors` and the oracle fields are not projected: the code keeps an owner entry for a room after its roster empties.
+- **LifetimeOwner empty cursors:** the model keeps `elife` for an empty room, while the code drops an empty cursor that nothing anchors. An empty output may bind a new server lifetime to a model number already used. `LifetimeQueue` checks the anchors themselves.
+- **LifetimeQueue projection:** `live`, `mapOn`, `q`, `mapCur` and `tailCur` (the cursors in the `empty` map on the seat map and the queue tail). `seenE`, `past`, `carried`, `dropped` and `kept` are the model's oracle for `I7` and `I8`; reusing a bound lifetime fails `mapCur` or `tailCur` instead.
+- **Model and code disagree (LifetimeOwner):** `LifetimeReplay.qnt` keeps both out of the generated traces. Unrestricted `LifetimeOwner` traces (seed 42, 60 traces, 40 steps) fail in 34 of 60: 33 break the first guard, 1 the second, none anything else.
+  1. A stopped copy's queued `Announce` or in-flight `Cleanup` still emits in the model. In the code `stop` deletes the copy's setup and sweep, so `route` throws `Summary home unavailable` and the job emits nothing; a cleanup already inside `prune` stops when `installed()` is false, even after the copy is set up again. Trace 12 (`Leave`, `Stop(home)`, `Announce`) expects a `presence` event via `home` at step 4 and gets none. Trace 50 expects the editor `summary` at step 12 `Cleanup`, after `Stop(home)` and `Setup(home)`, and gets none.
+  2. After an empty-room `Snapshot` the model clears `owner`, so a later `Sweep("other")` announces through `other`. In the code the expired seats stay in the seat map until a sweep runs `expire`, so `releaseOwner` keeps the room's `owners` entry; `sweep` then routes through `home`, which emits the presence event and the editor summary together. Trace 34 step 8 `Announce` expects `presence` via `other` and gets `presence via home, summary via home`.
 
 ## What the model leaves out
 

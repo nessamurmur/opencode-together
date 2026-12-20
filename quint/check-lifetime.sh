@@ -82,6 +82,22 @@ check_spec Lifetime I1CurrentStamp I2OrderResets I3OneLifetime I4RosterStatus I5
 check_spec LifetimeOwner I1Lifetime I2OrderResets I3OneLifetime I5Published I6PerRoomOwner I9SweepAnnounced
 check_spec LifetimeQueue I7EmptyAnchored I8NoReuse
 
+# Replay simulator traces through the room server. LifetimeReplay leaves out the
+# two LifetimeOwner interleavings where code and model disagree.
+replay_model() {
+  local file=$here/$1.qnt main=$2 step=$3 steps=$4 dir=$work/itf-$2
+  mkdir -p "$dir"
+  echo "== Replay $main (600 traces, max $steps steps)"
+  "$quint" run "$file" --main "$main" --step "$step" --mbt --n-threads=1 \
+    --max-samples=600 --n-traces=600 --max-steps="$steps" --seed=42 \
+    --out-itf="$dir/trace{seq}.itf.json" >/dev/null
+  bun "$here/../tests/property/support/itf-replay.ts" "${main%Replay}" "$dir"
+}
+
+replay_model Lifetime Lifetime step 60
+replay_model LifetimeReplay LifetimeOwnerReplay replayStep 30
+replay_model LifetimeQueue LifetimeQueue step 40
+
 check_mutant SummaryMutant Send AtMostOneSendPerDraft
 check_mutant SummaryMutant Text SentTextHasEveryAckedEdit
 check_mutant SummaryMutant Sender SenderShownToEveryClient
