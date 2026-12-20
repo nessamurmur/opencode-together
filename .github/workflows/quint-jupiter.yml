@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.quint
-          key: quint-home-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('quint/package-lock.json') }}
+          key: quint-home-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('quint/package-lock.json') }}
       - name: Fetch Quint's evaluator with the workflow token
         if: steps.quint-home.outputs.cache-hit != 'true'
         env:
