@@ -25,4 +25,4 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Check the Jupiter OT model, its source comparison and its mutants
-        run: bash quint/check-jupiter.sh
+        run: bash quint/check.sh jupiter

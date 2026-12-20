@@ -25,4 +25,4 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Check the summary draft lost-reply, rejoin and Send model and its mutants
-        run: bash quint/check-summary-draft.sh
+        run: bash quint/check.sh summary-draft
