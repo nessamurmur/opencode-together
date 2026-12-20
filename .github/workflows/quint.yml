@@ -25,4 +25,4 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Check the room model and catch its mutants
-        run: bash quint/check.sh
+        run: bash quint/check.sh room
