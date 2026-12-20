@@ -279,6 +279,7 @@ export function stageDecision(
   request: DecisionRequest,
   editors: Member[],
   mode: "submit" | "fence" = "submit",
+  maxReplies = MAX_REPLIES,
 ) {
   const { head, retry } = state
   const { protocol, room, method, draftID, memberID, seq, requestID, expectedVersion } = request
@@ -394,12 +395,12 @@ export function stageDecision(
     committedVersion,
     ...(protocol === "v2" && { proof: proof(record, method) }),
   }
-  const next = [...recent, saved].slice(-MAX_REPLIES)
+  const next = [...recent, saved].slice(-maxReplies)
   const updated: Evidence = {
     ...retry,
     [ceiling]: { ...retry[ceiling], [memberID]: seq },
     recent: next,
-    horizon: recent.length === MAX_REPLIES ? next[0].logLength : retry.horizon,
+    horizon: recent.length === maxReplies ? next[0].logLength : retry.horizon,
   }
   if (record.kind === "freeze") delete updated.pin
   return { record, retry: updated, reply: decisionReply(draftID, doc, saved, false) }
@@ -492,6 +493,8 @@ function createHome(
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
   summaryLog?: (room: RoomKey) => boolean,
+  maxReplies = MAX_REPLIES,
+  window?: number,
 ) {
   const { directory } = ctx.location
   // The server registers its event sink after creating the draft handlers.
@@ -671,7 +674,7 @@ function createHome(
     return { ...summary, ...ack, replayed: false } satisfies SummaryAck
   }
 
-  const storage = (room: RoomKey) => summaryStorage(ctx.storage, room, directory)
+  const storage = (room: RoomKey) => summaryStorage(ctx.storage, room, directory, window)
 
   function requireLog(room: RoomKey) {
     if (!summaryLog?.(room)) throw new Error("Summary log disabled")
@@ -697,6 +700,7 @@ function createHome(
       },
       room,
       directory,
+      window,
     )
     home.generation.activating = true
     editors.delete(room)
@@ -797,7 +801,7 @@ function createHome(
     if (draftID !== key.draftID || send || key.seq <= (current.retry.highestV2?.[key.memberID] ?? -1))
       return { status: "unknown", admission: "impossible", barrier: { streamID, offset, order } } as const
     if (members.some((m) => m !== seat.member && m.memberID === key.memberID)) return "invalid_update" as const
-    const staged = stageDecision(current, seat, lifetime, request, [], "fence")
+    const staged = stageDecision(current, seat, lifetime, request, [], "fence", maxReplies)
     if (typeof staged === "string" || !staged.record) throw new Error("Expected a fresh fence")
     await saveRecord(staged.record, staged.retry)
     if (!installed()) throw replaced
@@ -964,7 +968,7 @@ function createHome(
     const active = (member: Member) => opened.has(member)
     if (request.method === "open") return openReply(room, position, state, seat, opened)
 
-    const staged = stageDecision(current, seat, lifetime, request, members.filter(active))
+    const staged = stageDecision(current, seat, lifetime, request, members.filter(active), "submit", maxReplies)
     if (typeof staged !== "string" && staged.record) {
       await saveRecord(staged.record, staged.retry)
       if (staged.record.kind === "edit") await publish(room, position, staged.reply, operation(staged.record))
@@ -1107,10 +1111,12 @@ export function summaryDrafts(
   now: () => number,
   emit: (event: SummaryEvent) => Promise<void>,
   summaryLog?: (room: RoomKey) => boolean,
+  maxReplies = MAX_REPLIES,
+  window?: number,
 ) {
   const generation = legacyGeneration()
   if (generation.drain) throw new Error("Summary service stopped")
-  const setup = createHome(ctx, presence, now, emit, summaryLog)
+  const setup = createHome(ctx, presence, now, emit, summaryLog, maxReplies, window)
   const { directory } = setup
   setups.get(directory)?.stop()
   setups.set(directory, setup)
