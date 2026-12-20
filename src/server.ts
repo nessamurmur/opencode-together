@@ -39,9 +39,18 @@ export type Options = {
   readonly now?: () => number
   readonly sweepMs?: number
   readonly chatSweepMs?: number
+  readonly maxReplies?: number
+  readonly window?: number
 }
 
-export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chatSweepMs = 3_600_000 }: Options = {}) {
+export function createPlugin({
+  summaryLog,
+  now = Date.now,
+  sweepMs = 1_000,
+  chatSweepMs = 3_600_000,
+  maxReplies,
+  window,
+}: Options = {}) {
   return Plugin.define({
     id: "together",
     async setup(ctx) {
@@ -81,6 +90,8 @@ export function createPlugin({ summaryLog, now = Date.now, sweepMs = 1_000, chat
         now,
         (event) => registration.events.emit("summary", event),
         summaryLog ?? ((room) => rooms.has(room)),
+        maxReplies,
+        window,
       )
 
       const snapshot = async (room: RoomKey): Promise<Snapshot> => ({

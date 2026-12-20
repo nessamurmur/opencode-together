@@ -202,7 +202,7 @@ function checksum(value: Json) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
 }
 
-function verify(value: Json | undefined, index: number, room: RoomKey, home: string) {
+function verify(value: Json | undefined, index: number, room: RoomKey, home: string, window = WINDOW) {
   if (value == null) return
   const slot = value as Slot
   const { checksum: digest, ...body } = slot
@@ -215,7 +215,7 @@ function verify(value: Json | undefined, index: number, room: RoomKey, home: str
   if (generation === 0) check(parent === null && head.offset === 0 && suffix.length === 0)
   else check(parent && head.offset >= generation)
   check(
-    checkpoint.offset === Math.max(0, head.offset - WINDOW) && isDeepStrictEqual(fold(room, checkpoint, suffix), head),
+    checkpoint.offset === Math.max(0, head.offset - window) && isDeepStrictEqual(fold(room, checkpoint, suffix), head),
   )
   return slot
 }
@@ -263,7 +263,12 @@ function marker({ streamID, sourceDigest }: Slot) {
 }
 
 // Migration drains legacy work before taking the queue. Other callers already hold it.
-export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | "set">, room: RoomKey, home: string) {
+export function summaryStorage(
+  storage: Pick<Plugin.Context["storage"], "get" | "set">,
+  room: RoomKey,
+  home: string,
+  window = WINDOW,
+) {
   const encoded = encodeURIComponent(room)
   const key = (index: number) => `summary-v2/${encoded}/${index}`
   const legacy = `summary/${encoded}/`
@@ -272,7 +277,7 @@ export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | 
   }
 
   function select(values: (Json | undefined)[]) {
-    const valid = values.map((value, index) => verify(value, index, room, home)).filter((slot) => !!slot)
+    const valid = values.map((value, index) => verify(value, index, room, home, window)).filter((slot) => !!slot)
     const [latest, older] = valid.sort((a, b) => b.generation - a.generation)
     if (!latest) throw new Error("Missing complete summary generation")
     if (older) verifySuccessor(older, latest)
@@ -347,7 +352,7 @@ export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | 
 
   function append(current: Slot, records: RoomRecord[], retry: RetryState) {
     const all = [...current.suffix, ...records]
-    const evicted = all.slice(0, -WINDOW)
+    const evicted = all.slice(0, -window)
     return save({
       schema: 2,
       room,
@@ -357,7 +362,7 @@ export function summaryStorage(storage: Pick<Plugin.Context["storage"], "get" | 
       generation: current.generation + 1,
       parent: current.checksum,
       checkpoint: evicted.length ? fold(room, current.checkpoint, evicted) : current.checkpoint,
-      suffix: all.slice(-WINDOW),
+      suffix: all.slice(-window),
       head: fold(room, current.head, records),
       retry,
     })

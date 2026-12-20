@@ -165,6 +165,14 @@ run_summary_draft() {
   verify "$here/SummaryDraft.qnt" --main SummaryDraft --invariants "${invariants[@]}"
   specs=$((specs + 1))
 
+  local trace_dir="$work/summary-draft/itf-SummaryDraft"
+  mkdir -p "$trace_dir"
+  echo "== Replay SummaryDraft (100 traces, max 40 steps)"
+  "$quint" run "$here/SummaryDraft.qnt" --main SummaryDraft --mbt --n-threads=1 \
+    --max-samples=100 --n-traces=100 --max-steps=40 --seed=42 \
+    --out-itf="$trace_dir/trace{seq}.itf.json" >/dev/null
+  bun "$here/../tests/property/support/itf-replay.ts" SummaryDraft "$trace_dir"
+
   cp "$here"/SummaryDraft.qnt .
 
   check_summary_draft_mutant() {

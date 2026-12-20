@@ -36,5 +36,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - run: bun install --frozen-lockfile
       - name: Check the summary draft lost-reply, rejoin and Send model and its mutants
         run: bash quint/check.sh summary-draft

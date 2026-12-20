@@ -5,7 +5,9 @@ import { summaryRequestID } from "../../../src/rpc.ts"
 import { summaryDrafts } from "../../../src/summary-draft.ts"
 import { fakeStorage, freshRoom } from "./room.ts"
 
-export function isolatedRoom() {
+export function isolatedRoom(
+  options: { maxReplies?: number; window?: number; summaryLog?: (room: string) => boolean } = {},
+) {
   const room = freshRoom()
   const presence: Presence = new Map()
   const clock = { now: 0 }
@@ -38,7 +40,15 @@ export function isolatedRoom() {
     const emit = async (event: PresenceEvent | SummaryEvent) => void events.push(event)
     function start() {
       const ctx = { location: { directory }, storage, session } as unknown as Plugin.Context
-      const drafts = summaryDrafts(ctx, presence, () => clock.now, emit)
+      const drafts = summaryDrafts(
+        ctx,
+        presence,
+        () => clock.now,
+        emit,
+        options.summaryLog,
+        options.maxReplies,
+        options.window,
+      )
       drafts.own((room) => drafts.prune(room, emit))
       setups.push(drafts)
       return drafts
