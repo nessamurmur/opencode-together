@@ -55,3 +55,8 @@ module SummaryDraftMutantSendStaleText {
   // FreezeLog freezes stale text missing the newest reviewed edit.
   import SummaryDraftModel(MaxDrafts = 2, MaxSeats = 2, Mutant = "SendStaleText").* from "./SummaryDraft"
 }
+
+module SummaryDraftMutantSyncIgnoresPeerEdits {
+  // Sync only notices a new draft or phase, so a client never fetches a peer's new edit.
+  import SummaryDraftModel(MaxDrafts = 1, MaxSeats = 2, Mutant = "SyncIgnoresPeerEdits").* from "./SummaryDraft"
+}

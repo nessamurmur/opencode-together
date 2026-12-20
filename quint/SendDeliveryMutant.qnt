@@ -130,3 +130,8 @@ module SendDeliveryMutantUnreviewedFreeze {
   // CanFreeze <- FreezeWithoutReview
   import SendDeliveryModel(Mutant = "UnreviewedFreeze").* from "./SendDelivery"
 }
+
+module SendDeliveryMutantReconcileLegacyOnly {
+  // CanReconcile closes only imported legacy Sends, so a claimed Send whose worker stopped stays frozen.
+  import SendDeliveryModel(Mutant = "ReconcileLegacyOnly").* from "./SendDelivery"
+}

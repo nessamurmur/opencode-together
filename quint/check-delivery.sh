@@ -83,6 +83,23 @@ check_mutant() {
   echo "OK: $main violated $rule."
 }
 
+# TLC must refute a temporal property: in a progress mutant, or in the passing
+# model with too little fairness (the optional third argument names its file).
+# The simulator checks no temporal properties, so only TLC runs.
+check_temporal_failure() {
+  local main=$1 property=$2 file=${3:-$1.qnt} status=0
+  echo "== $main expecting $property to fail"
+  if [[ $# -lt 3 ]]; then sed -n "/^module $main {$/,/^}$/p" "$here/${main%%Mutant*}Mutant.qnt" >"$file"; fi
+  verify "$file" --main "$main" --temporal="$property" --no-invariant >tlc.log 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fxq 'Error: Temporal property q_temporalProps was violated.' tlc.log; then
+    cat tlc.log
+    echo "FAIL: expected TLC to find a counterexample to $property in $main" >&2
+    exit 1
+  fi
+  ((mutants += 1))
+  echo "OK: $main violated $property."
+}
+
 retry=(TypeOK UniqueDecision IdentityBinding NoSeatAlias FingerprintBinding
   NoFalseRefusal HorizonCorrect LookupAgreement FenceIrreversible
   ReloadPreservesEvidence ResolveAgreement LostReplyDurable)
@@ -92,6 +109,10 @@ check_spec RetryEvidence RetryEvidence12 "${retry[@]}"
 check_spec RetryEvidence RetryEvidence21 "${retry[@]}"
 check_spec SendDelivery SendDelivery TypeOK ImmutableFreeze AtMostOnePrompt ClaimBeforePrompt \
   DeliveredCloseBeforeSentBy SingleClosePerFreeze NoReplacementBeforeClose
+
+echo "== SendDelivery liveness"
+verify "$here/SendDelivery.qnt" --main SendDelivery --temporal=SendEnds --no-invariant
+((specs += 1))
 
 replay_model() {
   local file="$here/$1.qnt" main=$2 traces=$3 steps=$4
@@ -162,8 +183,12 @@ check_mutant SendDeliveryMutantReconcileUnclaimed SingleClosePerFreeze
 check_mutant SendDeliveryMutantReplaceEarly NoReplacementBeforeClose
 check_mutant SendDeliveryMutantSkipReview NoReplacementBeforeClose
 
-if [[ $specs != 4 || $mutants != 51 ]]; then
-  echo "FAIL: expected 4 model runs and 51 mutants, got $specs and $mutants" >&2
+check_temporal_failure SendDeliveryMutantReconcileLegacyOnly SendEnds
+check_temporal_failure SendDelivery SendEndsWithoutReconcile "$here/SendDelivery.qnt"
+check_temporal_failure SendDelivery SendEndsWeakReconcile "$here/SendDelivery.qnt"
+
+if [[ $specs != 5 || $mutants != 54 ]]; then
+  echo "FAIL: expected 5 model runs and 54 mutants, got $specs and $mutants" >&2
   exit 1
 fi
 echo "Totals: $specs model runs passed, $mutants mutants caught."

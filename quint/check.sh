@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Run from a clean checkout after npm ci --prefix quint.
 #
-#   bash quint/check.sh                all 14 passing configs and 96 mutants
+#   bash quint/check.sh                all 16 passing configs and 101 mutants
 #   bash quint/check.sh room           only the Room suite (4 passing, 4 mutants)
 #   bash quint/check.sh lifetime       only the Summary and Lifetime suite (4 passing, 22 mutants)
-#   bash quint/check.sh delivery       only the EditLog, RetryEvidence and SendDelivery suite (4 passing, 51 mutants)
-#   bash quint/check.sh summary-draft  only the SummaryDraft suite (1 passing, 11 mutants)
+#   bash quint/check.sh delivery       only the EditLog, RetryEvidence and SendDelivery suite (5 passing, 54 mutants)
+#   bash quint/check.sh summary-draft  only the SummaryDraft suite (2 passing, 14 mutants)
 #   bash quint/check.sh jupiter        only the Jupiter OT suite (1 passing, 8 mutants, source comparison)
 set -euo pipefail
 
@@ -107,6 +107,23 @@ check_extracted_mutant() {
   echo "OK: $main violated $rule."
 }
 
+# TLC must refute a temporal property: in a progress mutant, or in the passing
+# model with too little fairness (the optional third argument names its file).
+# The simulator checks no temporal properties, so only TLC runs.
+check_temporal_failure() {
+  local main=$1 property=$2 file=${3:-$1.qnt} status=0
+  echo "== $main expecting $property to fail"
+  if [[ $# -lt 3 ]]; then sed -n "/^module $main {$/,/^}$/p" "$here/${main%%Mutant*}Mutant.qnt" >"$file"; fi
+  verify "$file" --main "$main" --temporal="$property" --no-invariant >tlc.log 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fxq 'Error: Temporal property q_temporalProps was violated.' tlc.log; then
+    cat tlc.log
+    echo "FAIL: expected TLC to find a counterexample to $property in $main" >&2
+    exit 1
+  fi
+  caught=$((caught + 1))
+  echo "OK: $main violated $property."
+}
+
 run_room() {
   mkdir -p "$work/room"
   cd "$work/room"
@@ -165,6 +182,10 @@ run_summary_draft() {
   verify "$here/SummaryDraft.qnt" --main SummaryDraft --invariants "${invariants[@]}"
   specs=$((specs + 1))
 
+  echo "== SummaryDraftLiveness"
+  verify "$here/SummaryDraft.qnt" --main SummaryDraftLiveness --temporal=DraftConverges --no-invariant
+  specs=$((specs + 1))
+
   local trace_dir="$work/summary-draft/itf-SummaryDraft"
   mkdir -p "$trace_dir"
   echo "== Replay SummaryDraft (100 traces, max 40 steps)"
@@ -191,11 +212,15 @@ run_summary_draft() {
   check_summary_draft_mutant SummaryDraftMutantEditAfterFreeze SendFreezesReviewedText
   check_summary_draft_mutant SummaryDraftMutantSendStaleText SendFreezesReviewedText
 
-  if [[ $specs != 1 || $caught != 11 ]]; then
-    echo "FAIL: expected 1 passing config and 11 mutants, got $specs and $caught" >&2
+  check_temporal_failure SummaryDraftMutantSyncIgnoresPeerEdits DraftConverges
+  check_temporal_failure SummaryDraftLiveness DraftConvergesWithoutSync "$here/SummaryDraft.qnt"
+  check_temporal_failure SummaryDraftLiveness DraftConvergesWeakSubmit "$here/SummaryDraft.qnt"
+
+  if [[ $specs != 2 || $caught != 14 ]]; then
+    echo "FAIL: expected 2 passing configs and 14 mutants, got $specs and $caught" >&2
     exit 1
   fi
-  echo "Totals: $specs passing config checked, $caught mutants caught."
+  echo "Totals: $specs passing configs checked, $caught mutants caught."
 }
 
 run_jupiter() {
@@ -298,8 +323,8 @@ run_all() {
   run_suite summary-draft run_summary_draft
   run_suite jupiter run_jupiter
 
-  if [[ $total_passed != 14 || $total_caught != 96 ]]; then
-    echo "FAIL: expected 14 passing configs and 96 mutants, got $total_passed and $total_caught" >&2
+  if [[ $total_passed != 16 || $total_caught != 101 ]]; then
+    echo "FAIL: expected 16 passing configs and 101 mutants, got $total_passed and $total_caught" >&2
     exit 1
   fi
   echo "Totals: $total_passed passing configs checked, $total_caught mutants caught ($((total_passed + total_caught)) total)."
