@@ -20,6 +20,18 @@ jobs:
         with:
           node-version: "24"
       - run: npm ci --prefix quint
+      # Quint downloads its evaluator and Apalache from GitHub releases into
+      # ~/.quint. Restore them so runs skip the rate-limited GitHub API.
+      - id: quint-home
+        uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-home-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('quint/package-lock.json') }}
+      - name: Fetch Quint's evaluator with the workflow token
+        if: steps.quint-home.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node quint/fetch-evaluator.cjs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
