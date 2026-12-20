@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Run from a clean checkout after npm ci --prefix quint.
 #
-#   bash quint/check.sh           all 12 passing configs and 77 mutants
-#   bash quint/check.sh room      only the Room suite (4 passing, 4 mutants)
-#   bash quint/check.sh lifetime  only the Summary and Lifetime suite (4 passing, 22 mutants)
-#   bash quint/check.sh delivery  only the EditLog, RetryEvidence and SendDelivery suite (4 passing, 51 mutants)
+#   bash quint/check.sh                all 14 passing configs and 96 mutants
+#   bash quint/check.sh room           only the Room suite (4 passing, 4 mutants)
+#   bash quint/check.sh lifetime       only the Summary and Lifetime suite (4 passing, 22 mutants)
+#   bash quint/check.sh delivery       only the EditLog, RetryEvidence and SendDelivery suite (4 passing, 51 mutants)
+#   bash quint/check.sh summary-draft  only the SummaryDraft suite (1 passing, 11 mutants)
+#   bash quint/check.sh jupiter        only the Jupiter OT suite (1 passing, 8 mutants, source comparison)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 quint=$here/node_modules/.bin/quint
 # Keep the compiler's output directory and counterexamples out of the checkout.
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'cd / && rm -rf "$work"' EXIT
 cd "$work"
 export FORCE_COLOR=0
 
@@ -30,7 +32,7 @@ verify() {
   "$quint" verify "$@" --server-endpoint="$endpoint" --backend tlc --verbosity=3 < /dev/null
 }
 
-sample=(--seed=42 --n-threads=1 --max-samples=1000 --max-steps=40)
+sample=(--n-threads=1 --max-samples=1000 --max-steps=40)
 passed=0
 caught=0
 
@@ -41,7 +43,7 @@ check_spec() {
   "$quint" test "$here/Room.qnt" --main "$main"
   local simulation=("$@")
   if [[ $config == RoomLiveness ]]; then simulation=(--no-invariant); fi
-  "$quint" run "$here/Room.qnt" --main "$main" "${sample[@]}" "${simulation[@]}" >run.log || {
+  "$quint" run "$here/Room.qnt" --main "$main" "${sample[@]}" --seed=42 "${simulation[@]}" >run.log || {
     cat run.log
     exit 1
   }
@@ -59,7 +61,7 @@ check_spec() {
 check_mutant() {
   local main=$1 rule=$2 status=0
   echo "== $main expecting $rule"
-  "$quint" run "$here/RoomMutant.qnt" --main "$main" "${sample[@]}" --invariants "$rule" \
+  "$quint" run "$here/RoomMutant.qnt" --main "$main" "${sample[@]}" --seed=42 --invariants "$rule" \
     --verbosity=1 >run.log 2>&1 || status=$?
   cat run.log
   if [[ $status != 1 ]] || ! grep -Fxq "  ❌ $rule" run.log; then
@@ -78,7 +80,39 @@ check_mutant() {
   echo "OK: $main violated $rule."
 }
 
+# Quint 0.35 expands every instance in a file, even with --main. Extract only
+# the selected mutant into the temp dir, keeping its original relative imports.
+# The optional fourth argument replays a rare trace found in a longer simulation.
+check_extracted_mutant() {
+  local source=$1 main=$2 rule=$3 seed=${4:-42} status=0
+  local file="$main.qnt"
+  echo "== $main expecting $rule"
+  sed -n "/^module $main {$/,/^}$/p" "$source" >"$file"
+  "$quint" run "$file" --main "$main" "${sample[@]}" --seed="$seed" --invariants "$rule" \
+    --verbosity=1 >run.log 2>&1 || status=$?
+  cat run.log
+  if [[ $status != 1 ]] || ! grep -Fxq "  ❌ $rule" run.log; then
+    echo "FAIL: expected $main to violate $rule" >&2
+    exit 1
+  fi
+
+  status=0
+  verify "$file" --main "$main" --invariant="$rule" >tlc.log 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fxq 'Error: Invariant q_inv is violated.' tlc.log; then
+    cat tlc.log
+    echo "FAIL: expected TLC to find a counterexample to $rule in $main" >&2
+    exit 1
+  fi
+  caught=$((caught + 1))
+  echo "OK: $main violated $rule."
+}
+
 run_room() {
+  mkdir -p "$work/room"
+  cd "$work/room"
+  passed=0
+  caught=0
+
   for file in "$here"/Room*.qnt; do
     echo "== Typecheck ${file##*/}"
     "$quint" typecheck "$file"
@@ -104,6 +138,131 @@ run_room() {
   echo "Totals: $passed model runs passed, $caught mutants caught."
 }
 
+run_summary_draft() {
+  mkdir -p "$work/summary-draft"
+  cd "$work/summary-draft"
+  local specs=0
+  caught=0
+
+  for file in "$here"/SummaryDraft*.qnt; do
+    echo "== Typecheck ${file##*/}"
+    "$quint" typecheck "$file"
+  done
+
+  local invariants=(TypeOK AckedEditNeverLost NoDuplicateEdits RejoinReconciles SendFreezesReviewedText)
+
+  echo "== SummaryDraft"
+  "$quint" test "$here/SummaryDraft.qnt" --main SummaryDraft
+  "$quint" run "$here/SummaryDraft.qnt" --main SummaryDraft "${sample[@]}" --seed=42 --invariants "${invariants[@]}" >run.log || {
+    cat run.log
+    exit 1
+  }
+  grep -E '^\[ok\]|^Checked invariants|^Trace length| was observed in ' run.log
+  if grep -q ' was observed in 0 trace' run.log; then
+    echo "FAIL: a SummaryDraft witness was never observed" >&2
+    exit 1
+  fi
+  verify "$here/SummaryDraft.qnt" --main SummaryDraft --invariants "${invariants[@]}"
+  specs=$((specs + 1))
+
+  cp "$here"/SummaryDraft.qnt .
+
+  check_summary_draft_mutant() {
+    check_extracted_mutant "$here/${1%%Mutant*}Mutant.qnt" "$1" "$2" "${3:-42}"
+  }
+
+  check_summary_draft_mutant SummaryDraftMutantDropLostReply AckedEditNeverLost
+  check_summary_draft_mutant SummaryDraftMutantOverwriteAcked AckedEditNeverLost
+  check_summary_draft_mutant SummaryDraftMutantDuplicateOnRetry NoDuplicateEdits
+  check_summary_draft_mutant SummaryDraftMutantDuplicateOnRejoin NoDuplicateEdits
+  check_summary_draft_mutant SummaryDraftMutantStaleViewOnRejoin RejoinReconciles
+  check_summary_draft_mutant SummaryDraftMutantStaleViewOnReconnect RejoinReconciles
+  check_summary_draft_mutant SummaryDraftMutantKeepExpiredEditor RejoinReconciles
+  check_summary_draft_mutant SummaryDraftMutantSendUnreviewed SendFreezesReviewedText
+  check_summary_draft_mutant SummaryDraftMutantSendWithoutReview SendFreezesReviewedText
+  check_summary_draft_mutant SummaryDraftMutantEditAfterFreeze SendFreezesReviewedText
+  check_summary_draft_mutant SummaryDraftMutantSendStaleText SendFreezesReviewedText
+
+  if [[ $specs != 1 || $caught != 11 ]]; then
+    echo "FAIL: expected 1 passing config and 11 mutants, got $specs and $caught" >&2
+    exit 1
+  fi
+  echo "Totals: $specs passing config checked, $caught mutants caught."
+}
+
+run_jupiter() {
+  mkdir -p "$work/jupiter"
+  cd "$work/jupiter"
+  local specs=0
+  caught=0
+
+  for file in "$here"/Jupiter*.qnt; do
+    echo "== Typecheck ${file##*/}"
+    "$quint" typecheck "$file"
+  done
+
+  cp "$here"/Jupiter.qnt "$here"/Jupiter_test.qnt .
+
+  echo "== JupiterTest"
+  "$quint" test Jupiter_test.qnt --main JupiterTest
+
+  # The model's transform must agree with transformSummary in the source on every case.
+  echo "== JupiterSource against src/summary-ot.ts"
+  "$quint" run Jupiter_test.qnt --main JupiterSource --n-threads=1 --max-samples=1 --max-steps=0 \
+    --out-itf=cases.itf.json >/dev/null
+  node --input-type=module - "$here/../src/summary-ot.ts" cases.itf.json <<'EOF'
+import { readFileSync } from "node:fs"
+const [source, trace] = process.argv.slice(2)
+const { transformSummary } = await import(source)
+const int = (v) => Number(v["#bigint"])
+const text = (codes) => codes.map((c) => String.fromCodePoint(96 + int(c))).join("")
+const batch = (b) => b.map((r) => ({ start: int(r.start), remove: int(r.remove), insert: text(r.insert) }))
+const cases = JSON.parse(readFileSync(trace, "utf8")).states[0].cases
+let failed = 0
+for (const c of cases) {
+  const expected = transformSummary("abc", batch(c.peer), c.local.map(batch))
+  const actual = { peer: batch(c.peerOut), local: c.localOut.map(batch) }
+  if (JSON.stringify(expected) === JSON.stringify(actual)) continue
+  if (failed++ < 5) console.error("Mismatch:", JSON.stringify({ peer: c.peer, local: c.local, expected, actual }))
+}
+console.log(`${cases.length} cases compared with transformSummary, ${failed} differ.`)
+if (failed || cases.length < 1000) process.exit(1)
+EOF
+
+  local observations=(concurrentEdits serverTransformed conditionRefused tieBreak deleteAroundInsert acked absorbed converged)
+  local invariants=(TypeOK InBounds ExactlyOnce Gapless OneInFlight ClientView OwnRecordMatches Converged)
+
+  echo "== Jupiter"
+  "$quint" run Jupiter.qnt --main Jupiter "${sample[@]}" --seed=42 --invariants "${invariants[@]}" >run.log || {
+    cat run.log
+    exit 1
+  }
+  grep -E '^\[ok\]|^Checked invariants|^Trace length| was observed in ' run.log
+  for name in "${observations[@]}"; do
+    if ! grep -Eq "^$name was observed in [1-9][0-9]* trace" run.log; then
+      echo "FAIL: the Jupiter witness $name was missing or never observed" >&2
+      exit 1
+    fi
+  done
+  verify Jupiter.qnt --main Jupiter --invariants "${invariants[@]}"
+  specs=$((specs + 1))
+
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantFlipTie Converged
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantWrongShift InBounds
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantSkipServerTransform OwnRecordMatches
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantKeepAcked ExactlyOnce
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantDropOnCondition ExactlyOnce
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantEvictLast ClientView
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantSendTwice OneInFlight
+  check_extracted_mutant "$here/JupiterMutant.qnt" JupiterMutantReuseSeq Gapless
+
+  if [[ $specs != 1 || $caught != 8 ]]; then
+    echo "FAIL: expected 1 model run and 8 mutants, got $specs and $caught" >&2
+    exit 1
+  fi
+  echo "Totals: $specs model runs passed, $caught mutants caught."
+}
+
 total_passed=0
 total_caught=0
 
@@ -113,7 +272,7 @@ run_suite() {
   local log="$work/$name.log"
   "$@" | tee "$log"
   local line
-  line=$(grep -E '^Totals: [0-9]+ model runs passed, [0-9]+ (mutants|counterexamples) caught\.$' "$log" | tail -n 1 || true)
+  line=$(grep -E '^Totals: [0-9]+ (model runs passed|passing configs? checked), [0-9]+ (mutants|counterexamples) caught\.$' "$log" | tail -n 1 || true)
   if [[ -z $line ]]; then
     echo "FAIL: $name did not report totals" >&2
     exit 1
@@ -128,9 +287,11 @@ run_all() {
   run_suite room run_room
   run_suite lifetime bash "$here/check-lifetime.sh"
   run_suite delivery bash "$here/check-delivery.sh"
+  run_suite summary-draft run_summary_draft
+  run_suite jupiter run_jupiter
 
-  if [[ $total_passed != 12 || $total_caught != 77 ]]; then
-    echo "FAIL: expected 12 passing configs and 77 mutants, got $total_passed and $total_caught" >&2
+  if [[ $total_passed != 14 || $total_caught != 96 ]]; then
+    echo "FAIL: expected 14 passing configs and 96 mutants, got $total_passed and $total_caught" >&2
     exit 1
   fi
   echo "Totals: $total_passed passing configs checked, $total_caught mutants caught ($((total_passed + total_caught)) total)."
@@ -141,5 +302,7 @@ case "${1:-all}" in
   room) run_room ;;
   lifetime) bash "$here/check-lifetime.sh" ;;
   delivery) bash "$here/check-delivery.sh" ;;
-  *) echo "usage: $0 [all|room|lifetime|delivery]" >&2; exit 2 ;;
+  summary-draft) run_summary_draft ;;
+  jupiter) run_jupiter ;;
+  *) echo "usage: $0 [all|room|lifetime|delivery|summary-draft|jupiter]" >&2; exit 2 ;;
 esac

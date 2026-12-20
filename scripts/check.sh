@@ -44,4 +44,4 @@ step "test" bun test test/
 step "property" bun run test:property
 
 echo "check: ok"
-echo "Not run here (need KVM, Java or a terminal emulator, or take minutes): micro-VM, remote VM, Quint (quint-room, quint-lifetime, quint-delivery) and Bombadil terminal-UI workflows."
+echo "Not run here (need KVM, Java or a terminal emulator, or take minutes): micro-VM, remote VM, Quint (quint-room, quint-lifetime, quint-delivery, quint-summary-draft, quint-jupiter) and Bombadil terminal-UI workflows."
