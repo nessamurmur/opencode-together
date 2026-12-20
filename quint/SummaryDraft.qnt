@@ -327,7 +327,8 @@ module SummaryDraftModel {
     all {
       cl.conn == Connected,
       srv.liveSeats.get(c) == cl.seat,
-      cl.knownDraft != srv.draft or cl.knownLog != srv.log or cl.knownPhase != srv.phase,
+      cl.knownDraft != srv.draft or cl.knownPhase != srv.phase
+        or (cl.knownLog != srv.log and Mutant != "SyncIgnoresPeerEdits"),
       s' = {
         ...s,
         clients: s.clients.set(c, {
@@ -729,6 +730,38 @@ module SummaryDraftModel {
       }),
     }
   }
+
+  // A client with a live seat shows the server's draft once it has no pending edit
+  // and its draft, log and phase match the server's.
+  def Live(c: int): bool =
+    s.clients.get(c).conn == Connected and s.server.liveSeats.get(c) == s.clients.get(c).seat
+  def ShowsServerDraft(c: int): bool = {
+    val cl = s.clients.get(c)
+    val srv = s.server
+    cl.pending == NoPending and cl.knownDraft == srv.draft and cl.knownLog == srv.log and cl.knownPhase == srv.phase
+  }
+  val Converged = Clients.forall(c => Live(c) implies ShowsServerDraft(c))
+
+  // Fairness, as weak as DraftConverges needs:
+  // - Sync is weakly fair: a connected client that stays behind the server
+  //   eventually catches up (catchUp or snapshot).
+  // - SubmitEdit with a reply that arrives is strongly fair: a client keeps resending
+  //   its pending edit while connected, and some send eventually gets an answer.
+  //   Weak fairness is not enough, because a connection that keeps dropping is
+  //   never continuously able to send (DraftConvergesWeakSubmit fails).
+  // Nothing else needs fairness: disconnects, seat expiry, review and Send are
+  // the users' and network's choices, and the property holds whatever they do.
+  temporal SyncFair = Clients.forall(c => Sync(c).weakFair(Set(s)))
+  temporal SubmitFair = Clients.forall(c => SubmitEdit(c, false).strongFair(Set(s)))
+
+  // Once edits stop, every connected client ends up showing the server's draft.
+  // Edits stop in every behaviour: TypeEdit allows one edit per client per draft
+  // (authoredDraft) and there are at most MaxDrafts drafts.
+  temporal DraftConverges = (SyncFair and SubmitFair) implies eventually(always(Converged))
+  // Controls that must fail, so DraftConverges does not hold vacuously.
+  temporal DraftConvergesWithoutSync = SubmitFair implies eventually(always(Converged))
+  temporal DraftConvergesWeakSubmit =
+    (SyncFair and Clients.forall(c => SubmitEdit(c, false).weakFair(Set(s)))) implies eventually(always(Converged))
 }
 
 module SummaryDraft {
@@ -779,4 +812,9 @@ module SummaryDraft {
     .expect(deliveredObserved and s.server.deliveredText == [{ draft: 1, author: 1 }, { draft: 1, author: 2 }])
     .then(OpenNextDraft(2))
     .expect(secondDraftObserved and s.server.phase == Open and s.server.log == [])
+}
+
+// One draft keeps the DraftConverges check, its controls and its mutant small for TLC.
+module SummaryDraftLiveness {
+  import SummaryDraftModel(MaxDrafts = 1, MaxSeats = 2, Mutant = "none").*
 }

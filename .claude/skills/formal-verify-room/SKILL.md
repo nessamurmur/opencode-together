@@ -14,11 +14,11 @@ Install the pinned Quint CLI once, then run the single entry point from the repo
 
 ```sh
 npm ci --prefix quint
-bash quint/check.sh                # everything: 14 passing configs, 96 mutants
+bash quint/check.sh                # everything: 16 passing configs, 102 mutants
 bash quint/check.sh room           # Room suite only: 4 passing configs, 4 mutants
 bash quint/check.sh lifetime       # Summary and lifetime suite: 4 passing configs, 22 mutants
-bash quint/check.sh delivery       # EditLog, RetryEvidence and SendDelivery: 4 passing configs, 51 mutants
-bash quint/check.sh summary-draft  # SummaryDraft lost-reply, rejoin and Send: 1 passing config, 11 mutants
+bash quint/check.sh delivery       # EditLog, RetryEvidence and SendDelivery: 5 passing configs, 54 mutants
+bash quint/check.sh summary-draft  # SummaryDraft lost-reply, rejoin, Send and convergence: 2 passing configs, 14 mutants
 bash quint/check.sh jupiter        # Jupiter OT convergence and source comparison: 1 passing config, 8 mutants
 ```
 
@@ -51,36 +51,42 @@ npx --prefix quint quint typecheck quint/Room.qnt
 npx --prefix quint quint test quint/Room.qnt --main RoomSafety
 npx --prefix quint quint run quint/Room.qnt --main RoomView --seed=42 --max-samples=1000 --max-steps=40 --invariants ChatShownOnce ChatShownInSendOrder
 npx --prefix quint quint verify quint/Room.qnt --main Room --backend tlc --temporal=SilentMemberRemoved --no-invariant < /dev/null
+npx --prefix quint quint verify quint/SummaryDraft.qnt --main SummaryDraftLiveness --backend tlc --temporal=DraftConverges --no-invariant < /dev/null
+npx --prefix quint quint verify quint/SendDelivery.qnt --main SendDelivery --backend tlc --temporal=SendEnds --no-invariant < /dev/null
 ```
+
+Always close stdin (`< /dev/null`) on a temporal check.
 
 ## What passing looks like
 
-Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). The `jupiter` suite also requires every named witness to appear in at least one trace and runs `JupiterSource` (`quint/Jupiter_test.qnt`) to compare 5,088 enumerated transform cases against `transformSummary` in `src/summary-ot.ts`. The `delivery`, `summary-draft` and `lifetime` suites also generate `--mbt` ITF traces and replay them through the real TypeScript implementation via `bun tests/property/support/itf-replay.ts` (`0 mismatches`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). At the end, `bash quint/check.sh` verifies all counts and prints:
+Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). The `jupiter` suite also requires every named witness to appear in at least one trace and runs `JupiterSource` (`quint/Jupiter_test.qnt`) to compare 5,088 enumerated transform cases against `transformSummary` in `src/summary-ot.ts`. The `delivery`, `summary-draft` and `lifetime` suites also generate `--mbt` ITF traces and replay them through the real TypeScript implementation via `bun tests/property/support/itf-replay.ts` (`0 mismatches`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). The simulator checks no temporal properties, so a progress mutant or fairness control (see [Liveness and fairness](#liveness-and-fairness)) runs only TLC, which must print `Error: Temporal property q_temporalProps was violated.`. These count as mutants in the totals. At the end, `bash quint/check.sh` verifies all counts and prints:
 
 ```text
-Totals: 14 passing configs checked, 96 mutants caught (110 total).
+Totals: 16 passing configs checked, 102 mutants caught (118 total).
 ```
 
 Measured distinct states and depths on Quint 0.35.0 with the TLC backend (`_JAVA_OPTIONS="-Xmx1536m -XX:ActiveProcessorCount=2"`):
 
-| File / module                            | Sized for                                                                                    | Distinct states | Depth |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------- | --------------: | ----: |
-| `Room.qnt` :: `RoomSafety`               | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on  |       1,838,030 |    20 |
-| `Room.qnt` :: `RoomChat`                 | chat storage: 1 room, 4 messages against a cap of 3                                          |       1,273,043 |    26 |
-| `Room.qnt` :: `RoomView`                 | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                        |         854,509 |    28 |
-| `Room.qnt` :: `Room` (liveness)          | `SilentMemberRemoved`, no chat                                                               |          52,481 |    17 |
-| `Summary.qnt` :: `Summary`               | one room, two clients, two drafts                                                            |             691 |    13 |
-| `Lifetime.qnt` :: `Lifetime`             | one cached draft, one join and one request racing a preceding save (3 changes)               |         164,123 |    23 |
-| `LifetimeOwner.qnt` :: `LifetimeOwner`   | one room shared by two plugin copies (8 steps)                                               |         250,273 |    19 |
-| `LifetimeQueue.qnt` :: `LifetimeQueue`   | seat map and queue tail anchors for an empty room (9 steps)                                  |           3,629 |    19 |
-| `EditLog.qnt` :: `EditLog`               | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops)  |          44,532 |    11 |
-| `RetryEvidence.qnt` :: `RetryEvidence12` | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 1 / 2                     |         353,387 |    17 |
-| `RetryEvidence.qnt` :: `RetryEvidence21` | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 2 / 1                     |         350,219 |    17 |
-| `SendDelivery.qnt` :: `SendDelivery`     | 2 drafts, 2 seats, up to 2 edits per draft                                                   |         315,317 |    27 |
-| `SummaryDraft.qnt` :: `SummaryDraft`     | 2 clients, 2 drafts, 2 seat generations: lost replies, reconnect/rejoin and reviewed Send    |         499,279 |    29 |
-| `Jupiter.qnt` :: `Jupiter`               | 2 clients (2 and 1 edits), 2-char initial text, concurrent range edits (Jupiter + v2 refuse) |         319,394 |    24 |
+| File / module                                   | Sized for                                                                                    | Distinct states | Depth |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------: | ----: |
+| `Room.qnt` :: `RoomSafety`                      | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on  |       1,838,030 |    20 |
+| `Room.qnt` :: `RoomChat`                        | chat storage: 1 room, 4 messages against a cap of 3                                          |       1,273,043 |    26 |
+| `Room.qnt` :: `RoomView`                        | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                        |         854,509 |    28 |
+| `Room.qnt` :: `Room` (liveness)                 | `SilentMemberRemoved`, no chat                                                               |          52,481 |    17 |
+| `Summary.qnt` :: `Summary`                      | one room, two clients, two drafts                                                            |             691 |    13 |
+| `Lifetime.qnt` :: `Lifetime`                    | one cached draft, one join and one request racing a preceding save (3 changes)               |         164,123 |    23 |
+| `LifetimeOwner.qnt` :: `LifetimeOwner`          | one room shared by two plugin copies (8 steps)                                               |         250,273 |    19 |
+| `LifetimeQueue.qnt` :: `LifetimeQueue`          | seat map and queue tail anchors for an empty room (9 steps)                                  |           3,629 |    19 |
+| `EditLog.qnt` :: `EditLog`                      | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops)  |          44,532 |    11 |
+| `RetryEvidence.qnt` :: `RetryEvidence12`        | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 1 / 2                     |         353,387 |    17 |
+| `RetryEvidence.qnt` :: `RetryEvidence21`        | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 2 / 1                     |         350,219 |    17 |
+| `SendDelivery.qnt` :: `SendDelivery`            | 2 drafts, 2 seats, up to 2 edits per draft                                                   |         315,317 |    27 |
+| `SendDelivery.qnt` :: `SendDelivery` (liveness) | `SendEnds` on the same instance                                                              |         315,317 |    27 |
+| `SummaryDraft.qnt` :: `SummaryDraft`            | 2 clients, 2 drafts, 2 seat generations: lost replies, reconnect/rejoin and reviewed Send    |         499,279 |    29 |
+| `SummaryDraft.qnt` :: `SummaryDraftLiveness`    | `DraftConverges`: 2 clients, 1 draft, 2 seat generations                                     |          27,557 |    19 |
+| `Jupiter.qnt` :: `Jupiter`                      | 2 clients (2 and 1 edits), 2-char initial text, concurrent range edits (Jupiter + v2 refuse) |         319,394 |    24 |
 
-All 96 mutants stop at their first violation in both simulation and TLC: 4 in `RoomMutant.qnt`, 5 in `SummaryMutant.qnt`, 8 across `LifetimeMutant.qnt` and `LifetimeCurrent.qnt`, 7 across `LifetimeOwnerMutant.qnt` and `LifetimeOwnerCurrent.qnt`, 2 in `LifetimeQueueMutant.qnt`, 7 in `EditLogMutant.qnt`, 18 in `RetryEvidenceMutant.qnt`, 26 in `SendDeliveryMutant.qnt`, 11 in `SummaryDraftMutant.qnt` and 8 in `JupiterMutant.qnt`.
+The 102 mutants are 4 in `RoomMutant.qnt`, 5 in `SummaryMutant.qnt`, 8 across `LifetimeMutant.qnt` and `LifetimeCurrent.qnt`, 7 across `LifetimeOwnerMutant.qnt` and `LifetimeOwnerCurrent.qnt`, 2 in `LifetimeQueueMutant.qnt`, 7 in `EditLogMutant.qnt`, 18 in `RetryEvidenceMutant.qnt`, 27 in `SendDeliveryMutant.qnt`, 12 in `SummaryDraftMutant.qnt`, 8 in `JupiterMutant.qnt` and 4 fairness controls. The 96 safety mutants stop at their first violation in both simulation and TLC. The 2 progress mutants and 4 fairness controls fail their temporal property in TLC.
 
 If a distinct-state count changes and you did not mean to change the model, find out why before you trust the pass.
 
@@ -134,6 +140,7 @@ Two `const` parameters in `RoomModel` switch parts of the model on so each modul
 - `DeliveredCloseBeforeSentBy` requires confirmed acceptance for a delivered close and a delivered close for `sentBy`. Reconciliation always closes as `delivery_unknown`, even if the message exists.
 - `SingleClosePerFreeze` allows one close write per freeze. A current member can reconcile an unresolved claim or missing legacy receipt only after the worker drains.
 - `NoReplacementBeforeClose` checks that draft 2 is created only after draft 1 closes, starts blank with draft 1 as predecessor and requires fresh edit and explicit review before a new Send.
+- `SendEnds` (temporal) requires every stored freeze to end as `delivered` or `delivery_unknown`, so no Send stays pending forever.
 
 ### Summary draft (`SummaryDraft.qnt`)
 
@@ -142,6 +149,7 @@ Two `const` parameters in `RoomModel` switch parts of the model on so each modul
 - `NoDuplicateEdits` forbids duplicate edits in the server log, frozen text or delivered text across lost-reply retries and seat-expiry rejoins.
 - `RejoinReconciles` requires reconnected and rejoined clients to match server state without duplicating edits, prunes expired seats from active editors and keeps every synced client log a prefix of the server log.
 - `SendFreezesReviewedText` requires a frozen or delivered draft to be non-empty and match the exact text the sender reviewed, with no edits accepted after freeze.
+- `DraftConverges` (temporal) requires that once edits stop, every client with a live seat ends up with no pending edit and the server's draft, log and phase.
 
 ### Jupiter OT (`Jupiter.qnt`)
 
@@ -154,12 +162,29 @@ Two `const` parameters in `RoomModel` switch parts of the model on so each modul
 - `OwnRecordMatches` checks that when a client reaches its own edit record, applying its in-flight local batch produces the same text as the record.
 - `Converged` checks that once nothing is in flight and every client has read the log, all clients and the server hold the same text.
 
+### Liveness and fairness
+
+A temporal property holds only under the fairness written into its model, so each property states its fairness as the premise of an implication, as `SilentMemberRemoved` does. Each assumption is as weak as the property allows. A control property with one assumption dropped or weakened must fail, which shows the property is not vacuous.
+
+| Property              | Fairness                                                                       | Why it is a fair assumption                                                                                                            | Control that fails without it                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `SilentMemberRemoved` | strong `Tick` and `Beat`, weak `Expire` and `SayTrim`                          | Time passes and connected clients beat.                                                                                                | none                                                                                                                         |
+| `DraftConverges`      | weak `Sync(c)`                                                                 | A connected client that is behind the server eventually catches up (`catchUp` or `snapshot`).                                          | `DraftConvergesWithoutSync`: a client stays behind forever.                                                                  |
+| `DraftConverges`      | strong `SubmitEdit(c, false)`                                                  | A client keeps resending its pending edit while connected, and some send gets an answer.                                               | `DraftConvergesWeakSubmit`: a client disconnects and reconnects forever with its edit pending.                               |
+| `SendEnds`            | weak claim, prompt start, prompt answer, close write and receipt retry         | The Send worker keeps going while it can. `src/` has no v2 Send worker yet (see the replay gaps), so this is what that worker must do. | none                                                                                                                         |
+| `SendEnds`            | weak reload after a lost storage acknowledgement, weak reopen of an empty room | Recovery reads storage. A Send whose worker stopped can only be closed by a member.                                                    | none                                                                                                                         |
+| `SendEnds`            | strong `Reconcile` by some member                                              | A member reconciles an unresolved Send when it opens the room (`prepareOpen` does so for an imported Send), and members come and go.   | `SendEndsWithoutReconcile`: an imported legacy Send stays frozen. `SendEndsWeakReconcile`: members leave and rejoin forever. |
+
+`DraftConverges` needs no assumption that the users stop editing: `TypeEdit` allows one edit per client per draft, and there are at most `MaxDrafts` drafts, so every behaviour has a last edit. Disconnects, seat expiry, review and Send need no fairness. `SummaryDraftLiveness` uses one draft so the check and its controls take seconds. With two drafts, `DraftConverges` also holds, over the same 499,279 states as `SummaryDraft`, in about 100 seconds.
+
+The progress mutants are `SummaryDraftMutantSyncIgnoresPeerEdits` (`Sync` notices only a new draft or phase, so a client never fetches a peer's edit -> `DraftConverges`) and `SendDeliveryMutantReconcileLegacyOnly` (reconcile closes only imported legacy Sends, so a claimed Send whose worker stopped stays frozen -> `SendEnds`).
+
 ## Read a failure
 
 A failure can come from the Quint simulator (`quint run`) or from TLC (`quint verify --backend tlc`):
 
 - **Simulator (`quint run`)**: prints `[violation] Found an issue`, the violated invariant name (`❌ <Rule>`), the reproducing `--seed=...`, and the trace (`[State 0]`, `[State 1]`, …) with the `s` state record at each step. Rerun with `--seed=<seed> --verbosity=3` to inspect the full trace.
-- **TLC (`quint verify --backend tlc`)**: Quint compiles all selected invariants into a single TLC predicate named `q_inv`. When TLC finds a counterexample, it prints `Error: Invariant q_inv is violated.` (or `Temporal properties were violated.`), followed by `State 1`, `State 2`, … showing the shortest path to the break. Pass `--invariant=<Rule>` (or run `quint run --invariants ...`) to identify which individual rule failed.
+- **TLC (`quint verify --backend tlc`)**: Quint compiles all selected invariants into a single TLC predicate named `q_inv`. When TLC finds a counterexample, it prints `Error: Invariant q_inv is violated.` (or `Error: Temporal property q_temporalProps was violated.`), followed by `State 1`, `State 2`, … showing the shortest path to the break. A temporal counterexample ends in `Stuttering` (the system stops) or `Back to state <n>` (it loops forever). Pass `--invariant=<Rule>` (or run `quint run --invariants ...`) to identify which individual rule failed.
 
 Translate the counterexample into the code's words. For example, `RoomMutantOrder` in `quint/RoomMutant.qnt` produces:
 
@@ -208,7 +233,7 @@ The Room mutants are `RoomMutant` (roster keeps expired members -> `NoExpiredMem
 
 In `RetryEvidenceMutant.qnt`, `RetryEvidenceMutantStaleAtHorizon` rejects the oldest allowed base after eviction, and `RetryEvidenceMutantDraftSentFirst` returns `draft_sent` for a covered sequence with no evidence on the active frozen or closed draft (the caller should get `request_expired`). `NoFalseRefusal` catches both.
 
-In `SummaryDraftMutant.qnt` (11 mutants): `SummaryDraftMutantDropLostReply` (drops edit when wire reply is lost -> `AckedEditNeverLost`), `SummaryDraftMutantOverwriteAcked` (overwrites server log from stale client base -> `AckedEditNeverLost`), `SummaryDraftMutantDuplicateOnRetry` (appends again on lost-reply retry -> `NoDuplicateEdits`), `SummaryDraftMutantDuplicateOnRejoin` (skips dedup on seat-expiry rejoin -> `NoDuplicateEdits`), `SummaryDraftMutantStaleViewOnRejoin` (keeps stale view on rejoin -> `RejoinReconciles`), `SummaryDraftMutantStaleViewOnReconnect` (keeps stale view on reconnect -> `RejoinReconciles`), `SummaryDraftMutantKeepExpiredEditor` (leaves expired seat in active editors -> `RejoinReconciles`), `SummaryDraftMutantSendUnreviewed` (ignores `expectedVersion` and freezes unreviewed peer edits -> `SendFreezesReviewedText`), `SummaryDraftMutantSendWithoutReview` (sends without explicit review -> `SendFreezesReviewedText`), `SummaryDraftMutantEditAfterFreeze` (accepts late edit on frozen draft -> `SendFreezesReviewedText`) and `SummaryDraftMutantSendStaleText` (freezes stale text missing the newest edit -> `SendFreezesReviewedText`).
+In `SummaryDraftMutant.qnt` (12 mutants, with `SummaryDraftMutantSyncIgnoresPeerEdits` under [Liveness and fairness](#liveness-and-fairness)): `SummaryDraftMutantDropLostReply` (drops edit when wire reply is lost -> `AckedEditNeverLost`), `SummaryDraftMutantOverwriteAcked` (overwrites server log from stale client base -> `AckedEditNeverLost`), `SummaryDraftMutantDuplicateOnRetry` (appends again on lost-reply retry -> `NoDuplicateEdits`), `SummaryDraftMutantDuplicateOnRejoin` (skips dedup on seat-expiry rejoin -> `NoDuplicateEdits`), `SummaryDraftMutantStaleViewOnRejoin` (keeps stale view on rejoin -> `RejoinReconciles`), `SummaryDraftMutantStaleViewOnReconnect` (keeps stale view on reconnect -> `RejoinReconciles`), `SummaryDraftMutantKeepExpiredEditor` (leaves expired seat in active editors -> `RejoinReconciles`), `SummaryDraftMutantSendUnreviewed` (ignores `expectedVersion` and freezes unreviewed peer edits -> `SendFreezesReviewedText`), `SummaryDraftMutantSendWithoutReview` (sends without explicit review -> `SendFreezesReviewedText`), `SummaryDraftMutantEditAfterFreeze` (accepts late edit on frozen draft -> `SendFreezesReviewedText`) and `SummaryDraftMutantSendStaleText` (freezes stale text missing the newest edit -> `SendFreezesReviewedText`).
 
 In `JupiterMutant.qnt` (8 mutants): `JupiterMutantFlipTie` (client places own insertion before peer insertion at same position -> `Converged`), `JupiterMutantWrongShift` (peer deletion stops shifting later positions -> `InBounds`), `JupiterMutantSkipServerTransform` (server applies stale request untransformed -> `OwnRecordMatches`), `JupiterMutantKeepAcked` (keeps acknowledged batch pending and resends -> `ExactlyOnce`), `JupiterMutantDropOnCondition` (drops refused batch on condition record -> `ExactlyOnce`), `JupiterMutantEvictLast` (ack evicts newest batch instead of covered batch -> `ClientView`), `JupiterMutantSendTwice` (sends second request while one is open -> `OneInFlight`) and `JupiterMutantReuseSeq` (reuses one sequence number -> `Gapless`).
 

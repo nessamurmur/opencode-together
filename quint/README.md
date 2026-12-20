@@ -9,13 +9,13 @@ npm ci --prefix quint
 bash quint/check.sh
 ```
 
-`bash quint/check.sh` runs all five suites in sequence and verifies the combined counts (14 passing configs and 96 mutants). You can also run a single suite:
+`bash quint/check.sh` runs all five suites in sequence and verifies the combined counts (16 passing configs and 102 mutants). You can also run a single suite:
 
 ```sh
 bash quint/check.sh room           # Room.qnt and RoomMutant.qnt (4 configs, 4 mutants)
 bash quint/check.sh lifetime       # Summary and Lifetime models (4 configs, 22 mutants)
-bash quint/check.sh delivery       # EditLog, RetryEvidence and SendDelivery (4 configs, 51 mutants)
-bash quint/check.sh summary-draft  # SummaryDraft lost-reply, rejoin and Send model (1 config, 11 mutants)
+bash quint/check.sh delivery       # EditLog, RetryEvidence and SendDelivery (5 configs, 54 mutants)
+bash quint/check.sh summary-draft  # SummaryDraft lost-reply, rejoin and Send model (2 configs, 14 mutants)
 bash quint/check.sh jupiter        # Jupiter OT convergence and source comparison (1 config, 8 mutants)
 ```
 
@@ -50,7 +50,7 @@ Measured with Quint 0.35.0 and the TLC backend:
 | Summary draft | `SummaryDraft.qnt`  | `SummaryDraft`    |         499,279 |    29 |      11 |
 | Jupiter       | `Jupiter.qnt`       | `Jupiter`         |         319,394 |    24 |       8 |
 
-Total: **14 passing configs** and **96 mutants** (`RoomMutant.qnt`: 4, `SummaryMutant.qnt`: 5, `LifetimeMutant.qnt` + `LifetimeCurrent.qnt`: 8, `LifetimeOwnerMutant.qnt` + `LifetimeOwnerCurrent.qnt`: 7, `LifetimeQueueMutant.qnt`: 2, `EditLogMutant.qnt`: 7, `RetryEvidenceMutant.qnt`: 18, `SendDeliveryMutant.qnt`: 26, `SummaryDraftMutant.qnt`: 11, `JupiterMutant.qnt`: 8).
+Total: **16 passing configs** and **102 mutants** (`RoomMutant.qnt`: 4, `SummaryMutant.qnt`: 5, `LifetimeMutant.qnt` + `LifetimeCurrent.qnt`: 8, `LifetimeOwnerMutant.qnt` + `LifetimeOwnerCurrent.qnt`: 7, `LifetimeQueueMutant.qnt`: 2, `EditLogMutant.qnt`: 7, `RetryEvidenceMutant.qnt`: 18, `SendDeliveryMutant.qnt`: 27, `SummaryDraftMutant.qnt`: 12, `JupiterMutant.qnt`: 8, and 4 fairness controls).
 
 ### Summary draft and Jupiter mutants
 

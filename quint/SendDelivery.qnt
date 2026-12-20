@@ -223,7 +223,7 @@ module SendDeliveryModel {
   pure def CanReconcile(m: RoomState, w: WorkerState): bool = and {
     w.state == "idle" or (Mutant.in(Set("ReconcileEarly", "ReconcileClearsWorker")) and w.state == "prompting"),
     m.phase == "frozen",
-    m.claim.in(Set("claimed", "legacy")) or Mutant == "ReconcileUnclaimed",
+    m.claim == "legacy" or (m.claim == "claimed" and Mutant != "ReconcileLegacyOnly") or Mutant == "ReconcileUnclaimed",
   }
   pure def ReconcileKind(o: Oracle, d: int): str =
     if (Mutant == "DeliverOnReconcile" and o.msg.get(d) == "present") "delivered" else "delivery_unknown"
@@ -464,6 +464,38 @@ module SendDeliveryModel {
       },
     }
   }
+
+  // Steps that SendEnds assumes eventually happen. Each is part of step.
+  action PromptReturns = { nondet result = Set("confirmed", "accepted", "done").oneOf() PromptOutcome(result) }
+  action CloseAttempt = { nondet result = Set("saved", "lost", "failed").oneOf() PersistDeliveredClose(result) }
+  action ReloadAfterLostAck = all { s.uncertain, CrashOrReload }
+  action ReopenEmptyRoom = all { s.members == Set(), nondet seat = Seats.oneOf() Join(seat) }
+  action MemberReconciles = { nondet seat = Seats.oneOf() Reconcile(seat, false) }
+
+  // Fairness, as weak as SendEnds needs. It states what the Send worker and the
+  // server must do; src/ has no v2 Send worker yet.
+  // - The Send worker is weakly fair: once it can claim, start the prompt, get the
+  //   prompt's answer, write the close or retry the receipt, it eventually does.
+  // - A lost storage acknowledgement is eventually resolved by reloading from storage.
+  // - Reconciling is strongly fair: a member reconciles an unresolved Send when it
+  //   opens the room (prepareOpen does so for an imported Send), and members may
+  //   come and go, so it is enabled only now and then (SendEndsWeakReconcile fails).
+  // - An empty room is eventually reopened. A Send whose worker stopped can only be
+  //   closed by a member, so it stays frozen while nobody comes back.
+  // Edits, review, cancel, revert, crashes and replacement need no fairness.
+  temporal WorkerFair = and {
+    ClaimAttempt(false).weakFair(Set(s)), StartPrompt.weakFair(Set(s)), PromptReturns.weakFair(Set(s)),
+    CloseAttempt.weakFair(Set(s)), RetryReceipt.weakFair(Set(s)),
+    ReloadAfterLostAck.weakFair(Set(s)), ReopenEmptyRoom.weakFair(Set(s)),
+  }
+
+  // Every Send ends: a stored freeze is eventually closed as delivered or delivery_unknown.
+  def Pending: bool = s.store.phase == "frozen"
+  temporal SendEnds = (WorkerFair and MemberReconciles.strongFair(Set(s))) implies always(Pending implies eventually(not(Pending)))
+  // Controls that must fail, so SendEnds does not hold vacuously.
+  temporal SendEndsWithoutReconcile = WorkerFair implies always(Pending implies eventually(not(Pending)))
+  temporal SendEndsWeakReconcile =
+    (WorkerFair and MemberReconciles.weakFair(Set(s))) implies always(Pending implies eventually(not(Pending)))
 }
 
 module SendDelivery {
