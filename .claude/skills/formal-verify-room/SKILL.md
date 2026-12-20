@@ -14,7 +14,7 @@ Install the pinned Quint CLI once, then run the single entry point from the repo
 
 ```sh
 npm ci --prefix quint
-bash quint/check.sh                # everything: 16 passing configs, 101 mutants
+bash quint/check.sh                # everything: 16 passing configs, 102 mutants
 bash quint/check.sh room           # Room suite only: 4 passing configs, 4 mutants
 bash quint/check.sh lifetime       # Summary and lifetime suite: 4 passing configs, 22 mutants
 bash quint/check.sh delivery       # EditLog, RetryEvidence and SendDelivery: 5 passing configs, 54 mutants
@@ -62,7 +62,7 @@ Always close stdin (`< /dev/null`) on a temporal check.
 Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). The `jupiter` suite also requires every named witness to appear in at least one trace and runs `JupiterSource` (`quint/Jupiter_test.qnt`) to compare 5,088 enumerated transform cases against `transformSummary` in `src/summary-ot.ts`. The `delivery`, `summary-draft` and `lifetime` suites also generate `--mbt` ITF traces and replay them through the real TypeScript implementation via `bun tests/property/support/itf-replay.ts` (`0 mismatches`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). The simulator checks no temporal properties, so a progress mutant or fairness control (see [Liveness and fairness](#liveness-and-fairness)) runs only TLC, which must print `Error: Temporal property q_temporalProps was violated.`. These count as mutants in the totals. At the end, `bash quint/check.sh` verifies all counts and prints:
 
 ```text
-Totals: 16 passing configs checked, 101 mutants caught (117 total).
+Totals: 16 passing configs checked, 102 mutants caught (118 total).
 ```
 
 Measured distinct states and depths on Quint 0.35.0 with the TLC backend (`_JAVA_OPTIONS="-Xmx1536m -XX:ActiveProcessorCount=2"`):
@@ -86,7 +86,7 @@ Measured distinct states and depths on Quint 0.35.0 with the TLC backend (`_JAVA
 | `SummaryDraft.qnt` :: `SummaryDraftLiveness`    | `DraftConverges`: 2 clients, 1 draft, 2 seat generations                                     |          27,557 |    19 |
 | `Jupiter.qnt` :: `Jupiter`                      | 2 clients (2 and 1 edits), 2-char initial text, concurrent range edits (Jupiter + v2 refuse) |         319,394 |    24 |
 
-The 101 mutants are 4 in `RoomMutant.qnt`, 5 in `SummaryMutant.qnt`, 8 across `LifetimeMutant.qnt` and `LifetimeCurrent.qnt`, 7 across `LifetimeOwnerMutant.qnt` and `LifetimeOwnerCurrent.qnt`, 2 in `LifetimeQueueMutant.qnt`, 7 in `EditLogMutant.qnt`, 18 in `RetryEvidenceMutant.qnt`, 27 in `SendDeliveryMutant.qnt`, 12 in `SummaryDraftMutant.qnt`, 8 in `JupiterMutant.qnt` and 4 fairness controls. The 97 safety mutants stop at their first violation in both simulation and TLC. The 2 progress mutants and 4 fairness controls fail their temporal property in TLC.
+The 102 mutants are 4 in `RoomMutant.qnt`, 5 in `SummaryMutant.qnt`, 8 across `LifetimeMutant.qnt` and `LifetimeCurrent.qnt`, 7 across `LifetimeOwnerMutant.qnt` and `LifetimeOwnerCurrent.qnt`, 2 in `LifetimeQueueMutant.qnt`, 7 in `EditLogMutant.qnt`, 18 in `RetryEvidenceMutant.qnt`, 27 in `SendDeliveryMutant.qnt`, 12 in `SummaryDraftMutant.qnt`, 8 in `JupiterMutant.qnt` and 4 fairness controls. The 96 safety mutants stop at their first violation in both simulation and TLC. The 2 progress mutants and 4 fairness controls fail their temporal property in TLC.
 
 If a distinct-state count changes and you did not mean to change the model, find out why before you trust the pass.
 

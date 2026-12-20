@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from a clean checkout after npm ci --prefix quint.
 #
-#   bash quint/check.sh                all 16 passing configs and 101 mutants
+#   bash quint/check.sh                all 16 passing configs and 102 mutants
 #   bash quint/check.sh room           only the Room suite (4 passing, 4 mutants)
 #   bash quint/check.sh lifetime       only the Summary and Lifetime suite (4 passing, 22 mutants)
 #   bash quint/check.sh delivery       only the EditLog, RetryEvidence and SendDelivery suite (5 passing, 54 mutants)
@@ -323,8 +323,8 @@ run_all() {
   run_suite summary-draft run_summary_draft
   run_suite jupiter run_jupiter
 
-  if [[ $total_passed != 16 || $total_caught != 101 ]]; then
-    echo "FAIL: expected 16 passing configs and 101 mutants, got $total_passed and $total_caught" >&2
+  if [[ $total_passed != 16 || $total_caught != 102 ]]; then
+    echo "FAIL: expected 16 passing configs and 102 mutants, got $total_passed and $total_caught" >&2
     exit 1
   fi
   echo "Totals: $total_passed passing configs checked, $total_caught mutants caught ($((total_passed + total_caught)) total)."
