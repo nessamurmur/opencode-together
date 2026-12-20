@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each config selects the operator replacements in tla/SendDeliveryMutant.tla.
+// Each instance injects one Send-delivery bug into SendDeliveryModel.
 
 module SendDeliveryMutantAbsentReview {
   // CanReview <- ReviewWhileAbsent

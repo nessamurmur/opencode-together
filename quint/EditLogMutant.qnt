@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each config replaces one operator with its counterpart in tla/EditLogMutant.tla.
+// Each instance injects one edit-log bug into EditLogModel.
 
 module EditLogMutantClearHistory {
   import EditLogModel(MaxEdits = 4, MaxOps = 6, Capacity = 3,

@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// SendDelivery.tla models one server writing two drafts. The oracle tracks
+// Send-delivery model: one server writes two drafts while the oracle tracks
 // review, acceptance and close history independently of memory and storage.
 module SendDeliveryModel {
   const Mutant: str
@@ -297,7 +297,7 @@ module SendDeliveryModel {
     if (SweepCallsPrompt(st.mem, st.worker, st.oracle)) { ...st, oracle: call(st.oracle, st.mem.draft) }
     else RoomOp(st, "sweep")
 
-  // Share the scheduled successors with RoomStep, the ENABLED check in SendDelivery.tla.
+  // Share the scheduled successors with RoomStep so prompting cannot block reads, sweeps or leaves.
   val roomSteps = if (not(ScheduleRoom(s.worker))) Set() else {
     val leaves = if (CanLeave(s.worker)) s.members.map(seat => Leave(s, seat)) else Set()
     Set(RoomOp(s, "read"), Sweep(s)).union(leaves)
@@ -348,7 +348,7 @@ module SendDeliveryModel {
   pure def perDraft(m: int -> a, valid: a => bool): bool =
     m.keys() == Drafts and Drafts.forall(d => valid(m.get(d)))
 
-  // Rules from SendDelivery.tla. Quint checks the Boolean fields statically.
+  // Send-delivery invariants. Quint checks the Boolean fields statically.
   val TypeOK = {
     val o = s.oracle
     and {

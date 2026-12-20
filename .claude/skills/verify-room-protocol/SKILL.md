@@ -1,7 +1,7 @@
 ---
 
 name: verify-room-protocol
-description: Check a change to the room (roster and presence, chat, invite and address classification, the terminal UI seat and view, the server, RPC and client, the Desktop room loop) before calling it done. Runs lint and types, unit and Hegel property tests, the TLA+ model and Bombadil, says what each proves and how to add a property. Use when a change touches src/, test/, tests/property/, tla/ or bombadil/, or when a CI check fails.
+description: Check a change to the room (roster and presence, chat, invite and address classification, the terminal UI seat and view, the server, RPC and client, the Desktop room loop) before calling it done. Runs lint and types, unit and Hegel property tests, the Quint models and Bombadil, says what each proves and how to add a property. Use when a change touches src/, test/, tests/property/, quint/ or bombadil/, or when a CI check fails.
 ---
 
 # Verify the room protocol
@@ -12,32 +12,32 @@ Four layers. Each catches something the others miss, so run the ones the change 
 | ----------------- | ---------------------------------- | --------------------------------------------------------------------------- | ---------- |
 | Static            | `bun run lint`                     | type errors in `src/`, `test/` and `tests/`, Biome lint and format          | ~5 s       |
 | Unit and property | `bun test`                         | wrong behaviour of the real code on fixed and generated inputs              | ~5 s       |
-| Model             | `tla/check.sh`                     | a bad order of steps between clients, server and clock, within small bounds | varies     |
+| Model             | `bash quint/check.sh`              | a bad order of steps between clients, server and clock, within small bounds | varies     |
 | End to end        | `TIME_LIMIT=30s bombadil/check.sh` | the real terminal UI breaking a room rule on screen                         | 30 s–2 min |
 
-Run them from the repo root after `bun install --frozen-lockfile`. CI runs all four on every pull request (`.github/workflows/ci.yml`, `tla.yml`, `bombadil.yml`).
+Run them from the repo root after `bun install --frozen-lockfile`. CI runs all four on every pull request (`.github/workflows/ci.yml`, `quint.yml`, `quint-lifetime.yml`, `quint-delivery.yml`, `bombadil.yml`).
 
-`tla/check.sh` needs Java 11+; the `formal-verify-room` skill covers it, including a user-local JRE. Bombadil needs OpenCode 2.5.1 on `PATH` and `(cd bombadil && bun install --frozen-lockfile)` once; `bombadil/README.md` covers reading its failures.
+`bash quint/check.sh` needs `npm ci --prefix quint`, Node 24 and Java 21; the `formal-verify-room` skill covers it, including running a single suite (`room`, `lifetime`, `delivery`) and setting Java memory limits. Bombadil needs OpenCode 2.5.1 on `PATH` and `(cd bombadil && bun install --frozen-lockfile)` once; `bombadil/README.md` covers reading its failures.
 
 ## What passing looks like
 
 - `bun run lint`: `Checked N files in …ms. No fixes applied.` and no `error TS` lines.
 - `bun test`: `0 fail`. Check skipped tests against the environment guidance below.
-- `tla/check.sh`: 12 `Model checking completed. No error has been found.`, 77 `OK: TLC caught the mutant`, exit 0. `EditLog.tla` checks saved order, lost save acknowledgements, retries, restart and checkpoint replay with `Complete`, `Gapless`, `CheckpointFloor`, `CheckpointHead` and `RestartPreservesA`. `RetryEvidence.tla` checks both 2/1 and 1/2 retention windows against durable history. Its 18 mutants cover identity, retry fingerprints, expiry before the sent check, the horizon boundary, lookup, reload, lost RPC replies and resolve. `SendDelivery.tla` checks member review, immutable freezes, claim ownership, reads, sweeps and leave during prompting, at most one call and acceptance per draft, confirmed delivery before `sentBy`, reconciliation of uncertain claims after the worker drains and replacement only after close. Its 26 mutants each target one rule. `LifetimeCurrent.tla` reproduces queued expiry, reload and cross-project failures. `LifetimeOwnerCurrent.tla` reproduces a foreign sweep that omits a summary event and one that keeps the previous lifetime. `LifetimeOwner.tla` also checks that a sweep which expires a seat of an occupied room is announced by home with the next order and that the cursor agrees (`I9SweepAnnounced`). Three mutants break it: a sweep that emits nothing, an announcer that reads the deleted position instead of the recorded owner, and a teardown that clears the recorded owner when home stops.
+- `bash quint/check.sh`: 12 passing configs checked and 77 mutants caught (`Totals: 12 passing configs checked, 77 mutants caught (89 total).`), exit 0. Each passing config runs `quint test`, `quint run` simulation with non-zero witness counts and `quint verify --backend tlc`. Each mutant must violate its target invariant by name in `quint run` and produce a TLC counterexample. `Room.qnt` covers presence, chat storage, client views and liveness (4 configs, 4 mutants in `RoomMutant.qnt`). `Summary.qnt`, `Lifetime.qnt`, `LifetimeOwner.qnt` and `LifetimeQueue.qnt` cover shared drafts, room lifetimes, multi-copy ownership and empty-room queue anchors (4 configs, 22 mutants across `SummaryMutant.qnt`, `LifetimeMutant.qnt`, `LifetimeCurrent.qnt`, `LifetimeOwnerMutant.qnt`, `LifetimeOwnerCurrent.qnt` and `LifetimeQueueMutant.qnt`). `LifetimeOwner.qnt` checks that a sweep which expires a seat of an occupied room is announced by home with the next order and that the cursor agrees (`I9SweepAnnounced`), with three mutants targeting silent sweep, deleted-position announce and teardown forgetting the owner. `EditLog.qnt` checks saved order, lost save acknowledgements, retries, restart and checkpoint replay with `Complete`, `Gapless`, `CheckpointFloor`, `CheckpointHead` and `RestartPreservesA` (7 mutants). `RetryEvidence.qnt` checks both 2/1 (`RetryEvidence21`) and 1/2 (`RetryEvidence12`) retention windows against durable history; its 18 mutants cover identity, retry fingerprints, expiry before the sent check, the horizon boundary, lookup, reload, lost RPC replies and resolve. `SendDelivery.qnt` checks member review, immutable freezes, claim ownership, reads, sweeps and leave during prompting, at most one call and acceptance per draft, confirmed delivery before `sentBy`, reconciliation of uncertain claims after the worker drains and replacement only after close; its 26 mutants each target one rule.
 - `bombadil/check.sh`: `Exited after time limit hit`, exit 0, and no property name above the last screen.
 
 ## Which checks a change needs
 
-| You changed                                           | Run at least                                                                                                                                                                          |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/tui/address.ts`, `src/tui/invite.ts`             | `bun test test/address.test.ts test/tui-invite.test.ts tests/property/invite.test.ts tests/property/address-forms.test.ts tests/property/invite-choice.test.ts`                       |
-| `src/presence.ts`, `src/palette.ts`                   | `bun test test/presence.test.ts tests/property/presence.test.ts tests/property/names.test.ts tests/property/palette.test.ts tests/property/room-traffic.test.ts`, then `tla/check.sh` |
-| `src/chat.ts`, `src/server.ts`, `src/rpc.ts`          | `bun test test/server.test.ts test/chat.test.ts tests/property`, then `tla/check.sh`                                                                                                  |
-| `src/tui/seat.ts`, `src/tui/view.ts`, `src/client.ts` | `bun test test/tui-seat.test.ts test/tui-view.test.ts test/client.test.ts tests/property/seat-races.test.ts`, then `tla/check.sh` and Bombadil                                        |
-| `src/desktop.cjs`                                     | `bun test test/desktop.test.ts test/desktop-chat-order.test.ts`, then `tla/check.sh`                                                                                                  |
-| `src/summary.ts`, `src/tui/summarize.ts`              | `bun test test/summary.test.ts tests/property/summary.test.ts`                                                                                                                        |
-| `src/tui/plugin.tsx`                                  | `bun test test/tui-*.test.ts`, then Bombadil                                                                                                                                          |
-| `tla/`                                                | `tla/check.sh`                                                                                                                                                                        |
+| You changed                                           | Run at least                                                                                                                                                                                 |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/tui/address.ts`, `src/tui/invite.ts`             | `bun test test/address.test.ts test/tui-invite.test.ts tests/property/invite.test.ts tests/property/address-forms.test.ts tests/property/invite-choice.test.ts`                              |
+| `src/presence.ts`, `src/palette.ts`                   | `bun test test/presence.test.ts tests/property/presence.test.ts tests/property/names.test.ts tests/property/palette.test.ts tests/property/room-traffic.test.ts`, then `bash quint/check.sh` |
+| `src/chat.ts`, `src/server.ts`, `src/rpc.ts`          | `bun test test/server.test.ts test/chat.test.ts tests/property`, then `bash quint/check.sh`                                                                                                  |
+| `src/tui/seat.ts`, `src/tui/view.ts`, `src/client.ts` | `bun test test/tui-seat.test.ts test/tui-view.test.ts test/client.test.ts tests/property/seat-races.test.ts`, then `bash quint/check.sh` and Bombadil                                        |
+| `src/desktop.cjs`                                     | `bun test test/desktop.test.ts test/desktop-chat-order.test.ts`, then `bash quint/check.sh`                                                                                                  |
+| `src/summary.ts`, `src/tui/summarize.ts`              | `bun test test/summary.test.ts tests/property/summary.test.ts`                                                                                                                               |
+| `src/tui/plugin.tsx`                                  | `bun test test/tui-*.test.ts`, then Bombadil                                                                                                                                                 |
+| `quint/`                                              | `bash quint/check.sh`                                                                                                                                                                        |
 
 ## What the property tests prove
 
@@ -55,7 +55,7 @@ Hegel draws inputs (100 cases per property by default), runs the real code, and 
 | `address-forms.test.ts`            | leading zeros, octets over 255, hex parts, credentials and `ts.net` look-alikes are `unknown`                                                                                                     |
 | `summary.test.ts`                  | whatever the chat and the edit, the coding session gets the framed edit or nothing, never the chat                                                                                                |
 | `summary-delivery.test.ts`         | At authentication, queue waits, loads and roster reads, compare events and replies to the roster and order at each stamp.                                                                         |
-| `summary-conformance.test.ts`      | Hegel drives the real handlers through project loads, reloads and held saves. Compare events and replies with Lifetime.tla and bound owner entries by active rooms.                               |
+| `summary-conformance.test.ts`      | Hegel drives the real handlers through project loads, reloads and held saves. Compare events and replies with `quint/Lifetime.qnt` and bound owner entries by active rooms.                       |
 | `summary-ops.test.ts`              | Catch-up returns up to 64 edits from one lifetime or a snapshot, even during expiry. `previousVersion` exposes silent misses.                                                                     |
 | `summary-lifetimes.test.ts`        | Catch-up never replays edits from an earlier lifetime. A caller who loses their seat during the draft load while another seat remains gets `not_member`.                                          |
 | `summary-ranges.test.ts`           | Unicode ranges commit together. Retries after HTTP 503 replay while the reply is retained. The draft keeps 64 replies.                                                                            |
@@ -87,7 +87,7 @@ Turn it into a sentence in the code's words ("`classify('http://a.ts.net.:4096')
 - **A server property fails only when run with others**: live presence is shared through `globalThis`. Use `freshRoom()` from `tests/property/support/room.ts` for every room.
 - **A test times out at 5 s**: a seat or server was left running, or a `setInterval` was started without a stop. Stop seats and servers in `finally`.
 - **`error TS…` in `tests/`**: `bun run lint` type-checks tests too; `bun test` alone does not.
-- **TLC fails or slows down**: see the `formal-verify-room` skill.
+- **Quint or TLC fails or slows down**: see the `formal-verify-room` skill.
 
 ## Add a property
 
@@ -117,7 +117,7 @@ bun test tests/property/summary-ranges.test.ts -t 'gaps expire'
 
 ## Check summary replay
 
-Run `bun test tests/property/summary-conformance.test.ts` to compare the handlers with [Lifetime.tla](../../../tla/Lifetime.tla). Presence and summary events advance the order in occupied rooms. Replies read that order. If the last seat expires between presence and the join reply after reload, the reply has a new lifetime at order zero if the roster remains empty. An idle empty room can forget its lifetime after the queue drains.
+Run `bun test tests/property/summary-conformance.test.ts` to compare the handlers with [Lifetime.qnt](../../../quint/Lifetime.qnt). Presence and summary events advance the order in occupied rooms. Replies read that order. If the last seat expires between presence and the join reply after reload, the reply has a new lifetime at order zero if the roster remains empty. An idle empty room can forget its lifetime after the queue drains.
 
 Run `bun test tests/property/summary-*.test.ts -t "room lifetime at|queued behind|queued catch-up|join after plugin|catchUp waiting"`. For an authenticated [catch-up](../../../docs/summary.md#catch-up), an empty roster at reply time gives an order-zero snapshot if a draft exists, otherwise `draft_sent`. A nonempty roster without the caller gives `not_member`. If the seat expires while Send loads an unsent draft, Send returns `not_member` without prompting the session or marking the draft sent.
 
@@ -151,4 +151,4 @@ sed -i '/owners.get(room) !== directory/d' src/summary-draft.ts # foreign sweep 
 
 ## Keeping this skill true
 
-When a check, file or command above changes, change this skill in the same pull request. The TLA+ coverage record and state counts live in `formal-verify-room`.
+When a check, file or command above changes, change this skill in the same pull request. The Quint coverage record and state counts live in `formal-verify-room`.

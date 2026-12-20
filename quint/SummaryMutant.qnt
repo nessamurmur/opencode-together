@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each config selects one replacement from tla/SummaryMutant.tla.
+// Each instance injects one summary-draft bug into SummaryModel.
 module SummaryMutantSend {
   import SummaryModel(Mutant = "Resend").* from "./Summary"
 }

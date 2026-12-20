@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// The three restricted specifications from tla/LifetimeCurrent.tla.
+// Three restricted lifetime models reproducing queued expiry, reload and cross-project bugs.
 module LifetimeCurrentQueue {
   import LifetimeModel(Changes = 2, Mutant = "none") as room from "./Lifetime"
   var cached: room::CursorValue

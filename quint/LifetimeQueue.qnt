@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// In tla/LifetimeQueue.tla the seat map and the queue tail can each hold
+// Lifetime queue anchor model: the seat map and the queue tail can each hold
 // the cursor of an empty room. A zero cursor means that anchor holds none.
 module LifetimeQueueModel {
   const Steps: int

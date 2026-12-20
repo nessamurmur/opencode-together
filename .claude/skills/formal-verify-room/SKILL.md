@@ -1,24 +1,32 @@
 ---
 
 name: formal-verify-room
-description: Model-check the room protocol with TLA+ and TLC (tla/Room.tla). Use when a change touches src/presence.ts, src/chat.ts, src/server.ts, src/rpc.ts, src/tui/seat.ts, src/tui/view.ts or the room loop and mergeMessages in src/desktop.cjs, when a change edits tla/, or when the TLA+ workflow fails. Covers running TLC, reading a counterexample, extending the model and writing a mutant.
+description: Model-check the room, summary, lifetime, edit-log, retry-evidence and Send-delivery protocols with Quint and TLC (quint/). Use when a change touches src/presence.ts, src/chat.ts, src/server.ts, src/rpc.ts, src/summary*.ts, src/shared-text.ts, src/tui/seat.ts, src/tui/view.ts or the room loop and mergeMessages in src/desktop.cjs, when a change edits quint/, or when a Quint workflow fails. Covers running Quint checks, reading a simulator or TLC counterexample, extending a model and writing a mutant.
 ---
 
 # Formally verify the room protocol
 
-`tla/Room.tla` is a small model of one `opencode serve` acting as a shared room. TLC checks every order of steps in it: people joining, beating, saying, dropping off, reconnecting, closing without leave, closing while a join is in flight, the clock, the sweeps, someone calling with the wrong secret, and what each client shows as snapshots and chat events reach it. A test checks the orders someone wrote down. This checks all of them, within the bounds below.
+The Quint models in `quint/` describe one `opencode serve` acting as a shared room, along with summary drafts, room lifetimes, the durable edit log, retry evidence and Send delivery. Quint runs unit-style `run` tests, randomized simulations with coverage witnesses and exhaustive model checking through the TLC backend (`quint verify --backend tlc`). A test checks the orders someone wrote down. Model checking explores every interleaving within the bounds below.
 
 ## Run it
 
+Install the pinned Quint CLI once, then run the single entry point from the repository root:
+
 ```sh
-tla/check.sh          # everything: 12 passing runs, then 77 mutants that must fail
-tla/check.sh spec     # only the passing runs
-tla/check.sh mutant   # only the mutants
+npm ci --prefix quint
+bash quint/check.sh           # everything: 12 passing configs, 77 mutants
+bash quint/check.sh room      # Room suite only: 4 passing configs, 4 mutants
+bash quint/check.sh lifetime  # Summary and lifetime suite: 4 passing configs, 22 mutants
+bash quint/check.sh delivery  # EditLog, RetryEvidence and SendDelivery: 4 passing configs, 51 mutants
 ```
 
-Four of those runs and four of those mutants are the room checks in the table below. One run and seven mutants are the durable edit-log spec. Two runs and 18 mutants check retry evidence. One run and 26 mutants check Send delivery through cancellation. The other four runs and 22 mutants are the summary and lifetime specs.
+It needs Node 24 and Java 21 on `PATH`. Quint downloads its Rust evaluator and TLC distribution on first use. On memory-constrained machines, cap the JVM heap and workers before running:
 
-It needs Java 11 or later on `PATH` and `curl`. It downloads `tla2tools.jar` v1.7.4 once to `~/.cache/opencode-together/` and checks its SHA-256. With no system Java, a user-local JRE works:
+```sh
+export _JAVA_OPTIONS="-Xmx1536m -XX:ActiveProcessorCount=2"
+```
+
+With no system Java, a user-local JRE works:
 
 ```sh
 mkdir -p ~/.local/jre && cd ~/.local/jre
@@ -26,58 +34,82 @@ curl -fsSL -o jre.tgz "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64
 tar xzf jre.tgz && export PATH="$(echo ~/.local/jre/jdk*/bin):$PATH" && cd -
 ```
 
-CI runs `spec` and `mutant` as two steps of `.github/workflows/tla.yml` (15 minute timeout).
+CI runs the three suites in parallel so pull requests stay fast:
+
+- `.github/workflows/quint.yml` (`quint-room`): `bash quint/check.sh room`
+- `.github/workflows/quint-lifetime.yml` (`quint-lifetime`): `bash quint/check-lifetime.sh`
+- `.github/workflows/quint-delivery.yml` (`quint-delivery`): `bash quint/check-delivery.sh`
+
+You can also invoke Quint directly for fast iteration while editing a model:
+
+```sh
+npx --prefix quint quint typecheck quint/Room.qnt
+npx --prefix quint quint test quint/Room.qnt --main RoomSafety
+npx --prefix quint quint run quint/Room.qnt --main RoomView --seed=42 --max-samples=1000 --max-steps=40 --invariants ChatShownOnce ChatShownInSendOrder
+npx --prefix quint quint verify quint/Room.qnt --main Room --backend tlc --temporal=SilentMemberRemoved --no-invariant < /dev/null
+```
 
 ## What passing looks like
 
-Each run prints `Model checking completed. No error has been found.`, each mutant prints `OK: TLC caught the mutant (<Rule> violated).`, and the script exits 0. Counts at the sync commit below; times on a 2-worker run:
+Each passing config runs `quint test`, `quint run` (checking all safety invariants and requiring every `observation` witness to fire in at least one trace) and `quint verify --backend tlc` (`No violation found`). Each mutant must fail both `quint run` (printing `❌ <Rule>`) and `quint verify --backend tlc` (printing `Error: Invariant q_inv is violated.` with only that rule selected). At the end, `bash quint/check.sh` verifies all counts and prints:
 
-| Config                    | Sized for                                                                                   | Distinct states | Depth | Time  |
-| ------------------------- | ------------------------------------------------------------------------------------------- | --------------- | ----- | ----- |
-| `Room.cfg`                | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on | 460,276         | 20    | ~15 s |
-| `RoomChat.cfg`            | chat storage: 1 room, 4 messages against a cap of 3                                         | 641,639         | 25    | ~25 s |
-| `RoomView.cfg`            | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       | 428,207         | 28    | ~11 s |
-| `RoomLiveness.cfg`        | `SilentMemberRemoved`, no symmetry, no chat                                                 | 52,481          | 16–17 | ~25 s |
-| `RoomMutant*.cfg` (×4)    | each stops at its first violation                                                           | under 1,000     | 4–8   | ~1 s  |
-| `EditLog.cfg`             | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) | 44,532          | 11    | ~1 s  |
-| `EditLogMutant*.cfg` (×7) | each stops at its first violation; 2 workers make counts vary, so they are approximate      | varies          | 3–8   | ~1 s  |
+```text
+Totals: 12 passing configs checked, 77 mutants caught (89 total).
+```
 
-The retry model uses two seats, two drafts and up to four requests. Each seat can use sequence numbers 1 through 3. With two workers and a 2 GB heap, expect these results.
+Measured distinct states and depths on Quint 0.35.0 with the TLC backend (`_JAVA_OPTIONS="-Xmx1536m -XX:ActiveProcessorCount=2"`):
 
-| Config                | Record / reply limits | Distinct states | Depth |
-| --------------------- | --------------------- | --------------- | ----- |
-| `RetryEvidence21.cfg` | 2 / 1                 | 350,219         | 17    |
-| `RetryEvidence12.cfg` | 1 / 2                 | 353,387         | 17    |
+| File / module                            | Sized for                                                                                   | Distinct states | Depth |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------- | --------------: | ----: |
+| `Room.qnt` :: `RoomSafety`               | presence and secrets: 2 clients + intruder, 2 rooms, 2 joins each, 1 message, stop races on |       1,838,030 |    20 |
+| `Room.qnt` :: `RoomChat`                 | chat storage: 1 room, 4 messages against a cap of 3                                         |       1,273,043 |    26 |
+| `Room.qnt` :: `RoomView`                 | what clients show: 1 room, 1 join each, 3 messages against a cap of 2                       |         854,509 |    28 |
+| `Room.qnt` :: `Room` (liveness)          | `SilentMemberRemoved`, no chat                                                              |          52,481 |    17 |
+| `Summary.qnt` :: `Summary`               | one room, two clients, two drafts                                                           |             691 |    13 |
+| `Lifetime.qnt` :: `Lifetime`             | one cached draft, one join and one request racing a preceding save (3 changes)              |         164,123 |    23 |
+| `LifetimeOwner.qnt` :: `LifetimeOwner`   | one room shared by two plugin copies (8 steps)                                              |         250,273 |    19 |
+| `LifetimeQueue.qnt` :: `LifetimeQueue`   | seat map and queue tail anchors for an empty room (9 steps)                                 |           3,629 |    19 |
+| `EditLog.qnt` :: `EditLog`               | edit log: saved order, lost acks, retries, restart, checkpoint (capacity 3, 4 edits, 6 ops) |          44,532 |    11 |
+| `RetryEvidence.qnt` :: `RetryEvidence12` | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 1 / 2                    |         353,387 |    17 |
+| `RetryEvidence.qnt` :: `RetryEvidence21` | 2 seats, 2 drafts, up to 4 requests, seq 1..3, record/reply limits 2 / 1                    |         350,219 |    17 |
+| `SendDelivery.qnt` :: `SendDelivery`     | 2 drafts, 2 seats, up to 2 edits per draft                                                  |         315,317 |    27 |
 
-The Send delivery model (`tla/SendDelivery.tla`) uses two drafts, two seats and up to two edits per draft. With two workers and a 2 GB heap, `SendDelivery.cfg` explores 315,317 distinct states at depth 27 (~10 s). Its 26 mutants stop at their first violation.
+All 77 mutants stop at their first violation in both simulation and TLC: 4 in `RoomMutant.qnt`, 5 in `SummaryMutant.qnt`, 8 across `LifetimeMutant.qnt` and `LifetimeCurrent.qnt`, 7 across `LifetimeOwnerMutant.qnt` and `LifetimeOwnerCurrent.qnt`, 2 in `LifetimeQueueMutant.qnt`, 7 in `EditLogMutant.qnt`, 18 in `RetryEvidenceMutant.qnt` and 26 in `SendDeliveryMutant.qnt`.
 
-If a count changes and you did not mean to change the model, find out why before you trust the pass.
+If a distinct-state count changes and you did not mean to change the model, find out why before you trust the pass.
 
 ## The rules
 
-| Rule                             | Config     | In plain words                                                                                                          | Harm if broken                                         |
-| -------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `NoExpiredMemberShown`           | all safety | Nobody silent for 15 s or more is in a roster, presence event or snapshot.                                              | People see someone who has left.                       |
-| `BeatingMemberStays`             | all safety | A connected client that beats on time stays in the roster.                                                              | People drop off while still there.                     |
-| `StoppedClientHoldsNoSeat`       | Room       | A client that closed the room while its join was in flight holds no seat once it has given back the seat that join won. | A ghost sits in everyone's roster for 15 s.            |
-| `ChatNeverReachesSession`        | all safety | Chat never enters the session's message list.                                                                           | Chat reaches the model and the shared transcript.      |
-| `ChatWithinCap`                  | all safety | A snapshot's history has at most the cap and nothing past the age limit.                                                | Unbounded history; old chat shown.                     |
-| `ChatOldestDroppedFirst`         | all safety | That history is exactly the newest messages slice 1 promises, oldest first.                                             | New messages lost instead of old ones.                 |
-| `StoredChatWithinCap`            | all safety | Storage holds at most the cap per room, plus one per say still trimming.                                                | Storage grows without bound.                           |
-| `MemberInOneRoom`                | all safety | A member id belongs to one room.                                                                                        | One seat shows in two sessions.                        |
-| `OnlySecretHolderActs`           | all safety | Beat, say and leave work only with the member's own secret.                                                             | Anyone can talk as, keep alive or remove someone else. |
-| `ChatShownOnce`                  | View       | A client shows each message once, though it can arrive in a snapshot and again as an event.                             | Repeated messages.                                     |
-| `ChatShownInSendOrder`           | View       | A client shows messages in send order, though two says can send their events in the other order.                        | Clients disagree on the conversation.                  |
-| `SilentMemberRemoved` (liveness) | Liveness   | A member whose client stops beating is eventually removed, unless it reconnects first.                                  | Ghosts stay forever.                                   |
-| `Complete`                       | EditLog    | Each delta accepted by a save is stored exactly once: in the suffix or the checkpoint, not both.                        | A saved edit is lost or duplicated.                    |
-| `Gapless`                        | EditLog    | Each record's order equals the edit prefix count, counting from the checkpoint order.                                   | Replay shows the wrong order or gaps.                  |
-| `CheckpointFloor`                | EditLog    | The first record after the floor chains onto the checkpoint's version and order (log and memory).                       | Replay from the floor starts from the wrong state.     |
-| `CheckpointHead`                 | EditLog    | Folding the suffix from the checkpoint gives the head; memory never trails storage unless a save is uncertain.          | History is truncated or a non-edit moves the version.  |
-| `RestartPreservesA`              | EditLog    | After reloading from a lost save acknowledgement, every saved edit is in memory or the checkpoint.                      | A lost-ack edit vanishes after restart.                |
+| Rule                             | Module      | In plain words                                                                                                          | Harm if broken                                         |
+| -------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `NoExpiredMemberShown`           | Room safety | Nobody silent for 15 s or more is in a roster, presence event or snapshot.                                              | People see someone who has left.                       |
+| `BeatingMemberStays`             | Room safety | A connected client that beats on time stays in the roster.                                                              | People drop off while still there.                     |
+| `StoppedClientHoldsNoSeat`       | RoomSafety  | A client that closed the room while its join was in flight holds no seat once it has given back the seat that join won. | A ghost sits in everyone's roster for 15 s.            |
+| `ChatNeverReachesSession`        | Room safety | Chat never enters the session's message list.                                                                           | Chat reaches the model and the shared transcript.      |
+| `ChatWithinCap`                  | Room safety | A snapshot's history has at most the cap and nothing past the age limit.                                                | Unbounded history; old chat shown.                     |
+| `ChatOldestDroppedFirst`         | Room safety | That history is exactly the newest messages slice 1 promises, oldest first.                                             | New messages lost instead of old ones.                 |
+| `StoredChatWithinCap`            | Room safety | Storage holds at most the cap per room, plus one per say still trimming.                                                | Storage grows without bound.                           |
+| `MemberInOneRoom`                | Room safety | A member id belongs to one room.                                                                                        | One seat shows in two sessions.                        |
+| `OnlySecretHolderActs`           | Room safety | Beat, say and leave work only with the member's own secret.                                                             | Anyone can talk as, keep alive or remove someone else. |
+| `ChatShownOnce`                  | RoomView    | A client shows each message once, though it can arrive in a snapshot and again as an event.                             | Repeated messages.                                     |
+| `ChatShownInSendOrder`           | RoomView    | A client shows messages in send order, though two says can send their events in the other order.                        | Clients disagree on the conversation.                  |
+| `SilentMemberRemoved` (temporal) | Room        | A member whose client stops beating is eventually removed, unless it reconnects first.                                  | Ghosts stay forever.                                   |
+| `Complete`                       | EditLog     | Each delta accepted by a save is stored exactly once: in the suffix or the checkpoint, not both.                        | A saved edit is lost or duplicated.                    |
+| `Gapless`                        | EditLog     | Each record's order equals the edit prefix count, counting from the checkpoint order.                                   | Replay shows the wrong order or gaps.                  |
+| `CheckpointFloor`                | EditLog     | The first record after the floor chains onto the checkpoint's version and order (log and memory).                       | Replay from the floor starts from the wrong state.     |
+| `CheckpointHead`                 | EditLog     | Folding the suffix from the checkpoint gives the head; memory never trails storage unless a save is uncertain.          | History is truncated or a non-edit moves the version.  |
+| `RestartPreservesA`              | EditLog     | After reloading from a lost save acknowledgement, every saved edit is in memory or the checkpoint.                      | A lost-ack edit vanishes after restart.                |
 
-`TypeOK` runs in every safety config and only checks that variables have the shapes the model expects.
+`TypeOK` runs in every safety module and checks that state values stay within bounds (Quint's type system checks enum variants and record shapes statically).
 
-Two constants switch parts of the model on, so each config pays only for what it checks: `StopRaces` (the close-while-joining path) and `ShowChat` (each client's view). With `ShowChat = FALSE` every view stays empty and `ChatShownOnce`/`ChatShownInSendOrder` hold trivially, so list them only in a config with `ShowChat = TRUE`.
+Two `const` parameters in `RoomModel` switch parts of the model on so each module instance pays only for what it checks: `StopRaces` (the close-while-joining path) and `ShowChat` (each client's view). With `ShowChat = false`, every view stays empty and `ChatShownOnce`/`ChatShownInSendOrder` hold trivially, so check them only in `RoomView` (`ShowChat = true`).
+
+### Summary and lifetime
+
+- `Summary.qnt`: `AtMostOneSendPerDraft`, `SentTextHasEveryAckedEdit`, `SenderShownToEveryClient`, `NoEditLostSilently`, `OneLiveDraftPerRoom`.
+- `Lifetime.qnt`: `I1CurrentStamp`, `I2OrderResets`, `I3OneLifetime`, `I4RosterStatus`, `I5StableOwner`.
+- `LifetimeOwner.qnt`: `I1Lifetime`, `I2OrderResets`, `I3OneLifetime`, `I5Published`, `I6PerRoomOwner`, `I9SweepAnnounced`.
+- `LifetimeQueue.qnt`: `I7EmptyAnchored`, `I8NoReuse`.
 
 ### Retry evidence
 
@@ -92,23 +124,26 @@ Two constants switch parts of the model on, so each config pays only for what it
 
 - `ImmutableFreeze` requires a current member to review the edited version before freezing it. It checks the frozen sender, version, text, message ID and proof against the recorded freeze. An unknown close retains the text. Imported legacy freezes have no review history.
 - `AtMostOnePrompt` bounds calls and acceptances to one per draft. Cancel and revert preserve historical acceptance.
-- `ClaimBeforePrompt` compares the caller with the worker that observed the claim acknowledgement. While prompting, `Next` must allow a read, a sweep and each member's leave without changing the worker or the call counts.
+- `ClaimBeforePrompt` compares the caller with the worker that observed the claim acknowledgement. While prompting, `step` must allow a read, a sweep and each member's leave without changing the worker or the call counts.
 - `DeliveredCloseBeforeSentBy` requires confirmed acceptance for a delivered close and a delivered close for `sentBy`. Reconciliation always closes as `delivery_unknown`, even if the message exists.
 - `SingleClosePerFreeze` allows one close write per freeze. A current member can reconcile an unresolved claim or missing legacy receipt only after the worker drains.
 - `NoReplacementBeforeClose` checks that draft 2 is created only after draft 1 closes, starts blank with draft 1 as predecessor and requires fresh edit and explicit review before a new Send.
 
 ## Read a failure
 
-TLC prints `Error: Invariant <Rule> is violated.` (or `Temporal properties were violated.`), then `State 1`, `State 2`, … with the step name (`<Join line …>`, `<SayTrim line …>`) and every variable. It is the shortest path to the break. Read it with the `/statechart` skill if you have it: it tells the path in plain words, and on a pass draws how the system moves between states.
+A failure can come from the Quint simulator (`quint run`) or from TLC (`quint verify --backend tlc`):
 
-Then tell the path in the code's words. `RoomMutantOrder.cfg` gives, for example:
+- **Simulator (`quint run`)**: prints `[violation] Found an issue`, the violated invariant name (`❌ <Rule>`), the reproducing `--seed=...`, and the trace (`[State 0]`, `[State 1]`, …) with the `s` state record at each step. Rerun with `--seed=<seed> --verbosity=3` to inspect the full trace.
+- **TLC (`quint verify --backend tlc`)**: Quint compiles all selected invariants into a single TLC predicate named `q_inv`. When TLC finds a counterexample, it prints `Error: Invariant q_inv is violated.` (or `Temporal properties were violated.`), followed by `State 1`, `State 2`, … showing the shortest path to the break. Pass `--invariant=<Rule>` (or run `quint run --invariants ...`) to identify which individual rule failed.
 
-1. `Join(c1, r1)`, `Join(c2, r1)`: both clients are in the room.
-2. `Say(c1)` stores message 1; `Say(c2)` stores message 2. Both are between `ctx.storage.set` and `history()` in the `say` handler.
-3. `SayTrim(c2)` finishes first and emits the chat event for 2; then `SayTrim(c1)` emits 1.
-4. A merge that appends in arrival order shows `<<2, 1>>`.
+Translate the counterexample into the code's words. For example, `RoomMutantOrder` in `quint/RoomMutant.qnt` produces:
 
-The variables to watch: `seats` (room → member id → ticks since last seen), `client` (status, room, joins), `pending` (says stored and not yet trimmed), `stored`, `said` (ages of every message), `view` (client → message indexes it shows).
+1. `Join("c1", "r1")`, `Join("c2", "r1")`: both clients are in the room.
+2. `Say("c1")` stores message 1; `Say("c2")` stores message 2. Both are between `ctx.storage.set` and `history()` in the `say` handler.
+3. `SayTrim("c2")` finishes first and emits the chat event for 2; then `SayTrim("c1")` emits 1.
+4. A merge that appends in arrival order shows `[2, 1]`.
+
+In `Room.qnt`, the fields of `s` to watch are `seats` (room -> member id -> ticks since last seen), `client` (status, room, joins), `pending` (says stored and not yet trimmed), `stored`, `said` (ages of every message), and `view` (client -> message indexes it shows).
 
 ## Real bug or modelling error
 
@@ -118,37 +153,41 @@ Replay the path against the real code one step at a time before you call it a bu
 - **Modelling error**: the replay does not break. Common causes:
   - a step that is atomic in the model but has an `await` in the middle in the code, or the other way round;
   - a step the model allows that no caller makes, or a guard the code has and the model lacks;
-  - fairness that lets the model stop time (`Tick` and `Beat` need strong fairness);
-  - a fairness condition on an action not in `Next`, which makes a liveness property pass for no reason.
-- **TLC exits 75 or more** with an evaluation error: the model compares values of different shapes or reads a missing field. That is a modelling error.
-- **A run is much slower or the counts jump**: the state space grew. Shrink the `.cfg` constants or put the new part behind a constant like `StopRaces`, before raising any time limit. Each run should stay under 2 minutes.
+  - a missing field update in a record spread (`{ ...s, ... }`) or a dead action whose `observation` witness fires in 0 traces;
+  - fairness that lets the model stop time (`Tick` and `Beat` need `strongFair`);
+  - a fairness condition on an action not enabled in `step`, which makes a temporal property pass vacuously.
+- **Typecheck or runtime evaluation error**: `quint typecheck` catches shape and type mismatches statically; a runtime map `.get()` on an absent key fails during simulation or TLC. Fix the model so maps are pre-populated in `init`.
+- **A run is much slower or the counts jump**: the state space grew. Shrink the instance `const` bounds or put the new part behind a `const` flag like `StopRaces` before raising any timeout. Each individual TLC run should stay under 2 minutes.
 
-## Extend the model
+## Extend a model
 
-1. Change `tla/Room.tla`. Keep step names, add the new variable to `vars` and to every `UNCHANGED` list that does not set it, and add a line to the coverage record below naming the code the step follows.
-2. Add the rule as a named operator under `Rules`, with a one-line comment in plain words, and list it under `INVARIANTS` in the configs sized for it.
-3. Run `tla/check.sh spec`. Note the new distinct-state counts.
-4. Write a mutant (next section). A rule you have never seen fail proves nothing.
-5. Update the tables above and move the sync commit only after you confirm the model describes the code at the new commit.
+1. Edit the model file in `quint/` (for example `quint/Room.qnt`). Keep action names clear, add new fields to the `State` record type, initialize them in `init`, update them in the relevant pure helpers/actions, and update the coverage record below with the code each action follows.
+2. Add the rule as a named `val` invariant with a one-line comment in plain words, and include it in the `--invariants` list for the matching module in `quint/check.sh`, `quint/check-lifetime.sh` or `quint/check-delivery.sh`.
+3. Add a `run` test and an `observation` witness for the new behavior so `quint test` and `quint run` prove the new path is reachable.
+4. Run `npx --prefix quint quint typecheck`, `quint test`, `quint run`, and then the matching suite via `bash quint/check.sh <suite>`. Note the new distinct-state counts.
+5. Write a mutant (next section). A rule you have never seen fail proves nothing.
+6. Update the tables above and move the sync commit only after confirming the model describes the code at the new commit.
 
 ## Write a mutant
 
-A mutant is one operator in `tla/RoomMutant.tla` that breaks one rule, swapped in by a config:
+Each model takes a `const Mutant: str` parameter (`"none"` in the real model) that activates a single intentional bug:
 
-1. In `tla/RoomMutant.tla`, define the broken operator with the same arity as the one it replaces, for example `KeepWonSeat(r, m) == UNCHANGED seats` for `GiveBackSeat(r, m)`. Comment which rule it breaks.
-2. Copy the config it should run against to `tla/RoomMutant<Name>.cfg`, add `GiveBackSeat <- KeepWonSeat` (or yours) at the end of `CONSTANTS`, and keep only `INVARIANT <Rule>`.
-3. Add `"RoomMutant<Name>.cfg <Rule>"` to `MUTANTS` in `tla/check.sh`.
-4. Run `tla/check.sh mutant`. It must print `OK: TLC caught the mutant (<Rule> violated).`
+1. In the base `.qnt` file (for example `quint/Room.qnt`), branch on `Mutant == "<BugName>"` inside the single helper or action that enforces the rule. Keep the branch narrow so only that rule breaks.
+2. In the matching `*Mutant.qnt` file (for example `quint/RoomMutant.qnt`), add a module that instantiates the base model with `Mutant = "<BugName>"` and the same bounds as the passing config.
+3. Register the mutant with its expected invariant in `quint/check.sh`, `quint/check-lifetime.sh` or `quint/check-delivery.sh`, and update the expected mutant count in that script and in `quint/check.sh` (`run_all`).
+4. Run `bash quint/check.sh <suite>`. Both `quint run` and TLC must report a counterexample (`OK: <MutantModule> violated <Rule>.`). For rare interleavings where default `--seed=42` does not hit the bug within 1,000 samples, find a reproducing seed with `quint run` and pass it as the optional seed argument to `check_mutant` (TLC still searches exhaustively without relying on the seed).
 
-The mutants now: `RoomMutant.cfg` (roster keeps expired members → `NoExpiredMemberShown`), `RoomMutantGiveBack.cfg` (seat won after stop kept → `StoppedClientHoldsNoSeat`), `RoomMutantRepeats.cfg` (merge keeps repeats → `ChatShownOnce`), `RoomMutantOrder.cfg` (merge appends in arrival order → `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck.cfg` (restart after a lost ack keeps the pre-save view and drops the saved edit → `RestartPreservesA`), `EditLogMutantPresenceOrder.cfg` (presence advances order → `Gapless`), `EditLogMutantClearHistory.cfg` (restart clears the log → `RestartPreservesA`), `EditLogMutantRegressHead.cfg` (restart truncates the newest record → `CheckpointHead`), `EditLogMutantCorruptFloor.cfg` (checkpoint floor order is off by one → `CheckpointFloor`), `EditLogMutantPresenceVersion.cfg` (presence advances the version → `CheckpointFloor`) and `EditLogMutantDuplicateDelta.cfg` (a retry of a held delta is appended again → `Complete`).
+Note: Quint 0.35 expands every module instance in a file even when `--main` selects one. For large mutant files (`EditLogMutant.qnt`, `RetryEvidenceMutant.qnt`, `SendDeliveryMutant.qnt`), `check-delivery.sh` extracts only the selected `module <Name> { ... }` block into a temporary file so compilation stays fast.
 
-`StaleAtHorizon` rejects the oldest allowed base after eviction. `DraftSentFirst` returns `draft_sent` for a covered sequence with no evidence on the active frozen or closed draft. The caller should get `request_expired`. `NoFalseRefusal` must catch both mutants.
+The Room mutants are `RoomMutant` (roster keeps expired members -> `NoExpiredMemberShown`), `RoomMutantGiveBack` (seat won after stop kept -> `StoppedClientHoldsNoSeat`), `RoomMutantRepeats` (merge keeps repeats -> `ChatShownOnce`) and `RoomMutantOrder` (merge appends in arrival order -> `ChatShownInSendOrder`). The durable edit-log mutants are `EditLogMutantDropLostAck` (restart after a lost ack keeps the pre-save view and drops the saved edit -> `RestartPreservesA`), `EditLogMutantPresenceOrder` (presence advances order -> `Gapless`), `EditLogMutantClearHistory` (restart clears the log -> `RestartPreservesA`), `EditLogMutantRegressHead` (restart truncates the newest record -> `CheckpointHead`), `EditLogMutantCorruptFloor` (checkpoint floor order is off by one -> `CheckpointFloor`), `EditLogMutantPresenceVersion` (presence advances the version -> `CheckpointFloor`) and `EditLogMutantDuplicateDelta` (a retry of a held delta is appended again -> `Complete`).
+
+In `RetryEvidenceMutant.qnt`, `RetryEvidenceMutantStaleAtHorizon` rejects the oldest allowed base after eviction, and `RetryEvidenceMutantDraftSentFirst` returns `draft_sent` for a covered sequence with no evidence on the active frozen or closed draft (the caller should get `request_expired`). `NoFalseRefusal` catches both.
 
 ## Coverage record
 
 Synced with `src/` at commit `2ec5799` (`main`).
 
-| TLA+                                                       | Code                                                                                                                                                             |
+| Quint (`quint/`)                                           | Code                                                                                                                                                             |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Gone`, `Roster`, `Prune`                                  | `src/presence.ts` `gone`, `roster`, `prune`                                                                                                                      |
 | `Authenticate`, `LeaveAccepted`                            | `src/presence.ts` `authenticate` (with `sameSecret`), the check at the top of `leave`                                                                            |
@@ -165,12 +204,12 @@ Synced with `src/` at commit `2ec5799` (`main`).
 | `Prompt(c)`                                                | a person prompting the model, including the text they edited in `/summary` (`src/summary.ts` `forAgent`); the only step that writes `session`                    |
 | `Intrude`                                                  | any caller of `beat`, `say` or `leave` with a member id from a roster and a wrong secret                                                                         |
 | `Expire`, `ChatSweep`                                      | `src/server.ts` sweep intervals: `presence.ts` `expire` then `announce`; removing `tooOld` chat in every room                                                    |
-| `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`tla/EditLog.tla`)                                                     |
-| `Submit`, `Resolve`, `RPC`, `Lifecycle`, `Reload`          | Bounded retry protocol in `tla/RetryEvidence.tla`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact.                   |
-| `Review`, `Freeze`, `ClaimAttempt`, `Reconcile`            | Send lifecycle through explicit review, cancel, revert, crash, lost ack, receipt retry, legacy missing receipt and replacement (`tla/SendDelivery.tla`).         |
+| `Edit`, `Save`, `Checkpoint`, `Restart`                    | durable edit log: edits and retries, saves that can lose the ack, checkpoint and restart (`quint/EditLog.qnt`)                                                   |
+| `Submit`, `Resolve`, `RPC`, `Lifecycle`, `Reload`          | Bounded retry protocol in `quint/RetryEvidence.qnt`. Offsets count decisions. A failed or incomplete save leaves the previous generation intact.                 |
+| `Review`, `Freeze`, `ClaimAttempt`, `Reconcile`            | Send lifecycle through explicit review, cancel, revert, crash, lost ack, receipt retry, legacy missing receipt and replacement (`quint/SendDelivery.qnt`).       |
 | `Tick`                                                     | time; `BEAT_MS`, `EXPIRY_MS` in `src/presence.ts`, `MAX_MESSAGES`, `MAX_AGE_MS` in `src/chat.ts`                                                                 |
 
-Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per config. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
+Time is a discrete clock: one tick is 5 s, so the 15 s expiry is 3 ticks. The chat cap (500) and age (7 days) are scaled down per module instance. The model keeps ages capped at the limit they are compared with, so the clock is finite without cutting off behaviour.
 
 ## What the model leaves out
 

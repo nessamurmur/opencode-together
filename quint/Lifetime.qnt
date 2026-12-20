@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// One cached draft, one join and one request racing a preceding save (tla/Lifetime.tla).
+// Summary lifetime model: one cached draft, one join and one request racing a preceding save.
 module LifetimeModel {
   const Changes: int
   const Mutant: str
@@ -203,7 +203,7 @@ module LifetimeModel {
 
   action step = any { Step, s' = s }
 
-  // Outputs last one step, as in Lifetime.tla.
+  // Outputs are emitted for one step before clearing.
   val I1CurrentStamp = s.output.kind != "none" implies s.output.at == Cursor(s.life, s.issued)
   val I2OrderResets = s.order == s.issued
   val I3OneLifetime = s.output.kind != "none" implies and {

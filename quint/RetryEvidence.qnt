@@ -258,7 +258,7 @@ module RetryEvidenceModel {
     e.key.draft == k.draft and e.key.seat == k.seat and e.key.seq >= k.seq)
   def CoveredActive(k: RequestKey): bool = k.draft == s.store.draft and Covered(k)
 
-  // Rules from tla/RetryEvidence.tla. Entry identifiers are one-based.
+  // Retry-evidence invariants. Entry identifiers are one-based.
   val TypeOK = and {
     s.steps.in(0.to(MaxSteps)), s.uncertain.in(Set(true, false)), s.store.draft.in(Set(1, 2)),
     s.store.ceilings.keys() == Seats, Seats.forall(seat => s.store.ceilings.get(seat).in(0.to(MaxSeq))),

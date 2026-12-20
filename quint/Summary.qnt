@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// One room, two clients and two drafts from tla/Summary.tla.
+// Shared summary draft model: one room, two clients and two drafts.
 // Each client can edit once per draft. Set union stands in for text merging.
 module SummaryModel {
   const Mutant: str

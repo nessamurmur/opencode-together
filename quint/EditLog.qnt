@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// The single writer in tla/EditLog.tla keeps an in-memory view and a durable log.
+// Durable edit-log model: a single writer keeps an in-memory view and a durable log.
 module EditLogModel {
   const MaxEdits: int
   const MaxOps: int
@@ -110,7 +110,7 @@ module EditLogModel {
     Presence, Save(false), Save(true), Checkpoint, Restart,
   }
 
-  // Record in EditLog.tla bounds deltas and uses natural numbers for cursors.
+  // Valid records bound deltas to MaxEdits and use natural numbers for cursors.
   pure def validRecord(r: Record): bool = and {
     r.kind.in(Set(EditRecord, PresenceRecord)), r.offset >= 0, r.order >= 0,
     r.delta.in(0.to(MaxEdits)), r.version >= 0, r.prevVersion >= 0,

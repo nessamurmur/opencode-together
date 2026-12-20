@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// Each instance selects one replacement from tla/RoomMutant.tla.
+// Each instance injects one protocol bug into RoomModel to verify its invariant catches it.
 module RoomMutant {
   import RoomModel(Rooms = Set("r1", "r2"), Cap = 3, MaxJoins = 2, MaxSaid = 1,
     StopRaces = true, ShowChat = false, Mutant = "RosterWithoutExpiry").* from "./Room"

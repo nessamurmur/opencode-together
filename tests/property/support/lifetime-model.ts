@@ -4,7 +4,7 @@ import type { Member, SummaryCursor, TextDiff } from "../../../src/rpc.ts"
 import type { Generation, RoomRecord } from "../../../src/summary-storage.ts"
 import * as Y from "../../../vendor/yjs/yjs.cjs"
 
-// Lifetime.tla, with a concrete clock instead of fresh and one character per commit.
+// Reference lifetime model (quint/Lifetime.qnt), with a concrete clock instead of fresh and one character per commit.
 // Start before Init so the setup events count too. A queue of continuations in
 // the driver lets several instances of the spec's single request overlap.
 export type Method = "catchUp" | "edit" | "send"
