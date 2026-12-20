@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import type { TestCase } from "@hegeldev/hegel"
 import * as gs from "@hegeldev/hegel/generators"
 import type { Summary, SummaryAck } from "../../../src/rpc.ts"
-import { durable } from "./lifetime-model.ts"
+import { durable } from "./edit-log.ts"
 import { replayRoom } from "./replay-room.ts"
 
 export async function migrationTrace(tc: TestCase) {
