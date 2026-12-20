@@ -139,7 +139,7 @@ run_all() {
 case "${1:-all}" in
   all) run_all ;;
   room) run_room ;;
-  lifetime) exec bash "$here/check-lifetime.sh" ;;
-  delivery) exec bash "$here/check-delivery.sh" ;;
+  lifetime) bash "$here/check-lifetime.sh" ;;
+  delivery) bash "$here/check-delivery.sh" ;;
   *) echo "usage: $0 [all|room|lifetime|delivery]" >&2; exit 2 ;;
 esac
