@@ -51,6 +51,8 @@ export async function startRoom(
     registering?: () => Promise<void>
     maxReplies?: number
     window?: number
+    onEmit?: (name: string, data: unknown) => Promise<void> | void
+    onLocate?: (room: string) => Promise<void> | void
   } = {},
 ) {
   const clock = { now }
@@ -67,7 +69,12 @@ export async function startRoom(
         handlers = registered
         return {
           dispose: async () => {},
-          events: { emit: async (name: string, data: unknown) => void events.push({ name, data }) },
+          events: {
+            emit: async (name: string, data: unknown) => {
+              events.push({ name, data })
+              await options.onEmit?.(name, data)
+            },
+          },
         }
       },
     },
@@ -78,9 +85,10 @@ export async function startRoom(
       if (registering && property === "tool") return { transform: async () => {} }
       if (property === "session")
         return {
-          get: async ({ sessionID }: { sessionID: string }) => ({
-            location: { directory: options.directoryFor?.(sessionID) ?? directory },
-          }),
+          get: async ({ sessionID }: { sessionID: string }) => {
+            await options.onLocate?.(sessionID)
+            return { location: { directory: options.directoryFor?.(sessionID) ?? directory } }
+          },
           hook: async () => {},
           prompt,
         }
