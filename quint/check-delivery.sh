@@ -93,6 +93,21 @@ check_spec RetryEvidence RetryEvidence21 "${retry[@]}"
 check_spec SendDelivery SendDelivery TypeOK ImmutableFreeze AtMostOnePrompt ClaimBeforePrompt \
   DeliveredCloseBeforeSentBy SingleClosePerFreeze NoReplacementBeforeClose
 
+replay_model() {
+  local file="$here/$1.qnt" main=$2 traces=$3 steps=$4
+  local dir="$work/itf-$main"
+  mkdir -p "$dir"
+  echo "== Replay $main ($traces traces, max $steps steps)"
+  "$quint" run "$file" --main "$main" --mbt --n-threads=1 \
+    --max-samples="$traces" --n-traces="$traces" --max-steps="$steps" --seed=42 \
+    --out-itf="$dir/trace{seq}.itf.json" >/dev/null
+  bun "$here/../tests/property/support/itf-replay.ts" "$main" "$dir"
+}
+
+replay_model RetryEvidence RetryEvidence12 100 40
+replay_model RetryEvidence RetryEvidence21 100 40
+replay_model SendDelivery SendDelivery 120 60
+
 check_mutant EditLogMutantDropLostAck RestartPreservesA
 check_mutant EditLogMutantPresenceOrder Gapless
 check_mutant EditLogMutantClearHistory RestartPreservesA
