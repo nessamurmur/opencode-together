@@ -279,3 +279,45 @@ test("joining room B from a Funnel-hosted terminal clears OPENCODE_TOGETHER_PUBL
     else process.env.OPENCODE_TOGETHER_PUBLIC_URL = prevPublicUrl
   }
 })
+
+test.each([
+  { label: "host with unset name", namespace: "host", envName: undefined, expected: "Host" },
+  { label: "host with empty name", namespace: "host", envName: "", expected: "Host" },
+  { label: "host with whitespace name", namespace: "host", envName: "   ", expected: "Host" },
+  { label: "host with configured name", namespace: "host", envName: "Alice", expected: "Alice" },
+  { label: "guest without namespace and unset name", namespace: undefined, envName: undefined, expected: undefined },
+  { label: "guest with other namespace and unset name", namespace: "guest", envName: undefined, expected: undefined },
+  { label: "guest without namespace and configured name", namespace: undefined, envName: "Bob", expected: "Bob" },
+  { label: "guest with other namespace and configured name", namespace: "guest", envName: "Bob", expected: "Bob" },
+])("openRoom sets child OPENCODE_TOGETHER_NAME for $label", async ({ namespace, envName, expected }) => {
+  await using server = host((req) => {
+    const path = new URL(req.url).pathname
+    if (path === `/auth/connect/${code}`) return Response.json({ token: "fixture" })
+    if (path === `/api/session/${sessionID}`) return Response.json({ data: { id: sessionID } })
+    return new Response(null, { status: 404 })
+  })
+  const prevName = process.env.OPENCODE_TOGETHER_NAME
+  let childName: string | undefined
+  try {
+    if (envName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
+    else process.env.OPENCODE_TOGETHER_NAME = envName
+
+    const result = await openRoom(
+      { async suspend() {}, async resume() {} },
+      { origin: server.url.origin, code, sessionID },
+      {
+        namespace,
+        spawn: (_cmd, { env }) => {
+          childName = env.OPENCODE_TOGETHER_NAME
+          return { exited: Promise.resolve(0), signalCode: null }
+        },
+      },
+    )
+    expect(result).toBe("ok")
+    expect(childName).toBe(expected)
+    expect(process.env.OPENCODE_TOGETHER_NAME).toBe(envName)
+  } finally {
+    if (prevName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
+    else process.env.OPENCODE_TOGETHER_NAME = prevName
+  }
+})

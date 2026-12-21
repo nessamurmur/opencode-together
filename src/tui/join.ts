@@ -89,9 +89,14 @@ export async function openRoom(
   const room = createHash("sha256").update(key).digest("hex")
   try {
     await renderer.suspend()
+    const hostName =
+      options.namespace === "host" && !process.env.OPENCODE_TOGETHER_NAME?.trim()
+        ? { OPENCODE_TOGETHER_NAME: "Host" }
+        : {}
     const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {
       env: {
         ...process.env,
+        ...hostName,
         OPENCODE_TOGETHER_PUBLIC_URL: undefined,
         ...options.env,
         XDG_STATE_HOME: resolve(state, "opencode-together", room),
