@@ -3,7 +3,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseInvite } from "../src/invite-link.ts"
-import { BAD_PUBLIC_URL, type InviteInput, invite, LAN_WARNING, REFUSED } from "../src/tui/invite.ts"
+import {
+  BAD_PUBLIC_URL,
+  COPY_REQUESTED,
+  COPY_UNAVAILABLE,
+  INVITE_LINK_END,
+  INVITE_LINK_START,
+  type InviteInput,
+  invite,
+  LAN_WARNING,
+  REFUSED,
+} from "../src/tui/invite.ts"
 import { type InviteContext, runInvite } from "../src/tui/invite-command.ts"
 
 const input = {
@@ -135,6 +145,7 @@ function inviteHarness(options: {
   confirm?: boolean | undefined
   route?: { readonly type: "home" } | { readonly type: "session"; readonly sessionID: string }
   code?: string
+  copyResult?: boolean
 }) {
   const confirms: { title: string; message: string }[] = []
   const alerts: { title: string; message: string }[] = []
@@ -154,7 +165,7 @@ function inviteHarness(options: {
     renderer: {
       copyToClipboardOSC52(text: string) {
         copied.push(text)
-        return true
+        return options.copyResult ?? true
       },
     },
     ui: {
@@ -268,4 +279,39 @@ test("/invite without a hosted room keeps existing behavior on local sessions an
   await runInvite(home.ctx, { argv: ["opencode"], env: {} })
   expect(home.copied).toEqual([])
   expect(home.alerts[0].message).toContain("Open a session before you invite someone.")
+  expect(home.alerts[0].message).not.toContain(COPY_REQUESTED)
+  expect(home.alerts[0].message).not.toContain(COPY_UNAVAILABLE)
 })
+
+test.each([
+  { copyResult: true, expectedNote: COPY_REQUESTED },
+  { copyResult: false, expectedNote: COPY_UNAVAILABLE },
+] as const)(
+  "/invite gives honest copy feedback and delimits the Desktop link when OSC 52 returns $copyResult",
+  async ({ copyResult, expectedNote }) => {
+    const harness = inviteHarness({
+      urls: [input.urls[0]],
+      route: { type: "session", sessionID: input.sessionID },
+      copyResult,
+    })
+    await runInvite(harness.ctx, { argv: ["opencode"], env: {} })
+    expect(harness.copied).toHaveLength(1)
+    const link = harness.copied[0]
+    const message = harness.alerts[0]?.message ?? ""
+    expect(message).toContain(expectedNote)
+    expect(message).not.toMatch(/\bcopied\b/i)
+    expect(message).not.toContain("on your clipboard")
+
+    const lines = message.split("\n")
+    const start = lines.indexOf(INVITE_LINK_START)
+    const end = lines.indexOf(INVITE_LINK_END)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBe(start + 2)
+    expect(lines[start + 1]).toBe(link)
+    expect(message.indexOf(expectedNote)).toBeLessThan(message.indexOf(INVITE_LINK_START))
+
+    const terminalHeading = lines.indexOf("Terminal (copy as one line)")
+    expect(terminalHeading).toBeGreaterThan(end)
+    expect(lines[terminalHeading + 1]).toStartWith(`(link='${link}'`)
+  },
+)
