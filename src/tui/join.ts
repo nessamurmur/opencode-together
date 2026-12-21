@@ -71,14 +71,18 @@ async function pairSession({ origin, code, sessionID }: InviteLink): Promise<Pai
 export async function openRoom(
   renderer: RoomRenderer,
   link: InviteLink,
-  spawn: SpawnRoom = (command, options) => Bun.spawn(command, options),
+  options: { readonly spawn?: SpawnRoom; readonly namespace?: string } = {},
 ): Promise<OpenRoomResult> {
+  const spawn = options.spawn ?? ((command, opts) => Bun.spawn(command, opts))
   const paired = await pairSession(link).catch(() => ({ kind: "unreachable" }) as const)
   if (paired.kind !== "ok") return paired.kind
 
   // Each TUI rewrites prompt history and stashed drafts from its own in-memory copy.
   const state = process.env.XDG_STATE_HOME || resolve(homedir(), ".local", "state")
-  const room = createHash("sha256").update(`${link.origin}/${link.sessionID}`).digest("hex")
+  const key = options.namespace
+    ? `${options.namespace}:${link.origin}/${link.sessionID}`
+    : `${link.origin}/${link.sessionID}`
+  const room = createHash("sha256").update(key).digest("hex")
   try {
     await renderer.suspend()
     const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {

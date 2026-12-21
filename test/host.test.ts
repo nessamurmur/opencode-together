@@ -12,7 +12,7 @@ import {
   hostMenuOptions,
   registerHost,
 } from "../src/tui/host.tsx"
-import type { SpawnRoom } from "../src/tui/join.ts"
+import { openRoom, type SpawnRoom } from "../src/tui/join.ts"
 
 test("carrier-grade NAT alone does not identify a tailnet", () => {
   const v4 = { address: "100.64.0.1", family: "IPv4", internal: false }
@@ -282,6 +282,24 @@ test("hosting shows the invite, enters the room, keeps it alive on /exit, re-ent
     expect(harness.menus[0].options[0].value).toBe("invite")
     expect(stopped).toBe(0)
     expect(harness.notInHostedRoom()).toBe(true)
+
+    // Guest /join for the same origin and session uses a separate XDG_STATE_HOME from the host
+    let guestStateHome: string | undefined
+    const guestLink = fixture.makeLink()
+    const parsedGuest = new URL(guestLink).hash.slice(1)
+    const guestCode = new URL(parsedGuest).pathname.slice("/auth/connect/".length)
+    await openRoom(
+      { async suspend() {}, async resume() {} },
+      { origin: fixture.server.url.origin, code: guestCode, sessionID: fixture.sessionID },
+      {
+        spawn: (_cmd, { env }) => {
+          guestStateHome = env.XDG_STATE_HOME
+          return { exited: Promise.resolve(0), signalCode: null }
+        },
+      },
+    )
+    expect(guestStateHome).toContain("opencode-together")
+    expect(guestStateHome).not.toBe(spawns[0].stateHome)
 
     // Self-join in another terminal clearly warns it is not an invite
     await harness.run()

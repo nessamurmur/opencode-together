@@ -139,7 +139,7 @@ export function registerHost(ctx: Plugin.Context, deps: HostDeps = {}) {
     if (!link) return toast.show({ message: HOST_ENTER_ERRORS.unreachable, variant: "error" })
     setInHostedRoom(true)
     try {
-      const result = await openRoom(ctx.renderer, link, deps.spawn)
+      const result = await openRoom(ctx.renderer, link, { spawn: deps.spawn, namespace: "host" })
       if (result !== "ok") toast.show({ message: HOST_ENTER_ERRORS[result], variant: "error" })
     } finally {
       setInHostedRoom(false)
