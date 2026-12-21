@@ -7,6 +7,7 @@ import { createChat } from "./chat.tsx"
 import { registerHost } from "./host.tsx"
 import { runInvite } from "./invite-command.ts"
 import { joinCommand } from "./join.ts"
+import { registerPrompt } from "./prompt.tsx"
 import { createRoster, Roster } from "./roster.tsx"
 import { openSeat, type Seat } from "./seat.ts"
 import { createSummary } from "./summary.tsx"
@@ -155,6 +156,7 @@ export default Plugin.define({
     })
 
     chat.register(summary)
+    registerPrompt(ctx, view, chat.send)
 
     return async () => {
       summary.draft()?.finish()
