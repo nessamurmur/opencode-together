@@ -19,6 +19,7 @@ export default Plugin.define({
     void import("./bots.tsx").then(({ registerBots }) => registerBots(ctx))
     const rpc = ctx.client.rpc(Together)
     const [view, setView] = createSignal<View>({ status: "idle" })
+    const [notInHostedRoom, setNotInHostedRoom] = createSignal(false)
     let seat: Seat | undefined
     let room: RoomKey | undefined
 
@@ -30,8 +31,8 @@ export default Plugin.define({
     }
 
     const currentSeat = () => seat
-    const { name, showRoom } = createRoster(ctx, view, currentSeat)
-    const chat = createChat(ctx, view, currentSeat)
+    const { name, showRoom } = createRoster(ctx, view, currentSeat, notInHostedRoom)
+    const chat = createChat(ctx, view, currentSeat, notInHostedRoom)
     const summary = createSummary({ ctx, view, seat: currentSeat, name, location, select: chat.select })
 
     const follow = async (id: RoomKey | undefined) => {
@@ -116,7 +117,9 @@ export default Plugin.define({
         )
         // Panel-scoped shortcuts stop working while the session prompt has focus.
         ctx.keymap.layer(() => ({ commands: chat.shortcuts() }))
-        registerHost(ctx)
+        const host = registerHost(ctx)
+        createEffect(() => setNotInHostedRoom(host.notInHostedRoom()))
+        onCleanup(() => setNotInHostedRoom(false))
         ctx.keymap.layer(() => ({
           mode: "global",
           commands: [
@@ -175,7 +178,7 @@ export default Plugin.define({
 
     ctx.ui.slot({
       append: "sidebar.content",
-      render: (input) => <Roster ctx={ctx} view={view} sessionID={input.sessionID} />,
+      render: (input) => <Roster ctx={ctx} view={view} sessionID={input.sessionID} notInHostedRoom={notInHostedRoom} />,
     })
 
     chat.register(summary)
