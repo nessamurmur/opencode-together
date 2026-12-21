@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { inviteLink } from "../src/invite-link.ts"
-import { joinCommand } from "../src/tui/join.ts"
+import { inviteLink, parseInvite } from "../src/invite-link.ts"
+import { runInvite } from "../src/tui/invite-command.ts"
+import { joinCommand, openRoom } from "../src/tui/join.ts"
 
 const code = "A".repeat(22)
 const sessionID = "ses_room"
@@ -208,3 +209,73 @@ ${action}
     }
   },
 )
+
+test("joining room B from a Funnel-hosted terminal clears OPENCODE_TOGETHER_PUBLIC_URL so /invite uses B's address", async () => {
+  await using serverB = host((req) => {
+    const path = new URL(req.url).pathname
+    if (path === `/auth/connect/${code}`) return Response.json({ token: "fixture-b" })
+    if (path === `/api/session/${sessionID}`) return Response.json({ data: { id: sessionID } })
+    return new Response(null, { status: 404 })
+  })
+  const prevPublicUrl = process.env.OPENCODE_TOGETHER_PUBLIC_URL
+  process.env.OPENCODE_TOGETHER_PUBLIC_URL = "https://room-a.example.ts.net"
+  let childEnv: Record<string, string | undefined> | undefined
+  let childArgs: string[] = []
+  try {
+    const result = await openRoom(
+      { async suspend() {}, async resume() {} },
+      { origin: serverB.url.origin, code, sessionID },
+      {
+        spawn: (cmd, { env }) => {
+          childArgs = [...cmd]
+          childEnv = env
+          return { exited: Promise.resolve(0), signalCode: null }
+        },
+      },
+    )
+    expect(result).toBe("ok")
+    expect(childEnv?.OPENCODE_TOGETHER_PUBLIC_URL).toBeUndefined()
+
+    const copied: string[] = []
+    await runInvite(
+      {
+        client: {
+          server: {
+            async info() {
+              return { urls: ["http://192.168.1.30:4096"] } as never
+            },
+            async pair() {
+              return { code, expires_in: 300 } as never
+            },
+          },
+        },
+        renderer: {
+          copyToClipboardOSC52(text: string) {
+            copied.push(text)
+            return true
+          },
+        },
+        ui: {
+          dialog: {
+            async confirm() {
+              return true
+            },
+            async alert() {},
+            set() {},
+          },
+          router: { current: () => ({ type: "session", sessionID }) },
+          toast: { show() {} },
+        },
+      },
+      { argv: childArgs, env: childEnv },
+    )
+    expect(parseInvite(copied[0] ?? "")).toEqual({
+      origin: "http://192.168.1.30:4096",
+      code,
+      sessionID,
+    })
+  } finally {
+    if (prevPublicUrl === undefined) delete process.env.OPENCODE_TOGETHER_PUBLIC_URL
+    else process.env.OPENCODE_TOGETHER_PUBLIC_URL = prevPublicUrl
+  }
+})

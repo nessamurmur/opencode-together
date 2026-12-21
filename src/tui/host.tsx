@@ -5,6 +5,7 @@ import { hostChoices, inviteWarning, startHost, warning } from "../host.ts"
 import { parseInvite } from "../invite-link.ts"
 import { classify, isTailnet } from "./address.ts"
 import { invite } from "./invite.ts"
+import type { HostedInviteResult } from "./invite-command.ts"
 import { type OpenRoomResult, openRoom, type SpawnRoom } from "./join.ts"
 
 export type HostedRoom = Awaited<ReturnType<typeof startHost>>
@@ -92,13 +93,18 @@ async function confirmLan(dialog: Plugin.Context["ui"]["dialog"], current: Hoste
   return true
 }
 
-async function guestInvite(dialog: Plugin.Context["ui"]["dialog"], current: HostedState, useFunnel: boolean) {
+async function guestInvite(
+  dialog: Plugin.Context["ui"]["dialog"],
+  current: HostedState,
+  useFunnel: boolean,
+  insecure = false,
+) {
   if (useFunnel) return current.room.inviteGuest()
-  if (!(await confirmLan(dialog, current))) return undefined
+  if (!insecure && !(await confirmLan(dialog, current))) return undefined
   const line = await current.room.pair()
   const parsed = parseInvite(line)
   if (!parsed) throw new Error("Invalid invite")
-  if (!(await confirmLan(dialog, current, parsed.origin))) return undefined
+  if (!insecure && !(await confirmLan(dialog, current, parsed.origin))) return undefined
   return line
 }
 
@@ -139,7 +145,11 @@ export function registerHost(ctx: Plugin.Context, deps: HostDeps = {}) {
     if (!link) return toast.show({ message: HOST_ENTER_ERRORS.unreachable, variant: "error" })
     setInHostedRoom(true)
     try {
-      const result = await openRoom(ctx.renderer, link, { spawn: deps.spawn, namespace: "host" })
+      const result = await openRoom(ctx.renderer, link, {
+        spawn: deps.spawn,
+        namespace: "host",
+        env: { OPENCODE_TOGETHER_PUBLIC_URL: current.room.funnel?.origin },
+      })
       if (result !== "ok") toast.show({ message: HOST_ENTER_ERRORS[result], variant: "error" })
     } finally {
       setInHostedRoom(false)
@@ -220,7 +230,17 @@ export function registerHost(ctx: Plugin.Context, deps: HostDeps = {}) {
     }
   }
 
+  const inviteHosted = async (insecure = false): Promise<HostedInviteResult> => {
+    const current = hosted()
+    if (!current) return { kind: "none" }
+    const line = await guestInvite(dialog, current, Boolean(current.room.funnel), insecure)
+    if (!line) return { kind: "declined" }
+    const parsed = parseInvite(line)
+    if (!parsed) throw new Error("Invalid invite")
+    return invite({ ...parsed, urls: [parsed.origin], expiresInSeconds: 300, insecure: true })
+  }
+
   const host = { id: "together.host", title: "Host a room", group: "Room", slash: { name: "host" }, run }
   ctx.keymap.layer(() => ({ mode: "global", commands: [{ ...host, palette: true }] }))
-  return { notInHostedRoom: () => hosted() !== undefined && !inHostedRoom() }
+  return { notInHostedRoom: () => hosted() !== undefined && !inHostedRoom(), inviteHosted }
 }

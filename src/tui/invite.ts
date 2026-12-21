@@ -41,8 +41,7 @@ export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, ins
       origins.find((url) => classify(url) === "https") ??
       origins.find((url) => classify(url) === "private"))
   if (!origin) return { kind: "refused", message: REFUSED }
-  if (!insecure && classify(origin) === "private")
-    return { kind: "lan", message: `${LAN_WARNING} To continue, run /invite --insecure.` }
+  if (!insecure && classify(origin) === "private") return { kind: "lan", message: LAN_WARNING }
 
   const line = inviteLink({ origin, code, sessionID })
   if (!line) return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." }

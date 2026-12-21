@@ -1297,7 +1297,7 @@ function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }
   if (!origin)
     return { kind: "refused", message: REFUSED };
   if (!insecure && classify(origin) === "private")
-    return { kind: "lan", message: `${LAN_WARNING} To continue, run /invite --insecure.` };
+    return { kind: "lan", message: LAN_WARNING };
   const line = inviteLink({ origin, code, sessionID });
   if (!line)
     return { kind: "refused", message: "Invalid pairing code or session ID. Request a new invite." };
