@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In the terminal, the **Summary** tab now frames the shared draft in a bordered **Edit together** box with distinct focused and unfocused borders, a visible block cursor while focused, and reliable line breaks via Shift+Enter, Alt+Enter, or Ctrl+J while plain Enter still sends.
 - Invite dialogs in `/host` and `/invite` now report clipboard requests honestly instead of claiming the link is copied, place the Desktop link on its own delimited line separate from the terminal command. The `/invite` dialog scrolls, so the whole terminal command stays reachable in a short terminal such as 80x24, and `/join` now accepts wrapped links containing line breaks or spaces.
 - Running `/invite` inside a hosted room or from the host's local session while hosting now invites into the hosted room on the network `/host` picked, and plain-HTTP invites confirm with a button instead of asking you to retype `/invite --insecure` (`/invite --insecure` still works as a shortcut).
 - In a room, the terminal labels the main prompt **Message the agent** and the chat input **Message the room**, and the focused one says where Enter sends. If an agent prompt starts with a roommate's name, Enter asks whether to send it to the room instead.
