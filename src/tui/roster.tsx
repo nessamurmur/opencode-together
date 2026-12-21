@@ -13,7 +13,9 @@ export function createRoster(
   // Remembered for later joins in this run only: a name is not worth a file.
   let chosen: string | undefined
 
-  const name = () => pickName(process.env.OPENCODE_TOGETHER_NAME, chosen)
+  const name = () =>
+    pickName(process.env.OPENCODE_TOGETHER_NAME, chosen) ??
+    pickName(process.env.OPENCODE_TOGETHER_HOST_LABEL, undefined)
 
   const showRoom = async (argument: string) => {
     if (/^name(\s|$)/.test(argument)) {

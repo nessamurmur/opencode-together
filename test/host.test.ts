@@ -704,11 +704,12 @@ process.stdin.once("end", () => {
   }
 })
 
-test("entering and re-entering a hosted room defaults OPENCODE_TOGETHER_NAME to Host unless configured", async () => {
+test("entering and re-entering a hosted room labels an unnamed host Host unless configured", async () => {
   const fixture = pairingFixture()
   const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
   const prevName = process.env.OPENCODE_TOGETHER_NAME
   const names: (string | undefined)[] = []
+  const labels: (string | undefined)[] = []
   const room: HostedRoom = {
     line: fixture.makeLink(),
     inviteGuest: async () => fixture.makeLink(),
@@ -722,6 +723,7 @@ test("entering and re-entering a hosted room defaults OPENCODE_TOGETHER_NAME to 
     start: async () => room,
     spawn: (_cmd, { env }) => {
       names.push(env.OPENCODE_TOGETHER_NAME)
+      labels.push(env.OPENCODE_TOGETHER_HOST_LABEL)
       return { exited: Promise.resolve(0), signalCode: null }
     },
   })
@@ -738,7 +740,8 @@ test("entering and re-entering a hosted room defaults OPENCODE_TOGETHER_NAME to 
     await harness.run()
     expect(process.env.OPENCODE_TOGETHER_NAME).toBe("Alice")
 
-    expect(names).toEqual(["Host", "Host", "Alice"])
+    expect(names).toEqual([undefined, "   ", "Alice"])
+    expect(labels).toEqual(["Host", "Host", undefined])
   } finally {
     if (prevName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
     else process.env.OPENCODE_TOGETHER_NAME = prevName

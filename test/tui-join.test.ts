@@ -289,7 +289,7 @@ test.each([
   { label: "guest with other namespace and unset name", namespace: "guest", envName: undefined, expected: undefined },
   { label: "guest without namespace and configured name", namespace: undefined, envName: "Bob", expected: "Bob" },
   { label: "guest with other namespace and configured name", namespace: "guest", envName: "Bob", expected: "Bob" },
-])("openRoom sets child OPENCODE_TOGETHER_NAME for $label", async ({ namespace, envName, expected }) => {
+])("openRoom labels the hosted child Host for $label", async ({ namespace, envName, expected }) => {
   await using server = host((req) => {
     const path = new URL(req.url).pathname
     if (path === `/auth/connect/${code}`) return Response.json({ token: "fixture" })
@@ -298,6 +298,7 @@ test.each([
   })
   const prevName = process.env.OPENCODE_TOGETHER_NAME
   let childName: string | undefined
+  let childLabel: string | undefined
   try {
     if (envName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
     else process.env.OPENCODE_TOGETHER_NAME = envName
@@ -309,15 +310,54 @@ test.each([
         namespace,
         spawn: (_cmd, { env }) => {
           childName = env.OPENCODE_TOGETHER_NAME
+          childLabel = env.OPENCODE_TOGETHER_HOST_LABEL
           return { exited: Promise.resolve(0), signalCode: null }
         },
       },
     )
     expect(result).toBe("ok")
-    expect(childName).toBe(expected)
+    expect(childName).toBe(envName)
+    expect(childLabel).toBe(expected === "Host" ? "Host" : undefined)
     expect(process.env.OPENCODE_TOGETHER_NAME).toBe(envName)
   } finally {
     if (prevName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
     else process.env.OPENCODE_TOGETHER_NAME = prevName
+  }
+})
+
+test("a guest room opened from an unnamed hosted room does not carry the Host label, and keeps a configured name", async () => {
+  await using server = host((req) => {
+    const path = new URL(req.url).pathname
+    if (path === "/auth/connect/" + code) return Response.json({ token: "fixture" })
+    if (path === "/api/session/" + sessionID) return Response.json({ data: { id: sessionID } })
+    return new Response(null, { status: 404 })
+  })
+  const prevName = process.env.OPENCODE_TOGETHER_NAME
+  const prevLabel = process.env.OPENCODE_TOGETHER_HOST_LABEL
+  try {
+    for (const configured of [undefined, "Alice"]) {
+      if (configured === undefined) delete process.env.OPENCODE_TOGETHER_NAME
+      else process.env.OPENCODE_TOGETHER_NAME = configured
+      // The hosted terminal of an unnamed host runs with the generated label.
+      process.env.OPENCODE_TOGETHER_HOST_LABEL = "Host"
+      let child: Record<string, string | undefined> = {}
+      const result = await openRoom(
+        { async suspend() {}, async resume() {} },
+        { origin: server.url.origin, code, sessionID },
+        {
+          spawn: (_cmd, { env }) => {
+            child = { name: env.OPENCODE_TOGETHER_NAME, label: env.OPENCODE_TOGETHER_HOST_LABEL }
+            return { exited: Promise.resolve(0), signalCode: null }
+          },
+        },
+      )
+      expect(result).toBe("ok")
+      expect(child).toEqual({ name: configured, label: undefined })
+    }
+  } finally {
+    if (prevName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
+    else process.env.OPENCODE_TOGETHER_NAME = prevName
+    if (prevLabel === undefined) delete process.env.OPENCODE_TOGETHER_HOST_LABEL
+    else process.env.OPENCODE_TOGETHER_HOST_LABEL = prevLabel
   }
 })

@@ -89,14 +89,16 @@ export async function openRoom(
   const room = createHash("sha256").update(key).digest("hex")
   try {
     await renderer.suspend()
-    const hostName =
-      options.namespace === "host" && !process.env.OPENCODE_TOGETHER_NAME?.trim()
-        ? { OPENCODE_TOGETHER_NAME: "Host" }
-        : {}
+    // The generated "Host" label travels in its own variable, so a guest opened from the hosted room
+    // does not carry it into someone else's room. A name the user configured still passes through.
+    const hosting = options.namespace === "host"
+    const hostLabel =
+      hosting && !process.env.OPENCODE_TOGETHER_NAME?.trim() ? { OPENCODE_TOGETHER_HOST_LABEL: "Host" } : {}
     const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {
       env: {
         ...process.env,
-        ...hostName,
+        ...hostLabel,
+        ...(hosting ? {} : { OPENCODE_TOGETHER_HOST_LABEL: undefined }),
         OPENCODE_TOGETHER_PUBLIC_URL: undefined,
         ...options.env,
         XDG_STATE_HOME: resolve(state, "opencode-together", room),
