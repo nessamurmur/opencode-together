@@ -220,16 +220,75 @@ test("a room send that lands after you edit the prompt leaves your edit", async 
   expect(prompt.dispatched).toEqual([])
 })
 
-test("a prompt with a collapsed paste is not offered to the room", async () => {
+test("a collapsed paste the host cannot expand is not offered to the room", async () => {
   const prompt = openPrompt(undefined)
   await using screen = await testRender(prompt.render, { width: 120, height: 8 })
   prompt.setView(joined(prompt.sessionID))
   const field = prompt.fields.prompt
   field?.focus()
   field?.setText("Devon, see [Pasted ~3 lines]")
-  field?.extmarks.create({ start: 11, end: 28, virtual: true })
+  field?.extmarks.create({ start: 11, end: 28, virtual: true, data: { pasted: "1. plan\n2. more\n3. done" } })
   await screen.flush()
   prompt.layer().enter?.run()
   await screen.flush()
   expect(prompt.offered).toEqual([["Send to the agent anyway", "Keep editing"]])
+})
+
+// OpenCode keeps a long paste as a marked label in the prompt and expands it again in getClipboardText.
+const PASTE = "[Pasted ~3 lines]"
+function paste(field: TextareaRenderable | undefined, before: string, text: string, data: object = { pasted: text }) {
+  field?.setText(before + PASTE)
+  field?.extmarks.create({ start: before.length, end: before.length + PASTE.length, virtual: true, data })
+  Object.assign(field ?? {}, { getClipboardText: (shown: string) => shown.replace(PASTE, text) })
+}
+
+for (const [how, before, pasted] of [
+  ["a paste that opens with the name", "", "Devon, here's the plan\n1. split the tests\n2. fix the flaky one"],
+  ["a name typed before a paste", "Devon, ", "1. rebase on main\n2. rerun the property tests\n3. push"],
+] as const) {
+  test(`${how} asks first, and the room gets the whole paste`, async () => {
+    const prompt = openPrompt("room")
+    await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+    prompt.setView(joined(prompt.sessionID))
+    prompt.fields.prompt?.focus()
+    paste(prompt.fields.prompt, before, pasted)
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain("This starts with Devon's name")
+    prompt.layer().enter?.run()
+    await screen.flush()
+    await screen.flush()
+    expect(prompt.offered).toEqual([["Send to the room instead", "Send to the agent anyway", "Keep editing"]])
+    expect(prompt.sent).toEqual([before + pasted])
+    expect(prompt.dispatched).toEqual(["prompt.clear"])
+  })
+}
+
+test("a prompt with a file or image is not offered to the room, even where pastes expand", async () => {
+  const prompt = openPrompt(undefined)
+  await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+  prompt.setView(joined(prompt.sessionID))
+  prompt.fields.prompt?.focus()
+  paste(prompt.fields.prompt, "Devon, see ", "[Image 1]", { file: { filename: "screenshot.png" } })
+  await screen.flush()
+  prompt.layer().enter?.run()
+  await screen.flush()
+  expect(prompt.offered).toEqual([["Send to the agent anyway", "Keep editing"]])
+})
+
+test("a room send that lands after focus leaves the prompt does not clear it", async () => {
+  const delivered = Promise.withResolvers<boolean>()
+  const prompt = openPrompt("room", () => delivered.promise)
+  await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+  prompt.setView(joined(prompt.sessionID))
+  prompt.fields.prompt?.focus()
+  prompt.fields.prompt?.setText("Devon, you're back")
+  await screen.flush()
+  prompt.layer().enter?.run()
+  await screen.flush()
+  await screen.flush()
+  prompt.fields.chat?.focus()
+  delivered.resolve(true)
+  await screen.flush()
+  expect(prompt.sent).toEqual(["Devon, you're back"])
+  expect(prompt.dispatched).toEqual([])
 })

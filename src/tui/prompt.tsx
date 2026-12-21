@@ -5,7 +5,18 @@ import { addressee, focusOf, labels, nameWarning } from "./aim.ts"
 import { accent, muted } from "./shared.ts"
 import type { View } from "./view.ts"
 
-type Field = Renderable & { readonly plainText: string; readonly extmarks?: { getVirtual(): readonly unknown[] } }
+type Field = Renderable & {
+  readonly plainText: string
+  readonly extmarks?: { getVirtual(): readonly { readonly data?: unknown }[] }
+  getClipboardText?: (text: string) => string
+}
+// OpenCode shows a long paste as "[Pasted ~3 lines]" and expands it again in getClipboardText.
+const draft = (prompt: Field) => prompt.getClipboardText?.(prompt.plainText) ?? prompt.plainText
+// Files, images and skills stay placeholders in the draft, and so does a paste on a host that cannot expand it.
+const placeholders = (prompt: Field) =>
+  !!prompt.extmarks
+    ?.getVirtual()
+    .some(({ data }) => !prompt.getClipboardText || !(typeof data === "object" && data && "pasted" in data))
 
 /**
  * Labels the agent prompt while its session is in a room, says where Enter goes, and stops a prompt that opens with a
@@ -27,7 +38,7 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
       const read = () => {
         const prompt = focusedPrompt()
         setField(prompt)
-        setText(prompt?.plainText ?? "")
+        setText(prompt ? draft(prompt) : "")
       }
       read()
       ctx.renderer.on("frame", read)
@@ -44,9 +55,10 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
       const name = () => nameIn(text())
 
       const choose = async (who: string, prompt: Field) => {
-        const typed = prompt.plainText
-        // Pastes, files and skills show as placeholders, so the room would get the placeholder, not the part.
-        const parts = !!prompt.extmarks?.getVirtual().length
+        const session = input.sessionID
+        const typed = draft(prompt)
+        // The room would get the placeholder, not the part.
+        const parts = placeholders(prompt)
         const choice = await ctx.ui.dialog.select({
           title: `This goes to the agent, not ${who}`,
           options: [
@@ -62,7 +74,9 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
             ctx.keymap.dispatch("prompt.submit")
           }
           if (choice !== "room" || !(await send(typed.trim()))) return
-          if (!prompt.isDestroyed && prompt.plainText === typed) ctx.keymap.dispatch("prompt.clear")
+          // prompt.clear empties whichever prompt has focus, and you can keep typing while the room answers.
+          if (input.sessionID === session && focusedPrompt() === prompt && draft(prompt) === typed)
+            ctx.keymap.dispatch("prompt.clear")
         })
         ctx.renderer.requestRender()
       }
@@ -76,7 +90,7 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
             bind: "return",
             run: () => {
               const prompt = focusedPrompt()
-              const who = prompt && nameIn(prompt.plainText)
+              const who = prompt && nameIn(draft(prompt))
               if (!prompt || !who) return false
               void choose(who, prompt)
             },
