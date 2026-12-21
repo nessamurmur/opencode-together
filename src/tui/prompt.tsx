@@ -3,10 +3,14 @@ import type { Renderable } from "@opentui/core"
 import { type Accessor, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { addressee, focusOf, labels, nameWarning } from "./aim.ts"
 import { accent, muted } from "./shared.ts"
+import { type PromptTraits, type SlashCommand, slashEnter } from "./slash-enter.ts"
 import type { View } from "./view.ts"
 
 type Field = Renderable & {
   readonly plainText: string
+  readonly cursorOffset?: number
+  getTextRange?(startOffset: number, endOffset: number): string
+  readonly traits?: PromptTraits
   readonly extmarks?: { getVirtual(): readonly { readonly data?: unknown }[] }
   getClipboardText?: (text: string) => string
 }
@@ -17,6 +21,44 @@ const placeholders = (prompt: Field) =>
   !!prompt.extmarks
     ?.getVirtual()
     .some(({ data }) => !prompt.getClipboardText || !(typeof data === "object" && data && "pasted" in data))
+
+const promptField = (node: Renderable | null | undefined): Field | undefined =>
+  node && "plainText" in node && typeof node.plainText === "string" ? (node as Field) : undefined
+
+/**
+ * Runs exact room slash commands that accept arguments on the first Enter press in the OpenCode prompt, including
+ * while autocomplete is open or opening in a fast key burst. Partial prefixes, non-room commands, shell mode, and
+ * active @-mention completions fall through to OpenCode.
+ */
+export function registerSlashEnter(ctx: Plugin.Context, commands: readonly SlashCommand[]) {
+  ctx.keymap.layer(() => ({
+    mode: "global",
+    priority: 20,
+    commands: [
+      {
+        bind: "return",
+        run: () => {
+          const prompt = promptField(ctx.renderer.currentFocusedRenderable)
+          if (!prompt) return false
+          // cursorOffset counts display cells, so read the prefix in cells rather than slicing UTF-16 text.
+          const beforeCursor =
+            typeof prompt.cursorOffset !== "number"
+              ? undefined
+              : prompt.getTextRange
+                ? prompt.getTextRange(0, prompt.cursorOffset)
+                : prompt.plainText.slice(0, prompt.cursorOffset)
+          const action = slashEnter({ text: draft(prompt), beforeCursor, traits: prompt.traits }, commands)
+          if (!action) return false
+          // While command autocomplete is open, its own prompt.clear removes only the text up to the cursor.
+          // Hiding autocomplete first lets prompt.clear empty the whole prompt.
+          ctx.keymap.dispatch("prompt.autocomplete.hide")
+          ctx.keymap.dispatch("prompt.clear")
+          ctx.keymap.dispatch(action.id, action.input)
+        },
+      },
+    ],
+  }))
+}
 
 /**
  * Labels the agent prompt while its session is in a room, says where Enter goes, and stops a prompt that opens with a

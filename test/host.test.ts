@@ -16,6 +16,7 @@ import {
   hostMenuOptions,
   registerHost,
 } from "../src/tui/host.tsx"
+import { COPY_REQUESTED, COPY_UNAVAILABLE, INVITE_LINK_END, INVITE_LINK_START } from "../src/tui/invite.ts"
 import { type HostedInviteResult, type InviteContext, runInvite } from "../src/tui/invite-command.ts"
 import { openRoom, type SpawnRoom } from "../src/tui/join.ts"
 
@@ -156,6 +157,7 @@ function hostHarness(options: {
   confirms?: readonly (boolean | undefined)[]
   start: NonNullable<HostDeps["start"]>
   spawn?: SpawnRoom
+  copyResult?: boolean
 }) {
   let run!: () => Promise<void>
   const selects = [...options.selects]
@@ -207,7 +209,7 @@ function hostHarness(options: {
     renderer: {
       copyToClipboardOSC52(text: string) {
         copied.push(text)
-        return true
+        return options.copyResult ?? true
       },
       async suspend() {
         events.push("suspend")
@@ -749,3 +751,52 @@ test("entering and re-entering a hosted room labels an unnamed host Host unless 
     fixture.server.stop(true)
   }
 })
+
+test.each([
+  { copyResult: true, expectedNote: COPY_REQUESTED },
+  { copyResult: false, expectedNote: COPY_UNAVAILABLE },
+] as const)(
+  "/host dialogs give honest copy feedback and delimit the invite link when OSC 52 returns $copyResult",
+  async ({ copyResult, expectedNote }) => {
+    const fixture = pairingFixture()
+    const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
+    const initialLine = fixture.makeLink()
+    const guestLine = fixture.makeLink()
+    let pairCalls = 0
+    const room: HostedRoom = {
+      line: initialLine,
+      inviteGuest: async () => guestLine,
+      pair: async () => (++pairCalls === 1 ? fixture.makeLink() : guestLine),
+      funnel: undefined,
+      stop: async () => {},
+    }
+    const harness = hostHarness({
+      choices: [localChoice],
+      selects: [localChoice, "invite"],
+      start: async () => room,
+      spawn: () => ({ exited: Promise.resolve(0), signalCode: null }),
+      copyResult,
+    })
+    try {
+      await harness.run()
+      await harness.run()
+      expect(harness.alerts.map((alert) => alert.title)).toEqual(["Room hosted", "New guest invite"])
+      for (const [index, expectedLine] of [initialLine, guestLine].entries()) {
+        const message = harness.alerts[index]?.message ?? ""
+        expect(message).toContain(expectedNote)
+        expect(message).not.toMatch(/\bcopied\b/i)
+        expect(message).not.toContain("on your clipboard")
+        const lines = message.split("\n")
+        const start = lines.indexOf(INVITE_LINK_START)
+        const end = lines.indexOf(INVITE_LINK_END)
+        expect(start).toBeGreaterThan(-1)
+        expect(end).toBe(start + 2)
+        expect(lines[start + 1]).toBe(expectedLine)
+        expect(message.indexOf(expectedNote)).toBeLessThan(message.indexOf(INVITE_LINK_START))
+      }
+    } finally {
+      harness.dispose()
+      fixture.server.stop(true)
+    }
+  },
+)

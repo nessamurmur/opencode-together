@@ -1285,6 +1285,25 @@ function isTailnet(origin) {
 var LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN.";
 var REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone.";
 var BAD_PUBLIC_URL = "Use an HTTP or HTTPS server address without credentials, a path, a query or a fragment.";
+var INVITE_LINK_START = "--- invite link ---";
+var INVITE_LINK_END = "--- end invite link ---";
+function formatInviteLink(line) {
+  return `${INVITE_LINK_START}
+${line}
+${INVITE_LINK_END}`;
+}
+function formatInviteMessage(made, copyNote) {
+  const head = copyNote ? `${made.summary}
+
+${copyNote}` : made.summary;
+  return `${head}
+
+Desktop link
+${formatInviteLink(made.line)}
+
+Terminal (copy as one line)
+${made.terminal}`;
+}
 function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }) {
   if (!sessionID)
     return { kind: "refused", message: "Open a session before you invite someone." };
@@ -1310,13 +1329,7 @@ function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }
     `{ echo 'Pairing failed. Check curl and jq and ask for a new invite.' >&2; exit 1; };`,
     `OPENCODE_PASSWORD="$t" opencode --server '${origin}' --session '${sessionID}')`
   ].join(" ");
-  const message = `${summary}
-
-Terminal (copy as one line)
-${terminal}
-
-Desktop link
-${line}`;
+  const message = formatInviteMessage({ summary, line, terminal });
   return { kind: "line", line, terminal, summary, message };
 }
 

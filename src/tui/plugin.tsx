@@ -7,9 +7,10 @@ import { createChat } from "./chat.tsx"
 import { registerHost } from "./host.tsx"
 import { runInvite } from "./invite-command.ts"
 import { joinCommand } from "./join.ts"
-import { registerPrompt } from "./prompt.tsx"
+import { registerPrompt, registerSlashEnter } from "./prompt.tsx"
 import { createRoster, Roster } from "./roster.tsx"
 import { openSeat, type Seat } from "./seat.ts"
+import { slashArgumentCommands } from "./slash-enter.ts"
 import { createSummary } from "./summary.tsx"
 import type { View } from "./view.ts"
 
@@ -93,59 +94,58 @@ export default Plugin.define({
         const host = registerHost(ctx)
         createEffect(() => setNotInHostedRoom(host.notInHostedRoom()))
         onCleanup(() => setNotInHostedRoom(false))
-        ctx.keymap.layer(() => ({
-          mode: "global",
-          commands: [
-            {
-              id: "together.room",
-              title: "Show the room",
-              description: "Who is in this room, and /room name <your name> to change what they see",
-              group: "Room",
-              palette: true,
-              slash: { name: "room", arguments: true },
-              // Chat and names are between people, so the input is handled here and never returned to the prompt.
-              run: (input) => void showRoom(input?.trim() ?? ""),
-            },
-            {
-              id: "together.chat",
-              title: "Room chat",
-              description: "Toggle the chat panel, or /chat <message> to send a message",
-              group: "Room",
-              palette: true,
-              slash: { name: "chat", arguments: true },
-              bind: "ctrl+alt+r",
-              run: (input) => (input?.trim() ? void chat.send(input.trim()) : chat.open()),
-            },
-            {
-              id: "together.message",
-              title: "Message the room",
-              group: "Room",
-              palette: true,
-              bind: "ctrl+alt+m",
-              run: () => chat.open(true),
-            },
-            {
-              id: "together.invite",
-              title: "Invite a teammate",
-              description: "One line a teammate pastes to join this room with no password",
-              group: "Room",
-              palette: true,
-              slash: { name: "invite", arguments: true },
-              run: (input) =>
-                void runInvite(ctx, { insecure: input?.trim() === "--insecure", hostedInvite: host.inviteHosted }),
-            },
-            joinCommand(ctx),
-            {
-              id: "together.summary",
-              title: "Room summary",
-              description: "Summarize the room chat, edit it, then send only your edit to the agent",
-              group: "Room",
-              palette: true,
-              slash: { name: "summary" },
-              run: () => void summary.sendSummary(),
-            },
-          ],
-        }))
+        const commands: ReturnType<Plugin.Context["keymap"]["commands"]> = [
+          {
+            id: "together.room",
+            title: "Show the room",
+            description: "Who is in this room, and /room name <your name> to change what they see",
+            group: "Room",
+            palette: true,
+            slash: { name: "room", arguments: true },
+            // Chat and names are between people, so the input is handled here and never returned to the prompt.
+            run: (input) => void showRoom(input?.trim() ?? ""),
+          },
+          {
+            id: "together.chat",
+            title: "Room chat",
+            description: "Toggle the chat panel, or /chat <message> to send a message",
+            group: "Room",
+            palette: true,
+            slash: { name: "chat", arguments: true },
+            bind: "ctrl+alt+r",
+            run: (input) => (input?.trim() ? void chat.send(input.trim()) : chat.open()),
+          },
+          {
+            id: "together.message",
+            title: "Message the room",
+            group: "Room",
+            palette: true,
+            bind: "ctrl+alt+m",
+            run: () => chat.open(true),
+          },
+          {
+            id: "together.invite",
+            title: "Invite a teammate",
+            description: "One line a teammate pastes to join this room with no password",
+            group: "Room",
+            palette: true,
+            slash: { name: "invite", arguments: true },
+            run: (input) =>
+              void runInvite(ctx, { insecure: input?.trim() === "--insecure", hostedInvite: host.inviteHosted }),
+          },
+          joinCommand(ctx),
+          {
+            id: "together.summary",
+            title: "Room summary",
+            description: "Summarize the room chat, edit it, then send only your edit to the agent",
+            group: "Room",
+            palette: true,
+            slash: { name: "summary" },
+            run: () => void summary.sendSummary(),
+          },
+        ]
+        ctx.keymap.layer(() => ({ mode: "global", commands }))
+        registerSlashEnter(ctx, slashArgumentCommands(commands))
         return null
       },
     })

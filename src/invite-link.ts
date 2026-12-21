@@ -31,10 +31,13 @@ export function inviteLink({ origin, code, sessionID }: InviteLink): string | un
 }
 
 export function parseInvite(link: string): InviteLink | undefined {
-  if (!link.startsWith(PAGE)) return
-  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(link.slice(PAGE.length))
+  const normalized = link.replace(/\s+/g, "")
+  if (!normalized.startsWith(PAGE)) return
+  const fields = /^([^?#]+)\/auth\/connect\/([^?]+)\?session=([^&]+)&check=[a-f0-9]+$/.exec(
+    normalized.slice(PAGE.length),
+  )
   if (!fields) return
   const [, origin, code, sessionID] = fields
   const invite = { origin, code, sessionID }
-  return inviteLink(invite) === link ? invite : undefined
+  return inviteLink(invite) === normalized ? invite : undefined
 }
