@@ -356,6 +356,7 @@ test("slash Enter and the roommate guard cooperate on the same prompt", async ()
   await screen.flush()
   pressEnter()
   expect(dispatched).toEqual([
+    ["prompt.autocomplete.hide", undefined],
     ["prompt.clear", undefined],
     ["together.chat", ""],
   ])

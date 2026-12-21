@@ -9,6 +9,7 @@ import type { View } from "./view.ts"
 type Field = Renderable & {
   readonly plainText: string
   readonly cursorOffset?: number
+  getTextRange?(startOffset: number, endOffset: number): string
   readonly traits?: PromptTraits
   readonly extmarks?: { getVirtual(): readonly { readonly data?: unknown }[] }
   getClipboardText?: (text: string) => string
@@ -39,10 +40,18 @@ export function registerSlashEnter(ctx: Plugin.Context, commands: readonly Slash
         run: () => {
           const prompt = promptField(ctx.renderer.currentFocusedRenderable)
           if (!prompt) return false
+          // cursorOffset counts display cells, so read the prefix in cells rather than slicing UTF-16 text.
           const beforeCursor =
-            typeof prompt.cursorOffset === "number" ? prompt.plainText.slice(0, prompt.cursorOffset) : undefined
+            typeof prompt.cursorOffset !== "number"
+              ? undefined
+              : prompt.getTextRange
+                ? prompt.getTextRange(0, prompt.cursorOffset)
+                : prompt.plainText.slice(0, prompt.cursorOffset)
           const action = slashEnter({ text: draft(prompt), beforeCursor, traits: prompt.traits }, commands)
           if (!action) return false
+          // While command autocomplete is open, its own prompt.clear removes only the text up to the cursor.
+          // Hiding autocomplete first lets prompt.clear empty the whole prompt.
+          ctx.keymap.dispatch("prompt.autocomplete.hide")
           ctx.keymap.dispatch("prompt.clear")
           ctx.keymap.dispatch(action.id, action.input)
         },

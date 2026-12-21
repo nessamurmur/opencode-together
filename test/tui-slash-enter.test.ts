@@ -195,6 +195,7 @@ test("registerSlashEnter clears the prompt before dispatching exact room command
     await screen.flush()
     expect(run?.()).toBeUndefined()
     expect(slash.dispatched).toEqual([
+      ["prompt.autocomplete.hide", undefined],
       ["prompt.clear", undefined],
       [id, ""],
     ])
@@ -215,6 +216,7 @@ test("registerSlashEnter expands collapsed pastes and passes arguments to /chat"
 
   expect(slash.enter().run?.()).toBeUndefined()
   expect(slash.dispatched).toEqual([
+    ["prompt.autocomplete.hide", undefined],
     ["prompt.clear", undefined],
     ["together.chat", "line 1\nline 2\nline 3"],
   ])
@@ -251,5 +253,19 @@ test("registerSlashEnter falls through for partial prefixes, @-mentions, shell m
   await screen.flush()
   expect(slash.enter().run?.()).toBe(false)
 
+  expect(slash.dispatched).toEqual([])
+})
+
+test("registerSlashEnter leaves Enter to OpenCode for a mention typed after an emoji", async () => {
+  const slash = openSlashLayer()
+  await using screen = await testRender(slash.render, { width: 80, height: 6 })
+  const prompt = slash.fields.prompt
+  prompt?.focus()
+  setTraits(prompt, openAutocomplete)
+  prompt?.setText("/chat 👨‍👩‍👧‍👦 @REA")
+  await screen.flush()
+  if (prompt) prompt.cursorOffset = prompt.plainText.length + 10
+  await screen.flush()
+  expect(slash.enter().run?.()).toBe(false)
   expect(slash.dispatched).toEqual([])
 })
