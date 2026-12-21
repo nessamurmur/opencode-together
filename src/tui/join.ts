@@ -138,7 +138,7 @@ export function joinCommand(ctx: JoinContext) {
       if (joining.has(ctx.renderer)) return
       joining.add(ctx.renderer)
       try {
-        const invite = parseInvite(input?.trim() ?? "")
+        const invite = parseInvite(input ?? "")
         const message = invite
           ? await join(ctx, invite).catch(() => CHECK_HOST)
           : "Paste the complete invite link after /join."

@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { TextareaRenderable } from "@opentui/core"
+import { rgbToHex, type TextareaRenderable } from "@opentui/core"
 import "@opentui/solid/preload"
+import { createSignal } from "solid-js"
 import { PALETTE } from "../src/palette.ts"
 import type { Summary as Snapshot } from "../src/rpc.ts"
 import type { Seat } from "../src/tui/seat.ts"
+import { plain } from "../src/tui/shared.ts"
 import { freshRoom, startRoom } from "../tests/property/support/room.ts"
 import { CODING, fakeClient, LOCATION } from "../tests/property/support/summary.ts"
 
@@ -16,7 +18,18 @@ Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 const ada = { ...PALETTE[0], memberID: "a", initial: "A", name: "Ada" }
 const bo = { ...PALETTE[1], memberID: "b", initial: "B", name: "Bo" }
 
-function room(competingSummary?: string, uncertain = false) {
+function room(
+  competingSummary?: string,
+  uncertain = false,
+  options?: {
+    focused?: () => boolean
+    theme?: {
+      text: { base: string; muted: string; action: { primary: { base: string } } }
+      background: { raised: { high: string } }
+      border?: { base: string }
+    }
+  },
+) {
   const fake = fakeClient({ reply: "Keep drafts." })
   const errors: string[] = []
   const commands: string[] = []
@@ -31,7 +44,8 @@ function room(competingSummary?: string, uncertain = false) {
       router: { current: () => ({ type: "session", sessionID: CODING }) },
       model: { current() {} },
     },
-    theme: {
+    themeMode: "dark",
+    theme: options?.theme ?? {
       text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } },
       background: { raised: { high: "#333333" } },
     },
@@ -87,7 +101,9 @@ function room(competingSummary?: string, uncertain = false) {
   const render = () =>
     Summary({
       ctx,
-      focused: true,
+      get focused() {
+        return options?.focused ? options.focused() : true
+      },
       writing: false,
       summarize: summary.sendSummary,
       get draft() {
@@ -641,4 +657,207 @@ test("a failed redundant snapshot does not leave an open terminal editor stuck o
   } finally {
     await server.stop()
   }
+})
+
+function spanColor(lines: { spans: { text: string; fg: Parameters<typeof rgbToHex>[0] }[] }[], snippet: string) {
+  const span = lines.flatMap((line) => line.spans).find((item) => item.text.includes(snippet))
+  if (!span) throw new Error(`Missing span containing ${JSON.stringify(snippet)}`)
+  return rgbToHex(span.fg)
+}
+
+test("summary editor chrome, cursor, and hints switch clearly between focused and unfocused states", async () => {
+  const [focused, setFocused] = createSignal(true)
+  const r = room(undefined, false, {
+    focused,
+    theme: {
+      text: { base: "#ffffff", muted: "#888888", action: { primary: { base: "#79c0ff" } } },
+      background: { raised: { high: "#333333" } },
+      border: { base: "#444444" },
+    },
+  })
+  const expectedAccent = plain ? "#ffffff" : "#79c0ff"
+  const expectedBorder = plain ? "#ffffff" : "#444444"
+  const expectedMuted = plain ? "#ffffff" : "#888888"
+
+  await using screen = await testRender(r.render, { width: 64, height: 12 })
+  await screen.flush()
+
+  const editor = r.field()
+  if (!editor) throw new Error("Summary did not mount its textarea")
+
+  const emptyFocused = screen.captureCharFrame()
+  expect(emptyFocused).toContain("┏━")
+  expect(emptyFocused).toContain("Edit together · editing here")
+  expect(emptyFocused).toContain("Type here…")
+  expect(emptyFocused).toContain("[Summarize chat · Enter]")
+  expect(emptyFocused).toContain("Shift+Enter or Ctrl+J new line · Esc leaves")
+  expect(emptyFocused).not.toContain("Enter sends")
+  expect(editor.focused).toBe(true)
+  expect(editor.showCursor).toBe(true)
+  expect(editor.cursorStyle.style).toBe("block")
+  expect(editor.cursorStyle.blinking).toBe(true)
+  expect(rgbToHex(editor.cursorColor)).toBe(expectedAccent)
+  expect(rgbToHex(editor.cursorColor)).not.toBe("#333333")
+
+  const emptyFocusedSpans = screen.captureSpans()
+  expect(spanColor(emptyFocusedSpans.lines, "┏━")).toBe(expectedAccent)
+  expect(spanColor(emptyFocusedSpans.lines, "Edit together · editing here")).toBe(expectedAccent)
+  expect(spanColor(emptyFocusedSpans.lines, "Shift+Enter or Ctrl+J new line")).toBe(expectedAccent)
+
+  setFocused(false)
+  await screen.flush()
+  const emptyUnfocused = screen.captureCharFrame()
+  expect(emptyUnfocused).toContain("[Summarize chat]")
+  expect(emptyUnfocused).not.toContain("[Summarize chat · Enter]")
+  expect(emptyUnfocused).toContain("Not focused · Alt+2 to edit here")
+
+  setFocused(true)
+  await screen.flush()
+  await screen.mockInput.typeText("Draft line")
+  await screen.flush()
+
+  const filledFocused = screen.captureCharFrame()
+  expect(filledFocused).toContain("Enter sends · Shift+Enter or Ctrl+J new line · Esc leaves")
+  expect(editor.focused).toBe(true)
+  expect(editor.showCursor).toBe(true)
+
+  setFocused(false)
+  await screen.flush()
+
+  const unfocused = screen.captureCharFrame()
+  expect(unfocused).toContain("┌─")
+  expect(unfocused).toContain("Edit together · not focused")
+  expect(unfocused).not.toContain("Edit together · editing here")
+  expect(unfocused).not.toContain("┏")
+  expect(unfocused).toContain("Not focused · Alt+2 to edit here")
+  expect(unfocused).not.toContain("Enter sends")
+  expect(editor.focused).toBe(false)
+  expect(editor.showCursor).toBe(false)
+  expect(rgbToHex(editor.cursorColor)).toBe(expectedMuted)
+
+  const unfocusedSpans = screen.captureSpans()
+  expect(spanColor(unfocusedSpans.lines, "┌─")).toBe(expectedBorder)
+  expect(spanColor(unfocusedSpans.lines, "Edit together · not focused")).toBe(expectedMuted)
+  expect(spanColor(unfocusedSpans.lines, "Not focused · Alt+2 to edit here")).toBe(expectedMuted)
+
+  setFocused(true)
+  await screen.flush()
+  expect(editor.focused).toBe(true)
+  expect(editor.showCursor).toBe(true)
+  expect(rgbToHex(editor.cursorColor)).toBe(expectedAccent)
+  expect(screen.captureCharFrame()).toContain("Edit together · editing here")
+  expect(r.errors).toEqual([])
+})
+
+test.each([
+  ["Kitty keyboard", { kittyKeyboard: true }],
+  ["modifyOtherKeys", { otherModifiersMode: true }],
+] as const)(
+  "Shift+Enter, Alt+Enter, Ctrl+J, and raw linefeed insert newlines while plain Enter sends (%s)",
+  async (_mode, inputOptions) => {
+    const r = room()
+    await using screen = await testRender(r.render, { width: 64, height: 14, ...inputOptions })
+    await screen.flush()
+
+    await screen.mockInput.typeText("first")
+    screen.mockInput.pressKey("RETURN", { shift: true })
+    await screen.mockInput.typeText("second")
+    await screen.flush()
+    expect(r.read()).toBe("first\nsecond")
+    expect(r.summary.draft()?.sentBy).toBeUndefined()
+    expect(r.field()).toBeDefined()
+
+    screen.mockInput.pressKey("RETURN", { meta: true })
+    await screen.mockInput.typeText("third")
+    await screen.flush()
+    expect(r.read()).toBe("first\nsecond\nthird")
+    expect(r.summary.draft()?.sentBy).toBeUndefined()
+    expect(r.field()).toBeDefined()
+
+    screen.mockInput.pressKey("j", { ctrl: true })
+    await screen.mockInput.typeText("fourth")
+    await screen.flush()
+    expect(r.read()).toBe("first\nsecond\nthird\nfourth")
+    expect(r.summary.draft()?.sentBy).toBeUndefined()
+    expect(r.field()).toBeDefined()
+
+    await screen.mockInput.pressKeys(["LINEFEED"])
+    await screen.mockInput.typeText("fifth")
+    await screen.flush()
+    expect(r.read()).toBe("first\nsecond\nthird\nfourth\nfifth")
+    expect(r.summary.draft()?.sentBy).toBeUndefined()
+    expect(r.field()).toBeDefined()
+
+    screen.mockInput.pressKey("RETURN")
+    await screen.flush()
+    expect(r.summary.draft()?.sentBy).toBe("Ada")
+    expect(screen.captureCharFrame()).toContain("Sent by Ada")
+    expect(r.field()).toBeUndefined()
+    expect(r.read()).toBe("first\nsecond\nthird\nfourth\nfifth")
+    expect(r.errors).toEqual([])
+  },
+)
+
+test("legacy terminal Alt+Enter and raw Ctrl+J/linefeed insert newlines without sending", async () => {
+  const r = room()
+  await using screen = await testRender(r.render, { width: 64, height: 14 })
+  await screen.flush()
+
+  await screen.mockInput.typeText("alpha")
+  screen.mockInput.pressKey("RETURN", { meta: true })
+  await screen.mockInput.typeText("beta")
+  screen.mockInput.pressKey("LINEFEED")
+  await screen.mockInput.typeText("gamma")
+  screen.mockInput.pressKey("j", { ctrl: true })
+  await screen.mockInput.typeText("delta")
+  await screen.flush()
+
+  expect(r.read()).toBe("alpha\nbeta\ngamma\ndelta")
+  expect(r.summary.draft()?.sentBy).toBeUndefined()
+  expect(r.field()).toBeDefined()
+
+  screen.mockInput.pressKey("RETURN")
+  await screen.flush()
+  expect(r.summary.draft()?.sentBy).toBe("Ada")
+  expect(r.field()).toBeUndefined()
+  expect(r.errors).toEqual([])
+})
+
+test("Backspace, Delete, and arrow keys edit across lines in the shared draft", async () => {
+  const r = room()
+  await using screen = await testRender(r.render, { width: 64, height: 14 })
+  await screen.flush()
+
+  await screen.mockInput.typeText("hellox wrld")
+  screen.mockInput.pressKey("LINEFEED")
+  await screen.mockInput.typeText("seccond line")
+  await screen.flush()
+  expect(r.read()).toBe("hellox wrld\nseccond line")
+
+  // Move left onto the extra 'c' in "seccond" and remove it with Backspace.
+  for (let i = 0; i < 8; i++) screen.mockInput.pressArrow("left")
+  screen.mockInput.pressBackspace()
+  await screen.flush()
+  expect(r.read()).toBe("hellox wrld\nsecond line")
+
+  // Move up to the first line, step to 'x', remove it with Delete, then insert 'o' into "wrld".
+  screen.mockInput.pressArrow("up")
+  for (let i = 0; i < 2; i++) screen.mockInput.pressArrow("right")
+  screen.mockInput.pressKey("DELETE")
+  for (let i = 0; i < 2; i++) screen.mockInput.pressArrow("right")
+  await screen.mockInput.typeText("o")
+  await screen.flush()
+  expect(r.read()).toBe("hello world\nsecond line")
+
+  // Move back down to the second line, step to its end, and append punctuation.
+  screen.mockInput.pressArrow("down")
+  for (let i = 0; i < 4; i++) screen.mockInput.pressArrow("right")
+  await screen.mockInput.typeText("!")
+  await screen.flush()
+
+  expect(r.read()).toBe("hello world\nsecond line!")
+  const frame = screen.captureCharFrame()
+  expect(frame).toContain("hello world")
+  expect(frame).toContain("second line!")
+  expect(r.errors).toEqual([])
 })

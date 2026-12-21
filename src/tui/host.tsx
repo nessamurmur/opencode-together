@@ -4,7 +4,7 @@ import { FunnelError, funnelLabel, publicWarning } from "../funnel.ts"
 import { hostChoices, inviteWarning, startHost, warning } from "../host.ts"
 import { parseInvite } from "../invite-link.ts"
 import { classify, isTailnet } from "./address.ts"
-import { invite } from "./invite.ts"
+import { copyFeedback, formatInviteLink, invite } from "./invite.ts"
 import type { HostedInviteResult } from "./invite-command.ts"
 import { type OpenRoomResult, openRoom, type SpawnRoom } from "./join.ts"
 
@@ -129,11 +129,11 @@ export function registerHost(ctx: Plugin.Context, deps: HostDeps = {}) {
   }
 
   const showInvite = (title: string, line: string, entering: boolean) => {
-    const copied = ctx.renderer.copyToClipboardOSC52(line) ? "Copied if your terminal allows it. " : ""
+    const copy = copyFeedback(ctx.renderer.copyToClipboardOSC52(line))
     const next = entering
       ? "Close this dialog to enter your room. Run /exit to return here, or /host later for a new guest invite or to stop sharing."
       : "Run /host again to re-enter the room, get another guest invite, or stop sharing."
-    return show(title, `${inviteWarning}\n\n${line}\n\n${copied}${next}`)
+    return show(title, `${inviteWarning}\n\n${copy}\n\n${formatInviteLink(line)}\n\n${next}`)
   }
 
   const enterHostedRoom = async (current: HostedState) => {

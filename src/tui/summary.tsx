@@ -1,11 +1,11 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { TextareaRenderable } from "@opentui/core"
+import type { BoxRenderable, CursorStyleOptions, KeyBinding, TextareaRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { type Accessor, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import type { RoomKey, SummaryEvent } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
-import { accent, muted, NO_ROOM, PANEL, press } from "./shared.ts"
+import { accent, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
 import { writeSummary } from "./summarize.ts"
 import { createDraft, type DraftState, moveCursor } from "./summary-diff.ts"
 import type { RoomTab } from "./tabs.tsx"
@@ -20,6 +20,51 @@ export type Draft = {
   readonly sentBy?: string
   readonly sendUncertain?: boolean
   finish: (value?: string) => void
+}
+
+const CURSOR_STYLE: CursorStyleOptions = { style: "block", blinking: true }
+
+// Override OpenTUI's default meta+return submit so Alt+Enter inserts a newline alongside Shift+Enter and Ctrl+J.
+const SUMMARY_KEY_BINDINGS: KeyBinding[] = [
+  { name: "return", action: "submit" },
+  { name: "kpenter", action: "submit" },
+  { name: "return", shift: true, action: "newline" },
+  { name: "kpenter", shift: true, action: "newline" },
+  { name: "return", meta: true, action: "newline" },
+  { name: "kpenter", meta: true, action: "newline" },
+  { name: "linefeed", action: "newline" },
+  { name: "j", ctrl: true, action: "newline" },
+]
+
+function editorChrome(ctx: Plugin.Context, focused: boolean) {
+  if (focused) {
+    const highlight = accent(ctx)
+    return {
+      borderStyle: "heavy" as const,
+      borderColor: highlight,
+      title: " Edit together · editing here ",
+      titleColor: highlight,
+      cursorColor: highlight,
+      showCursor: true,
+      hintColor: highlight,
+    }
+  }
+  const dim = muted(ctx)
+  return {
+    borderStyle: "single" as const,
+    borderColor: plain ? ctx.theme.text.base : (ctx.theme.border?.base ?? dim),
+    title: " Edit together · not focused ",
+    titleColor: dim,
+    cursorColor: dim,
+    showCursor: false,
+    hintColor: dim,
+  }
+}
+
+function editorHint(draft: Draft, focused: boolean) {
+  if (!focused) return "Not focused · Alt+2 to edit here"
+  if (draft.retryOrRefresh) return "Edit log · Send off · Ctrl+R retry or refresh"
+  return `${draft.text ? "Enter sends · " : ""}Shift+Enter or Ctrl+J new line · Esc leaves`
 }
 
 // A draft that is sent, unconfirmed, non-empty, or waiting on a retry note cannot take a generated summary.
@@ -239,10 +284,12 @@ function SummaryEditor(props: {
   const { ctx, draft } = props
   const dimensions = useTerminalDimensions()
   const spacing = () => (dimensions().height >= 18 ? 1 : 0)
+  const chrome = () => editorChrome(ctx, props.focused)
+  const draftText = createMemo(() => draft.text)
   let editor: TextareaRenderable
   onCleanup(() => props.mount())
   createEffect(() => {
-    const after = draft.text
+    const after = draftText()
     const before = editor.plainText
     if (before === after) return
     const index = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
@@ -251,6 +298,7 @@ function SummaryEditor(props: {
   })
   createEffect(() => {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
+    else if (!editor.isDestroyed) editor.blur()
   })
   return (
     <box gap={spacing()} paddingY={spacing()} flexGrow={1} minHeight={0}>
@@ -265,37 +313,52 @@ function SummaryEditor(props: {
           <text fg={muted(ctx)}>Type together or let a separate model summarize the room chat.</text>
         </Show>
         <text fg={accent(ctx)} ref={press(props.summarize)}>
-          <b>{props.writing ? "Writing a summary…" : "[Summarize chat · Enter]"}</b>
+          <b>
+            {props.writing ? "Writing a summary…" : props.focused ? "[Summarize chat · Enter]" : "[Summarize chat]"}
+          </b>
         </text>
       </Show>
-      <textarea
-        ref={(value: TextareaRenderable) => {
-          editor = value
-          props.mount(editor)
-        }}
+      <box
+        border
+        borderStyle={chrome().borderStyle}
+        borderColor={chrome().borderColor}
+        title={chrome().title}
+        titleColor={chrome().titleColor}
         backgroundColor={ctx.theme.background.raised.high}
-        focusedBackgroundColor={ctx.theme.background.raised.high}
-        initialValue={draft.text}
-        onContentChange={() => {
-          if (editor.plainText !== draft.text) draft.text = editor.plainText
-        }}
-        textColor={ctx.theme.text.base}
-        focusedTextColor={ctx.theme.text.base}
-        cursorColor={ctx.theme.text.base}
+        paddingX={1}
         flexGrow={1}
-        minHeight={1}
-        wrapMode="word"
-        keyBindings={[
-          { name: "return", action: "submit" },
-          { name: "return", shift: true, action: "newline" },
-        ]}
-        onSubmit={() => (editor.plainText ? draft.finish(editor.plainText) : props.summarize())}
-      />
-      <text fg={accent(ctx)}>
-        {draft.retryOrRefresh
-          ? "Edit log · Send off · Ctrl+R retry or refresh"
-          : `${draft.text ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`}
-      </text>
+        minHeight={3}
+        ref={(box: BoxRenderable) => {
+          box.onMouseUp = () => editor.focus()
+        }}
+      >
+        <textarea
+          ref={(value: TextareaRenderable) => {
+            editor = value
+            props.mount(editor)
+          }}
+          backgroundColor={ctx.theme.background.raised.high}
+          focusedBackgroundColor={ctx.theme.background.raised.high}
+          initialValue={draft.text}
+          onContentChange={() => {
+            if (editor.plainText !== draft.text) draft.text = editor.plainText
+          }}
+          textColor={ctx.theme.text.base}
+          focusedTextColor={ctx.theme.text.base}
+          showCursor={chrome().showCursor}
+          cursorStyle={CURSOR_STYLE}
+          cursorColor={chrome().cursorColor}
+          placeholder="Type here…"
+          placeholderColor={muted(ctx)}
+          onMouseUp={() => editor.focus()}
+          flexGrow={1}
+          minHeight={1}
+          wrapMode="word"
+          keyBindings={SUMMARY_KEY_BINDINGS}
+          onSubmit={() => (editor.plainText ? draft.finish(editor.plainText) : props.summarize())}
+        />
+      </box>
+      <text fg={chrome().hintColor}>{editorHint(draft, props.focused)}</text>
     </box>
   )
 }
