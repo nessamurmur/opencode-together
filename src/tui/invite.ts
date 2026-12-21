@@ -27,6 +27,26 @@ export type Invite =
 export const LAN_WARNING = "Plain HTTP can expose full server access. Only use your tailnet or a trusted LAN."
 export const REFUSED = "Use a Tailscale address, a trusted LAN, or an HTTPS proxy to invite someone."
 export const BAD_PUBLIC_URL = "Use an HTTP or HTTPS server address without credentials, a path, a query or a fragment."
+export const COPY_REQUESTED = "Asked your terminal to copy the link. If pasting gives nothing, copy the link below."
+export const COPY_UNAVAILABLE = "Automatic copying is not available in this terminal. Copy the link below."
+export const INVITE_LINK_START = "--- invite link ---"
+export const INVITE_LINK_END = "--- end invite link ---"
+
+export function copyFeedback(requested: boolean): string {
+  return requested ? COPY_REQUESTED : COPY_UNAVAILABLE
+}
+
+export function formatInviteLink(line: string): string {
+  return `${INVITE_LINK_START}\n${line}\n${INVITE_LINK_END}`
+}
+
+export function formatInviteMessage(
+  made: Pick<Extract<Invite, { readonly kind: "line" }>, "summary" | "line" | "terminal">,
+  copyNote?: string,
+): string {
+  const head = copyNote ? `${made.summary}\n\n${copyNote}` : made.summary
+  return `${head}\n\nDesktop link\n${formatInviteLink(made.line)}\n\nTerminal (copy as one line)\n${made.terminal}`
+}
 
 export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, insecure }: InviteInput): Invite {
   if (!sessionID) return { kind: "refused", message: "Open a session before you invite someone." }
@@ -55,6 +75,6 @@ export function invite({ urls, publicUrl, code, expiresInSeconds, sessionID, ins
     `{ echo 'Pairing failed. Check curl and jq and ask for a new invite.' >&2; exit 1; };`,
     `OPENCODE_PASSWORD="$t" opencode --server '${origin}' --session '${sessionID}')`,
   ].join(" ")
-  const message = `${summary}\n\nTerminal (copy as one line)\n${terminal}\n\nDesktop link\n${line}`
+  const message = formatInviteMessage({ summary, line, terminal })
   return { kind: "line", line, terminal, summary, message }
 }

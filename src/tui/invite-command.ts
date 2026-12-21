@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { classify } from "./address.ts"
-import { type Invite, invite } from "./invite.ts"
+import { copyFeedback, formatInviteMessage, type Invite, invite } from "./invite.ts"
 import { rpcMessage } from "./seat.ts"
 
 export type HostedInviteResult = Invite | { readonly kind: "none" } | { readonly kind: "declined" }
@@ -39,14 +39,11 @@ function inviteTarget(
 }
 
 async function showInviteResult(ctx: InviteContext, made: Invite) {
-  // The line wraps in the dialog, and a wrapped copy can paste as several commands.
-  const copied = made.kind === "line" && ctx.renderer.copyToClipboardOSC52(made.line)
-  const closed = ctx.ui.dialog.alert({
-    title: "Invite a teammate",
-    message: copied
-      ? `${made.message}\n\nThe line is also on your clipboard, if your terminal allows that.`
-      : made.message,
-  })
+  const message =
+    made.kind === "line"
+      ? formatInviteMessage(made, copyFeedback(ctx.renderer.copyToClipboardOSC52(made.line)))
+      : made.message
+  const closed = ctx.ui.dialog.alert({ title: "Invite a teammate", message })
   ctx.ui.dialog.set?.({ size: "xlarge" })
   await closed
 }
