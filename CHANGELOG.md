@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Hosted rooms now open with the session title "Hosted room", and the host appears as "Host" in the Room roster unless `OPENCODE_TOGETHER_NAME` is set.
 - Running `/invite` inside a hosted room or from the host's local session while hosting now invites into the hosted room on the network `/host` picked, and plain-HTTP invites confirm with a button instead of asking you to retype `/invite --insecure` (`/invite --insecure` still works as a shortcut).
 - In a room, the terminal labels the main prompt **Message the agent** and the chat input **Message the room**, and the focused one says where Enter sends. If an agent prompt starts with a roommate's name, Enter asks whether to send it to the room instead.
 - Running `/host` in the terminal now moves you into the hosted temporary session after you close the invite dialog, while `/exit` returns you to your local session with the room still open and shows "You're not in this room yet" in the Room area. Running `/host` again puts **New guest invite** first (for Funnel, tailnet, LAN, or local rooms) and separates and labels host self-join actions as "For you, the host. Not an invite."
