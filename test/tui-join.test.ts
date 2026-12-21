@@ -61,6 +61,77 @@ test.each([
   expect(term.errors).toEqual(["Paste the complete invite link after /join."])
 })
 
+test.each([
+  ["embedded newline", `${valid.slice(0, 40)}\n${valid.slice(40, 85)}\n${valid.slice(85)}`],
+  ["embedded CRLF", `${valid.slice(0, 50)}\r\n${valid.slice(50, 95)}\r\n${valid.slice(95)}`],
+  ["spaces and tabs around and inside", `  ${valid.slice(0, 35)} \t ${valid.slice(35, 80)}  \n\t ${valid.slice(80)}  `],
+] as const)("parseInvite accepts wrapped links with %s", (_, wrapped) => {
+  expect(parseInvite(wrapped)).toEqual({ origin: "https://pair.example.com:443", code, sessionID })
+})
+
+test.each([
+  ["wrapped link with altered character", `${valid.slice(0, 40)}\n${valid.slice(40).replace("ses_room", "ses_other")}`],
+  ["wrapped link with trailing text", `${valid.slice(0, 40)}\r\n${valid.slice(40)}\n--- end invite link ---`],
+  ["wrapped link missing last character", `${valid.slice(0, 40)}\n${valid.slice(40, -1)}`],
+  ["whitespace only", " \t\r\n "],
+] as const)("parseInvite still rejects %s", (_, invalid) => {
+  expect(parseInvite(invalid)).toBeUndefined()
+})
+
+test.each([
+  ["newline", (raw: string) => `${raw.slice(0, 42)}\n${raw.slice(42, 88)}\n${raw.slice(88)}`],
+  ["CRLF", (raw: string) => `${raw.slice(0, 48)}\r\n${raw.slice(48)}`],
+  ["spaces and tabs", (raw: string) => ` ${raw.slice(0, 30)} \t ${raw.slice(30, 75)} \n ${raw.slice(75)} `],
+] as const)("/join accepts a wrapped invite with %s and connects to the room", async (_, wrap) => {
+  const requests: string[] = []
+  await using server = host((req) => {
+    const path = new URL(req.url).pathname
+    requests.push(path)
+    if (path === `/auth/connect/${code}`) return Response.json({ token: "fixture" })
+    if (path === `/api/session/${sessionID}`) return Response.json({ data: { id: sessionID } })
+    return new Response(null, { status: 404 })
+  })
+  const dir = mkdtempSync(join(tmpdir(), "join-wrap-"))
+  const prevPath = process.env.PATH
+  const prevState = process.env.XDG_STATE_HOME
+  try {
+    writeFileSync(
+      join(dir, "opencode"),
+      `#!/bin/sh
+[ "$OPENCODE_PASSWORD" = fixture ] || exit 2
+printf '%s\\n' "$@" > "$PATH/args"
+`,
+      { mode: 0o700 },
+    )
+    process.env.PATH = dir
+    process.env.XDG_STATE_HOME = dir
+    const term = terminal(true)
+    await term.run(wrap(link(server.url.origin)))
+    expect(term.errors).toEqual([])
+    expect(term.prompts).toHaveLength(1)
+    expect(term.prompts[0]).toContain(server.url.origin)
+    expect(requests).toEqual([`/auth/connect/${code}`, `/api/session/${sessionID}`])
+    expect(readFileSync(join(dir, "args"), "utf8").trim().split("\n")).toEqual([
+      "--server",
+      server.url.origin,
+      "--session",
+      sessionID,
+    ])
+  } finally {
+    process.env.PATH = prevPath
+    if (prevState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = prevState
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("/join rejects a wrapped invite whose checksum or contents are damaged", async () => {
+  const term = terminal(true)
+  await term.run(`${valid.slice(0, 42)}\n${valid.slice(42).replace("ses_room", "ses_other")}`)
+  expect(term.prompts).toEqual([])
+  expect(term.errors).toEqual(["Paste the complete invite link after /join."])
+})
+
 test("a public HTTP host needs a different invite", async () => {
   const term = terminal(false)
   await term.run(link("http://203.0.113.1:4096"))
