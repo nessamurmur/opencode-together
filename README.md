@@ -24,7 +24,7 @@ Run `/host` from your local project in the terminal or choose **Host a room** in
 
 To invite someone outside your network, install the Tailscale CLI, sign in to your own account, and [enable Funnel](https://tailscale.com/kb/1223/funnel#enable-funnel). The free plan works. Funnel is off by default. It makes the room server public on the internet. Choose **Share beyond my network** and confirm. The link contains the public HTTPS address, session ID, and a single-use code that expires in five minutes. It contains no guest credential. If the code expires or someone uses it first, open the host menu in the terminal or Desktop and choose **New guest invite**. In the terminal, **New guest invite** works for Funnel as well as the room's own tailnet, LAN, or local address; in Desktop, it is available while Funnel is on.
 
-In the terminal, closing the invite dialog moves you straight into the hosted temporary session. Run `/exit` to return to your local session while keeping the hosted room open; the Room area shows **You're not in this room yet** until you return or stop sharing. Run `/host` again to get a **New guest invite**, **Re-enter room**, open the room in another terminal (for you, the host, not an invite), **Turn off Funnel** to keep the session on this machine only, or **Stop sharing**. In Desktop, your current session stays open; choose **Host a room** again to copy your own pairing link for Desktop's **Add server** dialog, get a new Funnel invite, turn off Funnel, or stop sharing. **Stop sharing** closes Funnel, disconnects everyone, and discards the temporary session.
+In the terminal, closing the invite dialog moves you straight into the hosted temporary session. Run `/exit` to return to your local session while keeping the hosted room open; the Room area shows **You're not in this room yet** until you return or stop sharing. While the hosted room is open, `/invite` also creates a guest invite on that room's network (both inside the room and from your local session). Run `/host` again to get a **New guest invite**, **Re-enter room**, open the room in another terminal (for you, the host, not an invite), **Turn off Funnel** to keep the session on this machine only, or **Stop sharing**. In Desktop, your current session stays open; choose **Host a room** again to copy your own pairing link for Desktop's **Add server** dialog, get a new Funnel invite, turn off Funnel, or stop sharing. **Stop sharing** closes Funnel, disconnects everyone, and discards the temporary session.
 
 ### On a teammate's machine
 
@@ -61,7 +61,7 @@ Copy everything after the first `#` in the link. In **Settings**, open **Server*
 
 Invites prefer Tailscale. To choose a specific network, bind the server to its address when you start it. A loopback link works only on the host machine.
 
-Plain HTTP exposes the pairing code and guest credential to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or run `/invite --insecure` in the terminal. Public and unknown addresses require HTTPS.
+Plain HTTP exposes the pairing code and guest credential to anyone who can read the traffic. If you see a warning, check that you are on your tailnet or a trusted LAN. Then confirm **Copy link** in Desktop or **Confirm** in the terminal (or run `/invite --insecure` to skip the prompt). Public and unknown addresses require HTTPS.
 
 ### Names, roster and chat
 

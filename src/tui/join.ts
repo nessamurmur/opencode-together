@@ -71,7 +71,11 @@ async function pairSession({ origin, code, sessionID }: InviteLink): Promise<Pai
 export async function openRoom(
   renderer: RoomRenderer,
   link: InviteLink,
-  options: { readonly spawn?: SpawnRoom; readonly namespace?: string } = {},
+  options: {
+    readonly spawn?: SpawnRoom
+    readonly namespace?: string
+    readonly env?: Readonly<Record<string, string | undefined>>
+  } = {},
 ): Promise<OpenRoomResult> {
   const spawn = options.spawn ?? ((command, opts) => Bun.spawn(command, opts))
   const paired = await pairSession(link).catch(() => ({ kind: "unreachable" }) as const)
@@ -88,6 +92,7 @@ export async function openRoom(
     const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {
       env: {
         ...process.env,
+        ...options.env,
         XDG_STATE_HOME: resolve(state, "opencode-together", room),
         OPENCODE_PASSWORD: paired.token,
       },

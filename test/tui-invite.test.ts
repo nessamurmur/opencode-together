@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseInvite } from "../src/invite-link.ts"
 import { BAD_PUBLIC_URL, type InviteInput, invite, LAN_WARNING, REFUSED } from "../src/tui/invite.ts"
+import { type InviteContext, runInvite } from "../src/tui/invite-command.ts"
 
 const input = {
   urls: ["https://pair.example.com:4096"],
@@ -87,8 +88,8 @@ test.each(["http://100.64.0.2:4096", "http://10.0.0.5:4096", "http://169.254.10.
     const urls = [url]
     const result = invite({ ...input, urls })
     expect(result.kind).toBe("lan")
-    expect(result.message).toContain(LAN_WARNING)
-    expect(result.message).toContain("/invite --insecure")
+    expect(result.message).toBe(LAN_WARNING)
+    expect(result.message).not.toContain("/invite --insecure")
     expect(result.message).not.toContain(input.code)
     expect(parseInvite(made({ urls, insecure: true }).line)?.origin).toBe(url)
   },
@@ -127,4 +128,144 @@ test.each([
   "http://010.0.0.1:4096",
 ])("invalid proxy %s fails without echoing the setting or falling back", (publicUrl) => {
   expect(invite({ ...input, publicUrl, insecure: true })).toEqual({ kind: "refused", message: BAD_PUBLIC_URL })
+})
+
+function inviteHarness(options: {
+  urls: readonly string[]
+  confirm?: boolean | undefined
+  route?: { readonly type: "home" } | { readonly type: "session"; readonly sessionID: string }
+  code?: string
+}) {
+  const confirms: { title: string; message: string }[] = []
+  const alerts: { title: string; message: string }[] = []
+  const toasts: { message: string; variant?: string }[] = []
+  const copied: string[] = []
+  const ctx: InviteContext = {
+    client: {
+      server: {
+        async info() {
+          return { urls: [...options.urls] } as never
+        },
+        async pair() {
+          return { code: options.code ?? input.code, expires_in: 300 } as never
+        },
+      },
+    },
+    renderer: {
+      copyToClipboardOSC52(text: string) {
+        copied.push(text)
+        return true
+      },
+    },
+    ui: {
+      dialog: {
+        async confirm(prompt) {
+          confirms.push({ title: prompt.title, message: prompt.message })
+          return options.confirm
+        },
+        async alert(prompt) {
+          alerts.push(prompt)
+        },
+        set() {},
+      },
+      router: {
+        current: () => options.route ?? { type: "session", sessionID: "ses_hosted" },
+      },
+      toast: {
+        show(toast) {
+          toasts.push(toast)
+        },
+      },
+    },
+  }
+  return { ctx, confirms, alerts, toasts, copied }
+}
+
+test("plain-HTTP /invite confirms with a dialog; confirming shows the link and declining shows and copies nothing", async () => {
+  const lanUrl = "http://192.168.1.20:41234"
+  const declined = inviteHarness({ urls: [lanUrl], confirm: false })
+  await runInvite(declined.ctx, { argv: ["opencode", "--server", lanUrl, "--session", "ses_hosted"], env: {} })
+  expect(declined.confirms).toEqual([{ title: "Trust this network?", message: LAN_WARNING }])
+  expect(declined.alerts).toEqual([])
+  expect(declined.copied).toEqual([])
+  expect(declined.toasts).toEqual([])
+
+  const escaped = inviteHarness({ urls: [lanUrl], confirm: undefined })
+  await runInvite(escaped.ctx, { argv: ["opencode", "--server", lanUrl, "--session", "ses_hosted"], env: {} })
+  expect(escaped.alerts).toEqual([])
+  expect(escaped.copied).toEqual([])
+
+  const confirmed = inviteHarness({ urls: [lanUrl], confirm: true })
+  await runInvite(confirmed.ctx, { argv: ["opencode", "--server", lanUrl, "--session", "ses_hosted"], env: {} })
+  expect(confirmed.confirms).toEqual([{ title: "Trust this network?", message: LAN_WARNING }])
+  expect(confirmed.copied).toHaveLength(1)
+  expect(parseInvite(confirmed.copied[0])).toEqual({ origin: lanUrl, code: input.code, sessionID: "ses_hosted" })
+  expect(confirmed.alerts).toHaveLength(1)
+  expect(confirmed.alerts[0].title).toBe("Invite a teammate")
+  expect(confirmed.alerts[0].message).toContain(confirmed.copied[0])
+  expect(confirmed.alerts[0].message).not.toContain("only on this machine")
+})
+
+test("/invite --insecure skips the confirmation dialog as a shortcut", async () => {
+  const lanUrl = "http://192.168.1.20:41234"
+  const harness = inviteHarness({ urls: [lanUrl], confirm: false })
+  await runInvite(harness.ctx, {
+    insecure: true,
+    argv: ["opencode", "--server", lanUrl, "--session", "ses_hosted"],
+    env: {},
+  })
+  expect(harness.confirms).toEqual([])
+  expect(harness.copied).toHaveLength(1)
+  expect(parseInvite(harness.copied[0])?.origin).toBe(lanUrl)
+  expect(harness.alerts).toHaveLength(1)
+})
+
+test("/invite inside a hosted room reuses the room's network via advertised URLs, --server, or Funnel public URL", async () => {
+  const lanUrl = "http://192.168.1.25:45123"
+  // Even if server.info() only reports loopback, --server carries the hosted LAN origin.
+  const viaServerArg = inviteHarness({ urls: ["http://127.0.0.1:45123"], confirm: true })
+  await runInvite(viaServerArg.ctx, {
+    argv: ["opencode", "--server", lanUrl, "--session", "ses_hosted"],
+    env: {},
+  })
+  expect(parseInvite(viaServerArg.copied[0])?.origin).toBe(lanUrl)
+  expect(viaServerArg.alerts[0].message).not.toContain("only on this machine")
+
+  // Inside a Funnel-hosted room, OPENCODE_TOGETHER_PUBLIC_URL gives the HTTPS Funnel link without a LAN prompt.
+  const funnelUrl = "https://host.example.ts.net"
+  const funnel = inviteHarness({ urls: ["http://127.0.0.1:45123"], confirm: false })
+  await runInvite(funnel.ctx, {
+    argv: ["opencode", "--server", "http://127.0.0.1:45123", "--session", "ses_hosted"],
+    env: { OPENCODE_TOGETHER_PUBLIC_URL: funnelUrl },
+  })
+  expect(funnel.confirms).toEqual([])
+  expect(parseInvite(funnel.copied[0])?.origin).toBe(`${funnelUrl}:443`)
+  expect(funnel.alerts[0].message).not.toContain("only on this machine")
+
+  // Inside a local-only hosted room, loopback is kept with the local-only notice.
+  const local = inviteHarness({ urls: ["http://127.0.0.1:45123"], confirm: false })
+  await runInvite(local.ctx, {
+    argv: ["opencode", "--server", "http://127.0.0.1:45123", "--session", "ses_hosted"],
+    env: {},
+  })
+  expect(local.confirms).toEqual([])
+  expect(parseInvite(local.copied[0])?.origin).toBe("http://127.0.0.1:45123")
+  expect(local.alerts[0].message).toContain("only on this machine")
+})
+
+test("/invite without a hosted room keeps existing behavior on local sessions and home screen", async () => {
+  const local = inviteHarness({ urls: ["http://127.0.0.1:4096"], route: { type: "session", sessionID: "ses_local" } })
+  await runInvite(local.ctx, { argv: ["opencode"], env: {} })
+  expect(local.confirms).toEqual([])
+  expect(parseInvite(local.copied[0])).toEqual({
+    origin: "http://127.0.0.1:4096",
+    code: input.code,
+    sessionID: "ses_local",
+  })
+  expect(local.alerts[0].message).toContain("only on this machine")
+
+  const home = inviteHarness({ urls: ["http://127.0.0.1:4096"], route: { type: "home" } })
+  await runInvite(home.ctx, { argv: ["opencode"], env: {} })
+  expect(home.copied).toEqual([])
+  expect(home.alerts[0].message).toContain("Open a session before you invite someone.")
 })

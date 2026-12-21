@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "solid-js"
+import { funnelLabel } from "../src/funnel.ts"
 import { networks, startHost, warning } from "../src/host.ts"
-import { inviteLink } from "../src/invite-link.ts"
+import { inviteLink, parseInvite } from "../src/invite-link.ts"
 import {
   HOST_SELF_JOIN_NOTE,
   type HostChoice,
@@ -12,6 +13,7 @@ import {
   hostMenuOptions,
   registerHost,
 } from "../src/tui/host.tsx"
+import { type HostedInviteResult, type InviteContext, runInvite } from "../src/tui/invite-command.ts"
 import { openRoom, type SpawnRoom } from "../src/tui/join.ts"
 
 test("carrier-grade NAT alone does not identify a tailnet", () => {
@@ -162,7 +164,12 @@ function hostHarness(options: {
   const toasts: { message: string; variant?: string }[] = []
   const copied: string[] = []
   const ctx = {
-    client: { server: { info: () => ({ urls: [loopback] }) } },
+    client: {
+      server: {
+        info: () => ({ urls: [loopback] }),
+        pair: async () => ({ code: "A".repeat(22), expires_in: 300 }),
+      },
+    },
     keymap: {
       layer(factory: () => { commands: { run: typeof run }[] }) {
         run = factory().commands[0].run
@@ -186,6 +193,7 @@ function hostHarness(options: {
         },
         set() {},
       },
+      router: { current: () => ({ type: "session" as const, sessionID: "ses_local" }) },
       toast: {
         show(toast: { message: string; variant?: string }) {
           toasts.push(toast)
@@ -209,15 +217,32 @@ function hostHarness(options: {
 
   let dispose!: () => void
   let notInHostedRoom!: () => boolean
+  let inviteHosted!: (insecure?: boolean) => Promise<HostedInviteResult>
   createRoot((stop) => {
     dispose = stop
-    notInHostedRoom = registerHost(ctx, {
+    const host = registerHost(ctx, {
       choices: () => [...options.choices],
       start: options.start,
       spawn: options.spawn,
-    }).notInHostedRoom
+    })
+    notInHostedRoom = host.notInHostedRoom
+    inviteHosted = host.inviteHosted
   })
-  return { run, dispose, notInHostedRoom, events, alerts, menus, confirmPrompts, toasts, copied }
+  const runSlashInvite = (insecure = false) =>
+    runInvite(ctx as unknown as InviteContext, { insecure, hostedInvite: inviteHosted, argv: ["opencode"], env: {} })
+  return {
+    run,
+    runSlashInvite,
+    dispose,
+    notInHostedRoom,
+    inviteHosted,
+    events,
+    alerts,
+    menus,
+    confirmPrompts,
+    toasts,
+    copied,
+  }
 }
 
 test("hosting shows the invite, enters the room, keeps it alive on /exit, re-enters, and stops on cleanup", async () => {
@@ -463,6 +488,163 @@ test("guest invite works for LAN without double-prompting, and enforces LAN trus
     expect(guardHarness.alerts.at(-1)?.message).toContain("http://192.168.1.20:4096")
   } finally {
     guardHarness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("/invite from the host's local session reuses the hosted LAN network and falls back after stop", async () => {
+  const fixture = pairingFixture()
+  const lanChoice: HostChoice = { kind: "LAN", address: "192.168.1.20" }
+  const lanOrigin = "http://192.168.1.20:4096"
+  let pairCount = 0
+  const lanRoom: HostedRoom = {
+    line: fixture.makeLink(lanOrigin),
+    inviteGuest: async () => {
+      throw new Error("Funnel is off")
+    },
+    pair: async () => {
+      pairCount++
+      return pairCount === 1 ? fixture.makeLink() : fixture.makeLink(lanOrigin)
+    },
+    funnel: undefined,
+    stop: async () => {},
+  }
+  const spawnedEnv: (string | undefined)[] = []
+  const harness = hostHarness({
+    choices: [lanChoice],
+    selects: [lanChoice, "stop"],
+    confirms: [true],
+    start: async () => lanRoom,
+    spawn: (_cmd, { env }) => {
+      spawnedEnv.push(env.OPENCODE_TOGETHER_PUBLIC_URL)
+      return { exited: Promise.resolve(0), signalCode: null }
+    },
+  })
+  try {
+    await harness.run()
+    expect(spawnedEnv).toEqual([undefined])
+    // Back on the local loopback session after /exit: /invite must invite into the hosted LAN room.
+    await harness.runSlashInvite()
+    expect(harness.confirmPrompts).toHaveLength(1)
+    expect(harness.alerts.at(-1)?.title).toBe("Invite a teammate")
+    expect(harness.alerts.at(-1)?.message).not.toContain("only on this machine")
+    expect(parseInvite(harness.copied.at(-1) ?? "")).toEqual({
+      origin: lanOrigin,
+      code: expect.any(String),
+      sessionID: fixture.sessionID,
+    })
+
+    // After Stop sharing, /invite falls back to the local session's loopback server.
+    await harness.run()
+    await harness.runSlashInvite()
+    expect(parseInvite(harness.copied.at(-1) ?? "")).toEqual({
+      origin: loopback,
+      code: "A".repeat(22),
+      sessionID: "ses_local",
+    })
+    expect(harness.alerts.at(-1)?.message).toContain("only on this machine")
+  } finally {
+    harness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("/invite from the host's local session reuses Funnel HTTPS while on and loopback after turning Funnel off", async () => {
+  const fixture = pairingFixture()
+  const funnelChoice: HostChoice = { kind: funnelLabel, address: "127.0.0.1" }
+  const funnelOrigin = "https://host.example.ts.net"
+  let funnelOn = true
+  const room: HostedRoom = {
+    line: fixture.makeLink(`${funnelOrigin}:443`),
+    inviteGuest: async () => fixture.makeLink(`${funnelOrigin}:443`),
+    pair: async () => fixture.makeLink(),
+    get funnel() {
+      return funnelOn
+        ? {
+            origin: funnelOrigin,
+            closed: new Promise<void>(() => {}),
+            stop: async () => {
+              funnelOn = false
+            },
+          }
+        : undefined
+    },
+    stop: async () => {},
+  }
+  const spawnedPublicUrls: (string | undefined)[] = []
+  const harness = hostHarness({
+    choices: [funnelChoice],
+    selects: [funnelChoice, "off", "enter"],
+    confirms: [true],
+    start: async () => room,
+    spawn: (_cmd, { env }) => {
+      spawnedPublicUrls.push(env.OPENCODE_TOGETHER_PUBLIC_URL)
+      return { exited: Promise.resolve(0), signalCode: null }
+    },
+  })
+  try {
+    await harness.run()
+    expect(spawnedPublicUrls).toEqual([funnelOrigin])
+    // While Funnel is on, /invite from local session produces the Funnel HTTPS link.
+    await harness.runSlashInvite()
+    expect(parseInvite(harness.copied.at(-1) ?? "")?.origin).toBe(`${funnelOrigin}:443`)
+    expect(harness.alerts.at(-1)?.message).not.toContain("only on this machine")
+
+    // Turn off Funnel -> /invite from local session produces the room's loopback link.
+    await harness.run()
+    await harness.runSlashInvite()
+    expect(parseInvite(harness.copied.at(-1) ?? "")?.origin).toBe(fixture.server.url.origin)
+    expect(harness.alerts.at(-1)?.message).toContain("only on this machine")
+
+    // Re-entering after Funnel is off clears OPENCODE_TOGETHER_PUBLIC_URL in the child process.
+    await harness.run()
+    expect(spawnedPublicUrls).toEqual([funnelOrigin, undefined])
+  } finally {
+    harness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("/invite from the host's local session enforces LAN trust when unconfirmed and copies nothing on decline", async () => {
+  const fixture = pairingFixture()
+  const tailnetChoice: HostChoice = { kind: "Tailnet", address: "100.64.0.5" }
+  const lanOrigin = "http://192.168.1.20:4096"
+  let pairs = 0
+  const room: HostedRoom = {
+    line: fixture.makeLink("http://100.64.0.5:4096"),
+    inviteGuest: async () => {
+      throw new Error("Funnel is off")
+    },
+    pair: async () => {
+      pairs++
+      return pairs === 1 ? fixture.makeLink() : fixture.makeLink(lanOrigin)
+    },
+    funnel: undefined,
+    stop: async () => {},
+  }
+  const harness = hostHarness({
+    choices: [tailnetChoice],
+    selects: [tailnetChoice],
+    confirms: [false, true],
+    start: async () => room,
+    spawn: () => ({ exited: Promise.resolve(0), signalCode: null }),
+  })
+  try {
+    await harness.run()
+    const alertsBefore = harness.alerts.length
+    const copiedBefore = harness.copied.length
+    // Declining LAN trust produces no alert, copies nothing, and does not fall through to loopback.
+    await harness.runSlashInvite()
+    expect(harness.confirmPrompts).toEqual([{ title: "Trust this LAN?", message: warning }])
+    expect(harness.alerts.length).toBe(alertsBefore)
+    expect(harness.copied.length).toBe(copiedBefore)
+
+    // Confirming LAN trust produces the LAN invite link.
+    await harness.runSlashInvite()
+    expect(harness.alerts.at(-1)?.title).toBe("Invite a teammate")
+    expect(parseInvite(harness.copied.at(-1) ?? "")?.origin).toBe(lanOrigin)
+  } finally {
+    harness.dispose()
     fixture.server.stop(true)
   }
 })

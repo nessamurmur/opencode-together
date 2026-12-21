@@ -5,10 +5,10 @@ import type { ChatEvent, PresenceEvent, RoomKey, SummaryEvent } from "../rpc.ts"
 import { Together } from "../rpc.ts"
 import { createChat } from "./chat.tsx"
 import { registerHost } from "./host.tsx"
-import { invite } from "./invite.ts"
+import { runInvite } from "./invite-command.ts"
 import { joinCommand } from "./join.ts"
 import { createRoster, Roster } from "./roster.tsx"
-import { openSeat, rpcMessage, type Seat } from "./seat.ts"
+import { openSeat, type Seat } from "./seat.ts"
 import { createSummary } from "./summary.tsx"
 import type { View } from "./view.ts"
 
@@ -53,33 +53,6 @@ export default Plugin.define({
     const onView = (next: View) => {
       chat.trackUnread(next)
       setView(next)
-    }
-
-    const sendInvite = async (insecure: boolean) => {
-      const route = ctx.ui.router.current()
-      try {
-        const [info, pairing] = await Promise.all([ctx.client.server.info(), ctx.client.server.pair()])
-        const made = invite({
-          urls: info.urls,
-          publicUrl: process.env.OPENCODE_TOGETHER_PUBLIC_URL,
-          code: pairing.code,
-          expiresInSeconds: pairing.expires_in,
-          sessionID: route.type === "session" ? route.sessionID : undefined,
-          insecure,
-        })
-        // The line wraps in the dialog, and a wrapped copy can paste as several commands.
-        const copied = made.kind === "line" && ctx.renderer.copyToClipboardOSC52(made.line)
-        const closed = ctx.ui.dialog.alert({
-          title: "Invite a teammate",
-          message: copied
-            ? `${made.message}\n\nThe line is also on your clipboard, if your terminal allows that.`
-            : made.message,
-        })
-        ctx.ui.dialog.set({ size: "xlarge" })
-        await closed
-      } catch (error) {
-        ctx.ui.toast.show({ message: rpcMessage(error), variant: "error" })
-      }
     }
 
     ctx.ui.slot({
@@ -157,7 +130,8 @@ export default Plugin.define({
               group: "Room",
               palette: true,
               slash: { name: "invite", arguments: true },
-              run: (input) => void sendInvite(input?.trim() === "--insecure"),
+              run: (input) =>
+                void runInvite(ctx, { insecure: input?.trim() === "--insecure", hostedInvite: host.inviteHosted }),
             },
             joinCommand(ctx),
             {
