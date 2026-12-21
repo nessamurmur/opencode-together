@@ -11,7 +11,7 @@ const { insert, testRender, useRenderer } = await import("@opentui/solid")
 const { createSignal } = await import("solid-js")
 // Babel installs its own stack formatter when compiling JSX. Restore Bun's for Hegel's call-site lookup.
 const { prepareStackTrace, stackTraceLimit } = Error
-const { registerPrompt } = await import("../src/tui/prompt.tsx")
+const { registerPrompt, registerSlashEnter } = await import("../src/tui/prompt.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
 const person = (name: string, i: number): Member => ({ ...PALETTE[i], name, initial: name[0], memberID: String(i) })
@@ -291,4 +291,83 @@ test("a room send that lands after focus leaves the prompt does not clear it", a
   await screen.flush()
   expect(prompt.sent).toEqual(["Devon, you're back"])
   expect(prompt.dispatched).toEqual([])
+})
+
+test("slash Enter and the roommate guard cooperate on the same prompt", async () => {
+  const sessionID = crypto.randomUUID()
+  const [view, setView] = createSignal<View>(joined(sessionID))
+  const dispatched: [string, string | undefined][] = []
+  const asked: string[] = []
+  const layers: (() => Layer & { mode?: string; priority?: number })[] = []
+  let field: TextareaRenderable | undefined
+
+  const render = () => {
+    const renderer = useRenderer()
+    let claim: { render: (input: { sessionID: string }) => unknown } | undefined
+    const ctx = {
+      renderer,
+      themeMode: "dark",
+      theme: { text: { base: "#ffffff", muted: "#aaaaaa", action: { primary: { base: "#ffffff" } } } },
+      keymap: {
+        layer: (factory: () => Layer) => layers.push(factory),
+        dispatch: (id: string, input?: string) => dispatched.push([id, input]),
+      },
+      ui: {
+        slot: (next: typeof claim) => {
+          claim = next
+        },
+        dialog: {
+          select: async ({ title }: { title: string }) => {
+            asked.push(title)
+            return undefined
+          },
+        },
+      },
+    } as unknown as Plugin.Context
+    registerPrompt(ctx, view, async () => true)
+    registerSlashEnter(ctx, [{ id: "together.chat", name: "chat" }])
+    const pane = new BoxRenderable(renderer, { id: "session-pane", width: "100%", height: "100%" })
+    const top = new BoxRenderable(renderer, {})
+    insert(top, claim?.render({ sessionID }))
+    pane.add(top)
+    field = new TextareaRenderable(renderer, { height: 1 })
+    pane.add(field)
+    return pane
+  }
+
+  await using screen = await testRender(render, { width: 120, height: 8 })
+  setView(joined(sessionID))
+  field?.focus()
+  await screen.flush()
+
+  const pressEnter = () => {
+    const active = layers
+      .map((factory) => factory())
+      .filter((layer) => layer.enabled !== false)
+      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    for (const layer of active) {
+      const enter = layer.commands?.find((command) => command.bind === "return")
+      if (enter && enter.run() !== false) return
+    }
+  }
+
+  Object.assign(field ?? {}, { traits: { role: "prompt", capture: ["submit"] } })
+  field?.setText("/chat")
+  await screen.flush()
+  pressEnter()
+  expect(dispatched).toEqual([
+    ["prompt.autocomplete.hide", undefined],
+    ["prompt.clear", undefined],
+    ["together.chat", ""],
+  ])
+  expect(asked).toEqual([])
+
+  dispatched.length = 0
+  Object.assign(field ?? {}, { traits: { role: "prompt", capture: ["tab"] } })
+  field?.setText("Devon, hi")
+  await screen.flush()
+  pressEnter()
+  await screen.flush()
+  expect(dispatched).toEqual([])
+  expect(asked).toEqual(["This goes to the agent, not Devon"])
 })
