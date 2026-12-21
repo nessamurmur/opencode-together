@@ -96,17 +96,17 @@ export async function startHost(
     const { url } = JSON.parse(ready)
     if (typeof url !== "string" || !url.startsWith(`http://${address}:`) || new URL(url).origin !== url)
       throw new Error("Unexpected server address")
-    const post = async (path: string) => {
+    const post = async (path: string, body: Record<string, unknown> = {}) => {
       const response = await fetch(`${url}/api/${path}`, {
         method: "POST",
         headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
-        body: "{}",
+        body: JSON.stringify(body),
         redirect: "error",
       })
       if (!response.ok) throw new Error("Could not host a room")
       return response.json()
     }
-    const { data } = (await post("session")) as { data: { id: string } }
+    const { data } = (await post("session", { title: "Hosted room" })) as { data: { id: string } }
     if (sharePublicly) {
       funnel = await openFunnel(new URL(url).port)
       funnel.closed.then(() => {

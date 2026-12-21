@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "solid-js"
 import { funnelLabel } from "../src/funnel.ts"
@@ -646,6 +649,104 @@ test("/invite from the host's local session enforces LAN trust when unconfirmed 
     expect(harness.alerts.at(-1)?.title).toBe("Invite a teammate")
     expect(parseInvite(harness.copied.at(-1) ?? "")?.origin).toBe(lanOrigin)
   } finally {
+    harness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("startHost creates the hosted session titled Hosted room and works when the server omits title", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-start-"))
+  const logPath = join(dir, "requests.jsonl")
+  const fakeCli = join(dir, "fake-opencode")
+  const pairCode = "A".repeat(22)
+  writeFileSync(
+    fakeCli,
+    `#!${process.execPath}
+import { appendFileSync } from "node:fs"
+const expectedAuth = \`Basic \${btoa(\`opencode:\${process.env.OPENCODE_PASSWORD}\`)}\`
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(req) {
+    if (req.headers.get("authorization") !== expectedAuth) return new Response(null, { status: 401 })
+    const path = new URL(req.url).pathname
+    const body = await req.json()
+    appendFileSync(${JSON.stringify(logPath)}, \`\${JSON.stringify({ method: req.method, path, body })}\\n\`)
+    if (req.method === "POST" && path === "/api/session") return Response.json({ data: { id: "ses_hosted" } })
+    if (req.method === "POST" && path === "/api/pair") return Response.json({ code: "${pairCode}" })
+    return new Response(null, { status: 404 })
+  },
+})
+process.stdout.write(\`\${JSON.stringify({ url: server.url.origin })}\\n\`)
+process.stdin.resume()
+process.stdin.once("end", () => {
+  server.stop(true)
+  process.exit(0)
+})
+`,
+    { mode: 0o700 },
+  )
+  let room: HostedRoom | undefined
+  try {
+    room = await startHost("127.0.0.1", dir, [fakeCli])
+    const parsed = parseInvite(room.line)
+    expect(parsed?.sessionID).toBe("ses_hosted")
+    expect(parsed?.code).toBe(pairCode)
+    const recorded = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    expect(recorded).toEqual([
+      { method: "POST", path: "/api/session", body: { title: "Hosted room" } },
+      { method: "POST", path: "/api/pair", body: {} },
+    ])
+  } finally {
+    await room?.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("entering and re-entering a hosted room labels an unnamed host Host unless configured", async () => {
+  const fixture = pairingFixture()
+  const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
+  const prevName = process.env.OPENCODE_TOGETHER_NAME
+  const names: (string | undefined)[] = []
+  const labels: (string | undefined)[] = []
+  const room: HostedRoom = {
+    line: fixture.makeLink(),
+    inviteGuest: async () => fixture.makeLink(),
+    pair: async () => fixture.makeLink(),
+    funnel: undefined,
+    stop: async () => {},
+  }
+  const harness = hostHarness({
+    choices: [localChoice],
+    selects: [localChoice, "enter", "enter"],
+    start: async () => room,
+    spawn: (_cmd, { env }) => {
+      names.push(env.OPENCODE_TOGETHER_NAME)
+      labels.push(env.OPENCODE_TOGETHER_HOST_LABEL)
+      return { exited: Promise.resolve(0), signalCode: null }
+    },
+  })
+  try {
+    delete process.env.OPENCODE_TOGETHER_NAME
+    await harness.run()
+    expect(process.env.OPENCODE_TOGETHER_NAME).toBeUndefined()
+
+    process.env.OPENCODE_TOGETHER_NAME = "   "
+    await harness.run()
+    expect(process.env.OPENCODE_TOGETHER_NAME).toBe("   ")
+
+    process.env.OPENCODE_TOGETHER_NAME = "Alice"
+    await harness.run()
+    expect(process.env.OPENCODE_TOGETHER_NAME).toBe("Alice")
+
+    expect(names).toEqual([undefined, "   ", "Alice"])
+    expect(labels).toEqual(["Host", "Host", undefined])
+  } finally {
+    if (prevName === undefined) delete process.env.OPENCODE_TOGETHER_NAME
+    else process.env.OPENCODE_TOGETHER_NAME = prevName
     harness.dispose()
     fixture.server.stop(true)
   }

@@ -1062,18 +1062,18 @@ async function startHost(address, directory, [cli, ...args] = ["opencode"], shar
     const { url } = JSON.parse(ready);
     if (typeof url !== "string" || !url.startsWith(`http://${address}:`) || new URL(url).origin !== url)
       throw new Error("Unexpected server address");
-    const post = async (path) => {
+    const post = async (path, body = {}) => {
       const response = await fetch(`${url}/api/${path}`, {
         method: "POST",
         headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
-        body: "{}",
+        body: JSON.stringify(body),
         redirect: "error"
       });
       if (!response.ok)
         throw new Error("Could not host a room");
       return response.json();
     };
-    const { data } = await post("session");
+    const { data } = await post("session", { title: "Hosted room" });
     if (sharePublicly) {
       funnel = await openFunnel(new URL(url).port);
       funnel.closed.then(() => {
