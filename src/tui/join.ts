@@ -6,40 +6,54 @@ import { type InviteLink, parseInvite } from "../invite-link.ts"
 import { classify } from "./address.ts"
 import { LAN_WARNING } from "./invite.ts"
 
+export type SpawnRoom = (
+  command: [string, ...string[]],
+  options: {
+    env: Record<string, string | undefined>
+    stdin: "inherit"
+    stdout: "inherit"
+    stderr: "inherit"
+  },
+) => { readonly exited: Promise<number>; readonly signalCode: string | number | null }
+
+export type RoomRenderer = Pick<Plugin.Context["renderer"], "suspend" | "resume">
+
+export type OpenRoomResult = "ok" | "expired" | "missing" | "unreachable" | "start_failed"
+
 type JoinContext = {
-  renderer: Pick<Plugin.Context["renderer"], "suspend" | "resume">
+  renderer: RoomRenderer
   ui: {
     dialog: Pick<Plugin.Context["ui"]["dialog"], "confirm">
     toast: Plugin.Context["ui"]["toast"]
   }
 }
 
+type PairResult =
+  | { readonly kind: "ok"; readonly token: string }
+  | { readonly kind: "expired" | "missing" | "unreachable" }
+
 const CHECK_HOST = "Check the server address with the host and ask for a new invite."
 const MISSING = "Ask the host for a new invite to an open session."
 const START_FAILED = "Check that OpenCode is installed and ask the host for a new invite."
 
-async function join(ctx: JoinContext, { origin, code, sessionID }: InviteLink) {
-  const address = classify(origin)
-  if (address === "public" || address === "unknown") return "Ask the host for a tailnet, trusted LAN, or HTTPS invite."
+const JOIN_ERRORS: Record<Exclude<OpenRoomResult, "ok">, string> = {
+  expired: "This invite expired or was already used, so ask the host for a new one.",
+  missing: MISSING,
+  unreachable: CHECK_HOST,
+  start_failed: START_FAILED,
+}
 
-  const confirmed = await ctx.ui.dialog.confirm({
-    title: "Join this room?",
-    message: `Only join if you trust ${origin}.${address === "private" ? `\n\n${LAN_WARNING}` : ""}`,
-    label: { confirm: "Join" },
-  })
-  if (!confirmed) return
-
+async function pairSession({ origin, code, sessionID }: InviteLink): Promise<PairResult> {
   const signal = AbortSignal.timeout(15_000)
   const pairing = await fetch(`${origin}/auth/connect/${code}`, {
     headers: { accept: "application/json" },
     redirect: "error",
     signal,
   })
-  if (pairing.status === 401 || pairing.status === 403)
-    return "This invite expired or was already used, so ask the host for a new one."
-  if (!pairing.ok) return CHECK_HOST
+  if (pairing.status === 401 || pairing.status === 403) return { kind: "expired" }
+  if (!pairing.ok) return { kind: "unreachable" }
   const { token } = (await pairing.json()) as { token?: unknown }
-  if (typeof token !== "string" || !token.trim() || token.includes("\0")) return CHECK_HOST
+  if (typeof token !== "string" || !token.trim() || token.includes("\0")) return { kind: "unreachable" }
 
   // OpenCode can create a new session when --session names a missing one.
   const session = await fetch(`${origin}/api/session/${sessionID}`, {
@@ -47,32 +61,57 @@ async function join(ctx: JoinContext, { origin, code, sessionID }: InviteLink) {
     redirect: "error",
     signal,
   })
-  if (session.status === 404) return MISSING
-  if (!session.ok) return CHECK_HOST
+  if (session.status === 404) return { kind: "missing" }
+  if (!session.ok) return { kind: "unreachable" }
   const { data } = (await session.json()) as { data?: { id?: unknown } }
-  if (data?.id !== sessionID) return MISSING
+  if (data?.id !== sessionID) return { kind: "missing" }
+  return { kind: "ok", token }
+}
+
+export async function openRoom(
+  renderer: RoomRenderer,
+  link: InviteLink,
+  spawn: SpawnRoom = (command, options) => Bun.spawn(command, options),
+): Promise<OpenRoomResult> {
+  const paired = await pairSession(link).catch(() => ({ kind: "unreachable" }) as const)
+  if (paired.kind !== "ok") return paired.kind
 
   // Each TUI rewrites prompt history and stashed drafts from its own in-memory copy.
   const state = process.env.XDG_STATE_HOME || resolve(homedir(), ".local", "state")
-  const room = createHash("sha256").update(`${origin}/${sessionID}`).digest("hex")
+  const room = createHash("sha256").update(`${link.origin}/${link.sessionID}`).digest("hex")
   try {
-    await ctx.renderer.suspend()
-    const child = Bun.spawn(["opencode", "--server", origin, "--session", sessionID], {
+    await renderer.suspend()
+    const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {
       env: {
         ...process.env,
         XDG_STATE_HOME: resolve(state, "opencode-together", room),
-        OPENCODE_PASSWORD: token,
+        OPENCODE_PASSWORD: paired.token,
       },
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",
     })
-    if ((await child.exited) !== 0 && child.signalCode !== "SIGINT") return START_FAILED
+    return (await child.exited) !== 0 && child.signalCode !== "SIGINT" ? "start_failed" : "ok"
   } catch {
-    return START_FAILED
+    return "start_failed"
   } finally {
-    await ctx.renderer.resume()
+    await renderer.resume()
   }
+}
+
+async function join(ctx: JoinContext, link: InviteLink) {
+  const address = classify(link.origin)
+  if (address === "public" || address === "unknown") return "Ask the host for a tailnet, trusted LAN, or HTTPS invite."
+
+  const confirmed = await ctx.ui.dialog.confirm({
+    title: "Join this room?",
+    message: `Only join if you trust ${link.origin}.${address === "private" ? `\n\n${LAN_WARNING}` : ""}`,
+    label: { confirm: "Join" },
+  })
+  if (!confirmed) return
+
+  const result = await openRoom(ctx.renderer, link)
+  return result === "ok" ? undefined : JOIN_ERRORS[result]
 }
 
 const joining = new WeakSet<JoinContext["renderer"]>()

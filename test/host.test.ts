@@ -1,8 +1,18 @@
 import { expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createRoot } from "solid-js"
-import { networks, startHost } from "../src/host.ts"
-import { registerHost } from "../src/tui/host.tsx"
+import { networks, startHost, warning } from "../src/host.ts"
+import { inviteLink } from "../src/invite-link.ts"
+import {
+  HOST_SELF_JOIN_NOTE,
+  type HostChoice,
+  type HostDeps,
+  type HostedRoom,
+  type HostMenuOption,
+  hostMenuOptions,
+  registerHost,
+} from "../src/tui/host.tsx"
+import type { SpawnRoom } from "../src/tui/join.ts"
 
 test("carrier-grade NAT alone does not identify a tailnet", () => {
   const v4 = { address: "100.64.0.1", family: "IPv4", internal: false }
@@ -76,4 +86,365 @@ test("declining the LAN warning returns without hosting or copying anything", as
     "picker",
     expect.stringMatching(/trusted LAN.*unencrypted.*full server access/),
   ])
+})
+
+test.each([
+  { funnel: false, networkKind: "Tailnet", expectedDesc: "Tailnet link", hasFunnelOff: false },
+  { funnel: false, networkKind: "LAN", expectedDesc: "LAN link", hasFunnelOff: false },
+  { funnel: false, networkKind: "This machine only", expectedDesc: "This machine only", hasFunnelOff: false },
+  { funnel: true, networkKind: "Funnel", expectedDesc: "Public Funnel link", hasFunnelOff: true },
+] as const)(
+  "host menu puts guest invite first and separates host self-join ($networkKind, funnel=$funnel)",
+  ({ funnel, networkKind, expectedDesc, hasFunnelOff }) => {
+    const options = hostMenuOptions({ funnel, networkKind })
+    expect(options[0]).toEqual({
+      title: "New guest invite",
+      description: expectedDesc,
+      category: "Guests",
+      value: "invite",
+    })
+    const enter = options.find((item) => item.value === "enter")
+    const joinOther = options.find((item) => item.value === "join")
+    expect(enter?.description).toBe(HOST_SELF_JOIN_NOTE)
+    expect(joinOther?.description).toBe(HOST_SELF_JOIN_NOTE)
+    expect(enter?.category).not.toBe(options[0].category)
+    expect(joinOther?.category).not.toBe(options[0].category)
+    expect(options.some((item) => item.value === "off")).toBe(hasFunnelOff)
+    expect(options.at(-1)?.value).toBe("stop")
+  },
+)
+
+function pairingFixture(sessionID = "ses_hosted", status = 200) {
+  let seq = 0
+  const codes = new Set<string>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path.startsWith("/auth/connect/")) {
+        const code = path.slice("/auth/connect/".length)
+        if (status !== 200 || !codes.delete(code)) return new Response(null, { status: status === 200 ? 401 : status })
+        return Response.json({ token: "host-token" })
+      }
+      if (
+        path === `/api/session/${sessionID}` &&
+        req.headers.get("authorization") === `Basic ${btoa("opencode:host-token")}`
+      )
+        return Response.json({ data: { id: sessionID } })
+      return new Response(null, { status: 404 })
+    },
+  })
+  const makeLink = (origin = server.url.origin) => {
+    const code = `${String(++seq).padStart(4, "0")}${"A".repeat(18)}`
+    codes.add(code)
+    const line = inviteLink({ origin, code, sessionID })
+    if (!line) throw new Error("Invalid fixture link")
+    return line
+  }
+  return { server, makeLink, sessionID }
+}
+
+function hostHarness(options: {
+  choices: readonly HostChoice[]
+  selects: readonly unknown[]
+  confirms?: readonly (boolean | undefined)[]
+  start: NonNullable<HostDeps["start"]>
+  spawn?: SpawnRoom
+}) {
+  let run!: () => Promise<void>
+  const selects = [...options.selects]
+  const confirms = [...(options.confirms ?? [])]
+  const events: string[] = []
+  const alerts: { title: string; message: string }[] = []
+  const menus: { title: string; options: readonly HostMenuOption[] }[] = []
+  const confirmPrompts: { title: string; message: string }[] = []
+  const toasts: { message: string; variant?: string }[] = []
+  const copied: string[] = []
+  const ctx = {
+    client: { server: { info: () => ({ urls: [loopback] }) } },
+    keymap: {
+      layer(factory: () => { commands: { run: typeof run }[] }) {
+        run = factory().commands[0].run
+      },
+    },
+    ui: {
+      dialog: {
+        async select(input: { title: string; options: readonly HostMenuOption[] }) {
+          if (input.title === "Your temporary room") menus.push(input)
+          events.push(`select:${input.title}`)
+          return selects.shift()
+        },
+        async confirm(input: { title: string; message: string }) {
+          confirmPrompts.push(input)
+          events.push(`confirm:${input.title}`)
+          return confirms.shift()
+        },
+        async alert(input: { title: string; message: string }) {
+          alerts.push(input)
+          events.push(`alert:${input.title}`)
+        },
+        set() {},
+      },
+      toast: {
+        show(toast: { message: string; variant?: string }) {
+          toasts.push(toast)
+          events.push(`toast:${toast.variant ?? "info"}`)
+        },
+      },
+    },
+    renderer: {
+      copyToClipboardOSC52(text: string) {
+        copied.push(text)
+        return true
+      },
+      async suspend() {
+        events.push("suspend")
+      },
+      async resume() {
+        events.push("resume")
+      },
+    },
+  } as unknown as Plugin.Context
+
+  let dispose!: () => void
+  let notInHostedRoom!: () => boolean
+  createRoot((stop) => {
+    dispose = stop
+    notInHostedRoom = registerHost(ctx, {
+      choices: () => [...options.choices],
+      start: options.start,
+      spawn: options.spawn,
+    }).notInHostedRoom
+  })
+  return { run, dispose, notInHostedRoom, events, alerts, menus, confirmPrompts, toasts, copied }
+}
+
+test("hosting shows the invite, enters the room, keeps it alive on /exit, re-enters, and stops on cleanup", async () => {
+  const fixture = pairingFixture()
+  const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
+  let stopped = 0
+  const spawns: { command: string[]; password?: string; stateHome?: string; awayDuringSpawn: boolean }[] = []
+  let away!: () => boolean
+  const fakeSpawn: SpawnRoom = (command, { env }) => {
+    spawns.push({
+      command: [...command],
+      password: env.OPENCODE_PASSWORD,
+      stateHome: env.XDG_STATE_HOME,
+      awayDuringSpawn: away(),
+    })
+    return { exited: Promise.resolve(0), signalCode: null }
+  }
+  const room: HostedRoom = {
+    line: fixture.makeLink(),
+    inviteGuest: async () => {
+      throw new Error("Funnel is off")
+    },
+    pair: async () => fixture.makeLink(),
+    funnel: undefined,
+    stop: async () => {
+      stopped++
+    },
+  }
+  const harness = hostHarness({
+    choices: [localChoice],
+    selects: [localChoice, "enter", "join", "stop"],
+    start: async () => room,
+    spawn: fakeSpawn,
+  })
+  away = harness.notInHostedRoom
+
+  try {
+    expect(harness.notInHostedRoom()).toBe(false)
+    await harness.run()
+    expect(harness.alerts[0]?.title).toBe("Room hosted")
+    expect(harness.alerts[0]?.message).toContain(room.line)
+    expect(spawns).toHaveLength(1)
+    expect(spawns[0].command).toEqual([
+      "opencode",
+      "--server",
+      fixture.server.url.origin,
+      "--session",
+      fixture.sessionID,
+    ])
+    expect(spawns[0].password).toBe("host-token")
+    expect(spawns[0].stateHome).toContain("opencode-together")
+    expect(spawns[0].awayDuringSpawn).toBe(false)
+    expect(harness.events).toEqual(["select:Host a room", "alert:Room hosted", "suspend", "resume"])
+    expect(stopped).toBe(0)
+    expect(harness.notInHostedRoom()).toBe(true)
+
+    // Re-enter from the /host menu
+    await harness.run()
+    expect(spawns).toHaveLength(2)
+    expect(spawns[1].stateHome).toBe(spawns[0].stateHome)
+    expect(spawns[1].awayDuringSpawn).toBe(false)
+    expect(harness.menus[0].options[0].value).toBe("invite")
+    expect(stopped).toBe(0)
+    expect(harness.notInHostedRoom()).toBe(true)
+
+    // Self-join in another terminal clearly warns it is not an invite
+    await harness.run()
+    expect(harness.alerts.at(-1)?.message).toContain(HOST_SELF_JOIN_NOTE)
+
+    // Stop sharing clears the hosted room and away notice
+    await harness.run()
+    expect(stopped).toBe(1)
+    expect(harness.notInHostedRoom()).toBe(false)
+  } finally {
+    harness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("disposing the host process stops an active room left running after /exit", async () => {
+  const fixture = pairingFixture()
+  const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
+  let stopped = 0
+  const room: HostedRoom = {
+    line: fixture.makeLink(),
+    inviteGuest: async () => fixture.makeLink(),
+    pair: async () => fixture.makeLink(),
+    funnel: undefined,
+    stop: async () => {
+      stopped++
+    },
+  }
+  const harness = hostHarness({
+    choices: [localChoice],
+    selects: [localChoice],
+    start: async () => room,
+    spawn: () => ({ exited: Promise.resolve(0), signalCode: null }),
+  })
+  try {
+    await harness.run()
+    expect(stopped).toBe(0)
+    harness.dispose()
+    expect(stopped).toBe(1)
+  } finally {
+    fixture.server.stop(true)
+  }
+})
+
+test("pairing or spawn failure shows an error and leaves the host usable", async () => {
+  const fixture = pairingFixture("ses_hosted", 401)
+  const localChoice: HostChoice = { kind: "This machine only", address: "127.0.0.1" }
+  let pairFails = true
+  let stopped = 0
+  const room: HostedRoom = {
+    line: fixture.makeLink(),
+    inviteGuest: async () => fixture.makeLink(),
+    pair: async () => {
+      if (pairFails) throw new Error("pair failed")
+      return fixture.makeLink()
+    },
+    funnel: undefined,
+    stop: async () => {
+      stopped++
+    },
+  }
+  const harness = hostHarness({
+    choices: [localChoice],
+    selects: [localChoice, "enter", "stop"],
+    start: async () => room,
+    spawn: () => ({ exited: Promise.resolve(1), signalCode: null }),
+  })
+  try {
+    // 1) pair() rejects on initial entry: host is not stuck, room stays alive, away notice is shown
+    await harness.run()
+    expect(harness.toasts[0]?.variant).toBe("error")
+    expect(harness.events).not.toContain("suspend")
+    expect(harness.notInHostedRoom()).toBe(true)
+    expect(stopped).toBe(0)
+
+    // 2) Re-enter when pairing HTTP fails (401): error toast shown, still usable
+    pairFails = false
+    await harness.run()
+    expect(harness.toasts[1]?.variant).toBe("error")
+    expect(harness.notInHostedRoom()).toBe(true)
+
+    // 3) Host can still open /host and stop sharing
+    await harness.run()
+    expect(stopped).toBe(1)
+    expect(harness.notInHostedRoom()).toBe(false)
+  } finally {
+    harness.dispose()
+    fixture.server.stop(true)
+  }
+})
+
+test("guest invite works for LAN without double-prompting, and enforces LAN trust if unconfirmed", async () => {
+  const fixture = pairingFixture()
+  const lanChoice: HostChoice = { kind: "LAN", address: "192.168.1.20" }
+  const tailnetChoice: HostChoice = { kind: "Tailnet", address: "100.64.0.5" }
+  let pairCount = 0
+  const lanRoom: HostedRoom = {
+    line: fixture.makeLink("http://192.168.1.20:4096"),
+    inviteGuest: async () => {
+      throw new Error("Funnel is off")
+    },
+    pair: async () => {
+      pairCount++
+      // Use loopback for spawn entry, LAN for guest invite check
+      return pairCount === 1 ? fixture.makeLink() : fixture.makeLink("http://192.168.1.20:4096")
+    },
+    funnel: undefined,
+    stop: async () => {},
+  }
+  const lanHarness = hostHarness({
+    choices: [lanChoice],
+    selects: [lanChoice, "invite"],
+    confirms: [true],
+    start: async () => lanRoom,
+    spawn: () => ({ exited: Promise.resolve(0), signalCode: null }),
+  })
+  try {
+    await lanHarness.run()
+    expect(lanHarness.confirmPrompts).toEqual([{ title: "Trust this LAN?", message: warning }])
+    await lanHarness.run()
+    // Already confirmed LAN during /host, so re-sharing a LAN guest invite does not prompt again.
+    expect(lanHarness.confirmPrompts).toHaveLength(1)
+    expect(lanHarness.alerts.at(-1)?.title).toBe("New guest invite")
+    expect(lanHarness.alerts.at(-1)?.message).toContain("http://192.168.1.20:4096")
+  } finally {
+    lanHarness.dispose()
+  }
+
+  // Unconfirmed plain-HTTP LAN invite must be guarded by the same LAN trust confirmation.
+  let unconfirmedPairs = 0
+  const sneakyLanRoom: HostedRoom = {
+    line: fixture.makeLink("http://100.64.0.5:4096"),
+    inviteGuest: async () => {
+      throw new Error("Funnel is off")
+    },
+    pair: async () => {
+      unconfirmedPairs++
+      return unconfirmedPairs === 1 ? fixture.makeLink() : fixture.makeLink("http://192.168.1.20:4096")
+    },
+    funnel: undefined,
+    stop: async () => {},
+  }
+  const guardHarness = hostHarness({
+    choices: [tailnetChoice],
+    selects: [tailnetChoice, "invite", "invite"],
+    confirms: [false, true],
+    start: async () => sneakyLanRoom,
+    spawn: () => ({ exited: Promise.resolve(0), signalCode: null }),
+  })
+  try {
+    await guardHarness.run()
+    const copiedBefore = guardHarness.copied.length
+    // Declining LAN trust hands out nothing and copies nothing.
+    await guardHarness.run()
+    expect(guardHarness.confirmPrompts).toEqual([{ title: "Trust this LAN?", message: warning }])
+    expect(guardHarness.copied.length).toBe(copiedBefore)
+    expect(guardHarness.alerts.at(-1)?.title).toBe("Room hosted")
+    // Confirming LAN trust hands out the LAN guest invite.
+    await guardHarness.run()
+    expect(guardHarness.alerts.at(-1)?.title).toBe("New guest invite")
+    expect(guardHarness.alerts.at(-1)?.message).toContain("http://192.168.1.20:4096")
+  } finally {
+    guardHarness.dispose()
+    fixture.server.stop(true)
+  }
 })

@@ -11,12 +11,18 @@ const { createSignal, createEffect } = await import("solid-js")
 // Babel installs its own stack formatter when compiling JSX. Restore Bun's for Hegel's call-site lookup.
 const { prepareStackTrace, stackTraceLimit } = Error
 const { Chat } = await import("../src/tui/chat.tsx")
+const { createRoster, Roster } = await import("../src/tui/roster.tsx")
 Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
 const peers = [1, 2].map((i) => ({ ...PALETTE[i], name: "Sam", initial: "S", memberID: String(i) }))
 const me = { ...PALETTE[0], name: "Ada", initial: "A", memberID: "0" }
 
-function openChat(draft = { text: "" }, send = async () => true, summary?: { text: string; finish(): void }) {
+function openChat(
+  draft = { text: "" },
+  send = async () => true,
+  summary?: { text: string; finish(): void },
+  notInHostedRoom?: () => boolean,
+) {
   const sessionID = crypto.randomUUID()
   const events = new EventEmitter()
   const history: unknown[] = []
@@ -83,6 +89,7 @@ function openChat(draft = { text: "" }, send = async () => true, summary?: { tex
         writing: false,
         summarize() {},
         sessionID,
+        notInHostedRoom,
         view: () => ({
           status: "joined",
           room: sessionID,
@@ -360,4 +367,62 @@ test("changing tabs keeps a chat draft out of the summary and visible on return"
   chat.select("Chat")
   await screen.flush()
   expect(screen.captureCharFrame()).toContain("> Keep this in chat")
+})
+
+test("the sidebar Room section and Room panel show a not-in-room notice while hosting away", async () => {
+  const [away, setAway] = createSignal(false)
+  const chat = openChat(undefined, undefined, undefined, away)
+  await using panel = await testRender(chat.render, dimensions)
+  await panel.flush()
+  expect(panel.captureCharFrame()).not.toContain("You're not in this room yet")
+
+  setAway(true)
+  await panel.flush()
+  expect(panel.captureCharFrame()).toContain("You're not in this room yet")
+
+  const sessionID = crypto.randomUUID()
+  const alerts: string[] = []
+  const ctx = {
+    themeMode: "dark",
+    theme: {
+      text: {
+        base: "#ffffff",
+        muted: "#aaaaaa",
+        action: { primary: { base: "#ffffff" } },
+      },
+      background: { base: "#000000", raised: { high: "#333333" } },
+      border: { base: "#444444" },
+    },
+    ui: {
+      dialog: {
+        async alert({ message }: { message: string }) {
+          alerts.push(message)
+        },
+      },
+      toast: { show() {} },
+    },
+  } as unknown as Plugin.Context
+
+  await using sidebar = await testRender(
+    () => Roster({ ctx, view: () => ({ status: "idle" }), sessionID, notInHostedRoom: away }),
+    { width: 42, height: 10 },
+  )
+  await sidebar.flush()
+  expect(sidebar.captureCharFrame()).toContain("Room")
+  expect(sidebar.captureCharFrame()).toContain("You're not in this room yet")
+
+  const { showRoom } = createRoster(
+    ctx,
+    () => ({ status: "joined", room: sessionID, me: me.memberID, members: [me], messages: [] }),
+    () => undefined,
+    away,
+  )
+  await showRoom("")
+  expect(alerts[0]).toContain("You're not in this room yet")
+
+  setAway(false)
+  await sidebar.flush()
+  await panel.flush()
+  expect(sidebar.captureCharFrame()).not.toContain("You're not in this room yet")
+  expect(panel.captureCharFrame()).not.toContain("You're not in this room yet")
 })

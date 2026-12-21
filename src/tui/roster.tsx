@@ -1,10 +1,15 @@
 import type { Plugin } from "@opencode/plugin/tui"
 import { type Accessor, createMemo, For, Show } from "solid-js"
 import type { Seat } from "./seat.ts"
-import { CONNECTING, NO_ROOM, plain } from "./shared.ts"
+import { accent, CONNECTING, NO_ROOM, NOT_IN_HOSTED_ROOM, plain } from "./shared.ts"
 import { pickName, rosterOrder, senderLabels, type View } from "./view.ts"
 
-export function createRoster(ctx: Plugin.Context, view: Accessor<View>, seat: Accessor<Seat | undefined>) {
+export function createRoster(
+  ctx: Plugin.Context,
+  view: Accessor<View>,
+  seat: Accessor<Seat | undefined>,
+  notInHostedRoom?: Accessor<boolean>,
+) {
   // Remembered for later joins in this run only: a name is not worth a file.
   let chosen: string | undefined
 
@@ -23,24 +28,30 @@ export function createRoster(ctx: Plugin.Context, view: Accessor<View>, seat: Ac
     }
     const current = view()
     const label = current.status === "joined" && senderLabels(current.members, current.me)
+    const body = label
+      ? rosterOrder(current)
+          .map((member) => label(member))
+          .join("\n")
+      : current.status === "connecting"
+        ? CONNECTING
+        : current.status === "failed"
+          ? current.reason
+          : NO_ROOM
     await ctx.ui.dialog.alert({
       title: "Room",
-      message: label
-        ? rosterOrder(current)
-            .map((member) => label(member))
-            .join("\n")
-        : current.status === "connecting"
-          ? CONNECTING
-          : current.status === "failed"
-            ? current.reason
-            : NO_ROOM,
+      message: notInHostedRoom?.() ? `${NOT_IN_HOSTED_ROOM}\n\n${body}` : body,
     })
   }
 
   return { name, showRoom }
 }
 
-export function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessionID: string }) {
+export function Roster(props: {
+  ctx: Plugin.Context
+  view: Accessor<View>
+  sessionID: string
+  notInHostedRoom?: Accessor<boolean>
+}) {
   const theme = props.ctx.theme
   const mine = createMemo(() => {
     const current = props.view()
@@ -66,11 +77,14 @@ export function Roster(props: { ctx: Plugin.Context; view: Accessor<View>; sessi
   )
 
   return (
-    <Show when={mine()}>
+    <Show when={mine() || props.notInHostedRoom?.()}>
       <box flexShrink={0}>
         <text fg={theme.text.base}>
           <b>Room</b>
         </text>
+        <Show when={props.notInHostedRoom?.()}>
+          <text fg={accent(props.ctx)}>{NOT_IN_HOSTED_ROOM}</text>
+        </Show>
         <Show when={mine()?.status === "connecting"}>
           <text fg={theme.text.muted}>{CONNECTING}</text>
         </Show>

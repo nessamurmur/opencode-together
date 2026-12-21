@@ -7,7 +7,7 @@ import { reportTitle } from "../chat.ts"
 import { Diff } from "./diff.tsx"
 import { Plan } from "./plan.tsx"
 import { rpcMessage, type Seat } from "./seat.ts"
-import { accent, CONNECTING, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
+import { accent, CONNECTING, muted, NO_ROOM, NOT_IN_HOSTED_ROOM, PANEL, plain, press } from "./shared.ts"
 import { type createSummary, type Draft, Summary } from "./summary.tsx"
 import { type RoomTab, type TabShortcut, Tabs, tabs } from "./tabs.tsx"
 import { chatLayout, roster, senderLabels, terminalLayout, unread, type View } from "./view.ts"
@@ -19,7 +19,12 @@ const drafts = new Map<string, string>()
 
 export const roomSeats = new WeakMap<Plugin.Context, Accessor<Pick<Seat, "snapshot"> | undefined>>()
 
-export function createChat(ctx: Plugin.Context, view: Accessor<View>, currentSeat: Accessor<Seat | undefined>) {
+export function createChat(
+  ctx: Plugin.Context,
+  view: Accessor<View>,
+  currentSeat: Accessor<Seat | undefined>,
+  notInHostedRoom?: Accessor<boolean>,
+) {
   roomSeats.set(ctx, currentSeat)
   const [tab, select] = createSignal<RoomTab>("Chat")
   const [shortcuts, setShortcuts] = createSignal<TabShortcut[]>()
@@ -112,6 +117,7 @@ export function createChat(ctx: Plugin.Context, view: Accessor<View>, currentSea
             summarize={sendSummary}
             view={view}
             sessionID={input.sessionID}
+            notInHostedRoom={notInHostedRoom}
             fullscreen={input.presentation === "fullscreen"}
             focused={input.focused}
             width={input.width}
@@ -144,6 +150,7 @@ export function Chat(props: {
   ctx: Plugin.Context
   view: Accessor<View>
   sessionID: string
+  notInHostedRoom?: Accessor<boolean>
   fullscreen: boolean
   focused: boolean
   width: number
@@ -412,6 +419,9 @@ export function Chat(props: {
           <text fg={accent(ctx)} ref={press(props.close)} content="[Back to session]" />
         </Show>
       </box>
+      <Show when={props.notInHostedRoom?.()}>
+        <text fg={accent(ctx)}>{NOT_IN_HOSTED_ROOM}</text>
+      </Show>
       <Tabs ctx={ctx} tab={tab} activate={activate} width={props.width} rows={rows} />
       <Show when={props.fullscreen && rows() >= 18}>
         <text fg={muted(ctx)} marginBottom={1} content="The window is narrow, so Room opens on its own screen." />

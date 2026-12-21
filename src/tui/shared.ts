@@ -4,6 +4,7 @@ import type { TextRenderable } from "@opentui/core"
 export const PANEL = "together.chat"
 export const CONNECTING = "Connecting to the room…"
 export const NO_ROOM = "Open a session to join its room."
+export const NOT_IN_HOSTED_ROOM = "You're not in this room yet"
 
 export const press = (action: () => void) => (text: TextRenderable) => {
   text.onMouseUp = action
