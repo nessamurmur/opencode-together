@@ -5,7 +5,7 @@ import { addressee, focusOf, labels, nameWarning } from "./aim.ts"
 import { accent, muted } from "./shared.ts"
 import type { View } from "./view.ts"
 
-type Field = Renderable & { readonly plainText: string }
+type Field = Renderable & { readonly plainText: string; readonly extmarks?: { getVirtual(): readonly unknown[] } }
 
 /**
  * Labels the agent prompt while its session is in a room, says where Enter goes, and stops a prompt that opens with a
@@ -19,10 +19,13 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
       const [field, setField] = createSignal<Field>()
       const [text, setText] = createSignal("")
       const [allowed, allow] = createSignal<string>()
+      const focusedPrompt = () => {
+        const node = ctx.renderer.currentFocusedRenderable
+        return node && focusOf(node) === "agent" && "plainText" in node ? (node as Field) : undefined
+      }
       // The prompt reports neither focus nor edits to plugins, and every keystroke draws a frame.
       const read = () => {
-        const node = ctx.renderer.currentFocusedRenderable
-        const prompt = node && focusOf(node) === "agent" && "plainText" in node ? (node as Field) : undefined
+        const prompt = focusedPrompt()
         setField(prompt)
         setText(prompt?.plainText ?? "")
       }
@@ -34,17 +37,20 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
         const v = view()
         return v.status !== "idle" && v.room === input.sessionID ? v : undefined
       })
-      const name = createMemo(() => {
+      const nameIn = (typed: string) => {
         const v = room()
-        return v?.status === "joined" && text() !== allowed() ? addressee(text(), v.members, v.me) : undefined
-      })
+        return v?.status === "joined" && typed !== allowed() ? addressee(typed, v.members, v.me) : undefined
+      }
+      const name = () => nameIn(text())
 
       const choose = async (who: string, prompt: Field) => {
         const typed = prompt.plainText
+        // Pastes, files and skills show as placeholders, so the room would get the placeholder, not the part.
+        const parts = !!prompt.extmarks?.getVirtual().length
         const choice = await ctx.ui.dialog.select({
           title: `This goes to the agent, not ${who}`,
           options: [
-            { title: "Send to the room instead", value: "room" },
+            ...(parts ? [] : [{ title: "Send to the room instead", value: "room" }]),
             { title: "Send to the agent anyway", value: "agent" },
             { title: "Keep editing", value: "edit" },
           ],
@@ -55,21 +61,23 @@ export function registerPrompt(ctx: Plugin.Context, view: Accessor<View>, send: 
             allow(typed)
             ctx.keymap.dispatch("prompt.submit")
           }
-          if (choice === "room" && (await send(typed.trim()))) ctx.keymap.dispatch("prompt.clear")
+          if (choice !== "room" || !(await send(typed.trim()))) return
+          if (!prompt.isDestroyed && prompt.plainText === typed) ctx.keymap.dispatch("prompt.clear")
         })
         ctx.renderer.requestRender()
       }
+      // Always on in a room: the last key and Enter can arrive in one burst, before a frame shows the new text.
       ctx.keymap.layer(() => ({
-        enabled: !!name(),
+        enabled: room()?.status === "joined",
         target: field,
         priority: 10,
         commands: [
           {
             bind: "return",
             run: () => {
-              const who = name()
-              const prompt = field()
-              if (!who || !prompt) return false
+              const prompt = focusedPrompt()
+              const who = prompt && nameIn(prompt.plainText)
+              if (!prompt || !who) return false
               void choose(who, prompt)
             },
           },

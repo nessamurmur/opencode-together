@@ -71,12 +71,13 @@ type Layer = {
   commands?: { bind?: string; run: (input?: string, event?: KeyEvent) => unknown }[]
 }
 
-function openPrompt(choice: string | undefined) {
+function openPrompt(choice: string | undefined, send: (text: string) => Promise<boolean> = async () => true) {
   const sessionID = crypto.randomUUID()
   const [view, setView] = createSignal<View>({ status: "connecting", room: sessionID })
   const sent: string[] = []
   const dispatched: string[] = []
   const asked: string[] = []
+  const offered: string[][] = []
   const layers: (() => Layer)[] = []
   const fields: { prompt?: TextareaRenderable; chat?: TextareaRenderable } = {}
   const render = () => {
@@ -95,16 +96,17 @@ function openPrompt(choice: string | undefined) {
           claim = next
         },
         dialog: {
-          select: async ({ title }: { title: string }) => {
+          select: async ({ title, options }: { title: string; options: { title: string }[] }) => {
             asked.push(title)
+            offered.push(options.map((option) => option.title))
             return choice
           },
         },
       },
     } as unknown as Plugin.Context
-    registerPrompt(ctx, view, async (text) => {
+    registerPrompt(ctx, view, (text) => {
       sent.push(text)
-      return true
+      return send(text)
     })
     const split = new BoxRenderable(renderer, { flexDirection: "row", width: "100%", height: "100%" })
     const pane = new BoxRenderable(renderer, { id: "session-pane", flexGrow: 1 })
@@ -124,7 +126,7 @@ function openPrompt(choice: string | undefined) {
     const made = layers.at(-1)?.()
     return { ...made, enter: made?.commands?.find((command) => command.bind === "return") }
   }
-  return { render, setView, sessionID, sent, dispatched, asked, fields, layer }
+  return { render, setView, sessionID, sent, dispatched, asked, offered, fields, layer }
 }
 
 const joined = (sessionID: string): View => ({
@@ -168,22 +170,66 @@ for (const [choice, sent, dispatched] of [
     prompt.fields.prompt?.focus()
     prompt.fields.prompt?.setText("Fix the tests")
     await screen.flush()
-    expect(prompt.layer().enabled).toBe(false)
+    const guard = prompt.layer()
+    expect(guard.enabled).toBe(true)
+    expect(guard.target?.()).toBe(prompt.fields.prompt)
+    expect(guard.enter?.run()).toBe(false)
 
     prompt.fields.prompt?.setText("  Devon, you're back  ")
     await screen.flush()
     expect(screen.captureCharFrame()).toContain("This starts with Devon's name, but Enter sends it to the agent.")
-    const guard = prompt.layer()
-    expect(guard.enabled).toBe(true)
-    expect(guard.target?.()).toBe(prompt.fields.prompt)
-
-    await guard.enter?.run()
+    expect(guard.enter?.run()).toBeUndefined()
     await screen.flush()
     await screen.flush()
     expect(prompt.asked).toEqual(["This goes to the agent, not Devon"])
+    expect(prompt.offered).toEqual([["Send to the room instead", "Send to the agent anyway", "Keep editing"]])
     expect(prompt.sent).toEqual([...sent])
     expect(prompt.dispatched).toEqual([...dispatched])
     // Once you choose the agent for this text, Enter stops asking.
-    expect(prompt.layer().enabled).toBe(choice !== "agent")
+    expect(prompt.layer().enter?.run()).toBe(choice === "agent" ? false : undefined)
   })
 }
+
+test("Enter right after the name is typed still asks, before any frame shows it", async () => {
+  const prompt = openPrompt(undefined)
+  await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+  prompt.setView(joined(prompt.sessionID))
+  prompt.fields.prompt?.focus()
+  await screen.flush()
+  prompt.fields.prompt?.setText("Devon, you're back")
+  expect(prompt.layer().enter?.run()).toBeUndefined()
+  await screen.flush()
+  expect(prompt.asked).toEqual(["This goes to the agent, not Devon"])
+})
+
+test("a room send that lands after you edit the prompt leaves your edit", async () => {
+  const delivered = Promise.withResolvers<boolean>()
+  const prompt = openPrompt("room", () => delivered.promise)
+  await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+  prompt.setView(joined(prompt.sessionID))
+  prompt.fields.prompt?.focus()
+  prompt.fields.prompt?.setText("Devon, you're back")
+  await screen.flush()
+  prompt.layer().enter?.run()
+  await screen.flush()
+  await screen.flush()
+  expect(prompt.sent).toEqual(["Devon, you're back"])
+  prompt.fields.prompt?.setText("Fix the tests")
+  delivered.resolve(true)
+  await screen.flush()
+  expect(prompt.dispatched).toEqual([])
+})
+
+test("a prompt with a collapsed paste is not offered to the room", async () => {
+  const prompt = openPrompt(undefined)
+  await using screen = await testRender(prompt.render, { width: 120, height: 8 })
+  prompt.setView(joined(prompt.sessionID))
+  const field = prompt.fields.prompt
+  field?.focus()
+  field?.setText("Devon, see [Pasted ~3 lines]")
+  field?.extmarks.create({ start: 11, end: 28, virtual: true })
+  await screen.flush()
+  prompt.layer().enter?.run()
+  await screen.flush()
+  expect(prompt.offered).toEqual([["Send to the agent anyway", "Keep editing"]])
+})
