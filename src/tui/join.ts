@@ -92,6 +92,7 @@ export async function openRoom(
     const child = spawn(["opencode", "--server", link.origin, "--session", link.sessionID], {
       env: {
         ...process.env,
+        OPENCODE_TOGETHER_PUBLIC_URL: undefined,
         ...options.env,
         XDG_STATE_HOME: resolve(state, "opencode-together", room),
         OPENCODE_PASSWORD: paired.token,
