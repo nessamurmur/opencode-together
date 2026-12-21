@@ -4,6 +4,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 import { reportByline } from "../bots/reports.ts"
 import { reportTitle } from "../chat.ts"
+import { labels, ROOM_LABEL } from "./aim.ts"
 import { Diff } from "./diff.tsx"
 import { Plan } from "./plan.tsx"
 import { rpcMessage, type Seat } from "./seat.ts"
@@ -177,7 +178,11 @@ export function Chat(props: {
   const label = createMemo(() => senderLabels(room()?.members ?? [], room()?.me ?? ""))
   const total = () => room()?.members.length ?? 0
   const rosterRows = () => chatLayout(rows(), members().people.length + Number(!!members().more)).roster - 1
-  const rule = () => <text fg={plain ? theme.text.base : theme.border.base}>{"─".padEnd(props.width - 2, "─")}</text>
+  const rule = (label = "") => (
+    <text fg={plain ? theme.text.base : theme.border.base}>
+      {(label && `── ${label} `).padEnd(props.width - 2, "─")}
+    </text>
+  )
   let field: TextareaRenderable
   let summary: TextareaRenderable | undefined
   const mountSummary = (editor?: TextareaRenderable) => {
@@ -359,7 +364,7 @@ export function Chat(props: {
           }}
         </For>
       </scrollbox>
-      {rule()}
+      {rule(ROOM_LABEL)}
       <box flexDirection="row" flexShrink={0} backgroundColor={props.focused ? tint() : undefined}>
         <text fg={accent(ctx)}>{"> "}</text>
         <textarea
@@ -373,7 +378,7 @@ export function Chat(props: {
           flexGrow={1}
           flexBasis={0}
           wrapMode="word"
-          placeholder="Message the room"
+          placeholder={ROOM_LABEL}
           placeholderColor={accent(ctx)}
           textColor={theme.text.base}
           focusedTextColor={theme.text.base}
@@ -398,7 +403,7 @@ export function Chat(props: {
       </Show>
       <Show when={rows() >= 22}>
         <text fg={muted(ctx)}>Only people in this room see this. The agent doesn't.</text>
-        <text fg={muted(ctx)}>Enter sends · Shift+Enter new line · Esc back to prompt</text>
+        <text fg={props.focused ? accent(ctx) : muted(ctx)}>{labels(props.focused ? "room" : "elsewhere").room}</text>
       </Show>
     </box>
   )

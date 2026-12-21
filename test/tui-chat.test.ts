@@ -166,6 +166,15 @@ test("two reports from one bot each show the author, title and first line", asyn
   )
 })
 
+test("the focused chat input is labelled for the room and says Enter sends there", async () => {
+  const chat = openChat({ text: "typed already" })
+  await using screen = await testRender(chat.render, dimensions)
+  await screen.flush()
+  const frame = screen.captureCharFrame()
+  expect(frame).toMatch(/── Message the room ─+ *\n *> typed already/)
+  expect(frame).toContain("Enter sends to the room · Shift+Enter new line · Esc to prompt")
+})
+
 test("Alt+3 shows the agent's next todo list without reopening Plan", async () => {
   const chat = openChat()
   await using screen = await testRender(chat.render, dimensions)

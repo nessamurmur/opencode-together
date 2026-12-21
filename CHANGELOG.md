@@ -4,6 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- In a room, the terminal labels the main prompt **Message the agent** and the chat input **Message the room**, and the focused one says where Enter sends. If an agent prompt starts with a roommate's name, Enter asks whether to send it to the room instead.
 - Formal verification now runs in Quint (`bash quint/check.sh`) across all room, summary, lifetime, edit-log, retry-evidence and Send-delivery models; the TLA+ specs and workflow were removed.
 - Hosts can [enable the summary edit log per room](docs/summary.md#opt-in-to-the-summary-edit-log). Terminal editors can retry an unconfirmed edit or refresh with Ctrl+R. Send is disabled in these rooms. If an earlier Send has no receipt, the draft is read-only even after reconnecting.
 - Together keeps shared drafts and Send at the [session's location](docs/summary.md#session-location). If that project is unavailable, open the session there and rejoin.
