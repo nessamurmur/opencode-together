@@ -19,4 +19,5 @@ The threads follow the fox, turtle and owl in the Garden palette. The faces, lar
 ## Sources
 
 - Desktop search uses the one-step host recording at 13.4 to 14 seconds. The confirmation comes from its first still, with the invite already hidden. The Room panel comes from the invite recording at 13.3 seconds.
-- The terminal shots use OpenCode 2.5.1 with the plugin from main at `9f034c5`. A second client sent Sam's question. A local test provider supplied the sample draft. The terminal ran the real chat, summary, edit and submit flow. The crops use the captured terminal cells and colours rendered in xterm.js. Desktop and terminal are separate takes of the same example.
+- The terminal shots use OpenCode 2.5.1 and the plugin at `c42c70d`. Sam is a second client. Guest 2 replies in `/chat`, runs `/summary` with an empty draft, edits the result and sends it. A local test provider supplies the sample draft. The summary request includes both chat messages. The coding request to the same test model includes the sender’s name and edited text, without the two chat messages.
+- The captures show the real terminal in xterm.js. The chat and editor use 44 columns and 12 rows. The session view is taller to show the delivered prompt. Desktop and terminal are separate takes of the same example.

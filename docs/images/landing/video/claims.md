@@ -1,6 +1,6 @@
 # What the video says and shows
 
-Checked against the plugin at `c42c70d`. The [storyboard](storyboard.md) identifies the original captures. They illustrate the workflow, so individual labels and the summary editor can look different in newer builds. Sam and Guest 2 are talking about an example feedback form. The video ends with the prompt they send.
+Checked against the plugin at `c42c70d`. The [storyboard](storyboard.md) identifies the original Desktop shots and the terminal captures from this revision. Labels and layout can vary by build and window size. Sam and Guest 2 are talking about an example feedback form. The video ends with the prompt they send.
 
 | Beats    | Claim                                                                                                                                                                                                 | Implementation and checks                                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
