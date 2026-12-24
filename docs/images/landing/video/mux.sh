@@ -7,11 +7,16 @@ probe() {
 }
 
 # Each row gives the end of a line in the source (s) and its start in the cut (ms).
+# A dash leaves the line out and preserves the time to read the picture.
 filters=
 lines=
 count=0
 start=0
 while read -r end position; do
+  if [ "$position" = "-" ]; then
+    start=$end
+    continue
+  fi
   filters+="[0:a]atrim=start=$start:end=$end,asetpts=PTS-STARTPTS,adelay=$position:all=1[line$count];"
   lines+="[line$count]"
   start=$end
@@ -28,13 +33,14 @@ done <<'EOF'
 27.12 28940
 30.61 30500
 32.56 34020
-34.79 36130
+34.79 -
 35.84 39080
 38.20 40150
-40.88 42930
-44.77 46250
+40.88 -
+42.66 -
+44.77 48030
 45.70 50450
-48.95 51380
+48.95 -
 51.88 55050
 EOF
 ffmpeg -v error -y -i audio/voice.mp3 -filter_complex \

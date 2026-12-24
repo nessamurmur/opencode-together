@@ -8,15 +8,21 @@ const canvas = document.querySelector("canvas")
 const ctx = canvas.getContext("2d", { alpha: false })
 const css = getComputedStyle(document.documentElement)
 const token = (name) => css.getPropertyValue(`--${name}`).trim()
-const [bg, ink, mint, muted, edge] = ["bg", "text", "accent", "text-muted", "border"].map((k) => token(`color-${k}`))
-const people = ["fox", "turtle", "owl"].map((k) => token(`person-${k}`))
+// Resolve light-dark() on the canvas element before using the colours in gradients.
+function colour(name) {
+  canvas.style.color = `var(--${name})`
+  ctx.fillStyle = getComputedStyle(canvas).color
+  return ctx.fillStyle
+}
+const [bg, ink, accent, muted, edge] = ["paper", "ink", "accent", "muted", "rule"].map(colour)
+const people = ["blood", "emerald", "plum"].map(colour)
 const [fox, turtle, owl] = people
-const radius = parseFloat(token("radius-lg")) * parseFloat(css.fontSize)
-const sans = token("font-sans"),
-  mono = token("font-mono")
+const radius = parseFloat(token("radius"))
+const display = token("font-display")
+const mono = token("font-mono")
 const takes = {}
 const search = ["pal5", "pal6", "pal7", "pal9", "host"]
-for (const name of [...search, ..."hosted desktop reply ask edit0 edit1 edit2 edit3 edit4 sent".split(" ")]) {
+for (const name of [...search, ..."hosted desktop reply edit0 edit1 edit2 edit3 edit4 sent".split(" ")]) {
   const img = new Image()
   img.src = `takes/${name}.png`
   document.body.append(img)
@@ -125,12 +131,12 @@ function strands() {
   })
 }
 
-function line(text, x, y, size, color = ink, delay = 0, font = sans, align = "center") {
+function line(text, x, y, size, color = ink, delay = 0, font = display, align = "center") {
   const p = ease((age - delay) / 0.62)
   group(x, y + 50 * (1 - p), 1, p, () => {
     ctx.fillStyle = color
-    ctx.font = `${(font === sans ? "750 " : "650 ") + size}px ${font}`
-    ctx.letterSpacing = `${size * (font === sans ? -0.045 : 0)}px`
+    ctx.font = `${(font === display ? "600 " : "400 ") + size}px ${font}`
+    ctx.letterSpacing = `${size * (font === display ? -0.028 : 0)}px`
     ctx.textAlign = align
     ctx.fillText(text, 0, 0)
   })
@@ -154,13 +160,14 @@ function brand(end) {
   if (end) for (const id of [0, 1, 2]) face(id, 960 + (id - 1) * 196, 296, 222, 0.09 * id)
   else face(2, 1156, 296, 222, 0.61)
   line("OpenCode Together", 960, 605, 162, ink, end ? 0.15 : 0.43)
-  line(end ? "Install the plugin" : "One shared session", 960, 750, 94, mint, end ? 0.45 : 0.78)
-  if (!end) line("Terminal + Desktop", 960, 865, 52, muted, 3.1, mono)
+  line(end ? "Try it and leave feedback" : "One shared session", 960, 750, 94, accent, end ? 0.45 : 0.78)
+  if (end) line("Very early preview · Not production ready", 960, 857, 48, muted, 0.67, mono)
+  else line("Terminal + Desktop", 960, 865, 52, muted, 3.1, mono)
 }
 const scenes = [
   () => {
     line("Can you take", 1002, 493, 171)
-    line("a look?", 918, 731, 232, mint, 0.48)
+    line("a look?", 918, 731, 232, accent, 0.48)
     group(0, 0, 1, ease((age - 1.3) / 0.3), () => {
       const sweep = ease((age - 1.3) / 0.84)
       ctx.setLineDash([680 * sweep, 720])
@@ -173,7 +180,7 @@ const scenes = [
     line("Host a room", 440, 446, 108)
     still(search[Math.floor(4 * clamp((age - 0.52) / 0.8))], 1300, 373, 960, 0.12)
     line("Terminal", 440, 666, 54, turtle, 1.95, mono)
-    line("/host", 440, 792, 116, mint, 2.15, mono)
+    line("/host", 440, 792, 116, accent, 2.15, mono)
     face(0, 1210, 717, 198, 2.3)
     face(1, 1390, 717, 198, 2.5)
   },
@@ -181,13 +188,14 @@ const scenes = [
     const p = smooth((age - 4.85) / 0.62)
     group(-100 * p, 0, 1, 1 - p, () => {
       line("One use.", 567, 353, 120)
-      line("Five minutes.", 1240, 353, 120, mint, 0.58)
+      line("Five minutes.", 1240, 353, 120, accent, 0.58)
       still("hosted", 960, 632, 1400 + 60 * smooth(age / 5.05), 0.1)
     })
     group(0, 0, 1, p, () => {
       face(0, 960, 299, 215, 5)
-      line("Guests get", 960, 583, 137, ink, 5.15)
-      line("full server access.", 960, 746, 145, fox, 5.35)
+      line("Guests get", 960, 550, 137, ink, 5.15)
+      line("full server access.", 960, 711, 145, fox, 5.35)
+      line("Access lasts beyond the invite.", 960, 823, 48, muted, 5.55, mono)
     })
   },
   () => {
@@ -196,10 +204,10 @@ const scenes = [
     line("Terminal", 960, 326, 56, turtle, 0, mono)
     const typed = "/join".slice(0, Math.floor(clamp((age - 0.45) / 1.35) * 5))
     line(typed, 500, 575, 128, ink, 0, mono, "left")
-    line("<link>", 960, 575, 128, mint, 2.58, mono, "left")
+    line("<link>", 960, 575, 128, accent, 2.58, mono, "left")
     const p = smooth((age - 2.45) / 1.3)
     if (p > 0 && p < 1) dot(310 + 1300 * p, 515 + 145 * sin(PI * p), 14, fox)
-    line("Check the server address.", 960, 787, 76, mint, 4.1)
+    line("Check the server address.", 960, 787, 76, accent, 4.1)
   },
   () => {
     const p = smooth((age - 2) / 1.1)
@@ -216,27 +224,27 @@ const scenes = [
   },
   () => {
     line("Terminal", 370, 333, 50, turtle, 0, mono)
-    line("Room chat", 370, 473, 103, mint, 0.1)
+    line("Room chat", 370, 473, 103, accent, 0.1)
     line("stays out of", 370, 588, 103, ink, 1.1)
     line("the prompt.", 370, 703, 103, ink, 1.25)
     still("reply", 1264, 513, 1140)
   },
   () => {
-    const p = smooth((age - 2.3) / 1.05)
-    group(960 - 590 * p, 555 - 81 * p, 1.75 - 0.75 * p, 1, () => {
-      line("Terminal", 0, -146, 50, turtle, 0, mono)
-      line("/summary", 0, 0, 103, mint, 0.45, mono)
+    const p = smooth((age - 1.35) / 0.85)
+    group(960, 555 - 186 * p, 1.65 - 0.45 * p, 1, () => {
+      line("Terminal", 0, -136, 50, turtle, 0, mono)
+      line("/summary", 0, 0, 103, accent, 0.45, mono)
     })
-    line("A separate model", 370, 622, 64, ink, 3.65)
-    line("reads the chat.", 370, 702, 64, ink, 3.8)
-    still("ask", 1264, 513, 1140, 3.18)
+    line("If the draft is empty, a model reads", 960, 548, 87, ink, 1.85)
+    line("the chat in a separate session.", 960, 650, 87, ink, 2.05)
+    line("It can be the same model as the coding agent.", 960, 793, 48, muted, 2.45, mono)
   },
   () => {
-    line("Edit the summary.", 960, 243, 98, mint)
+    line("Edit the shared draft.", 960, 243, 98, accent)
     still(`edit${Math.floor(4 * clamp((age - 1.3) / 1.75))}`, 960, 597, 1320)
   },
   () => {
-    line("What the agent gets", 960, 344, 115, mint)
+    line("Your name and the summary", 960, 344, 105, accent)
     still("sent", 960, 613, 1470, 0.22)
   },
   () => brand(true),

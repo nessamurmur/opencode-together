@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-82 -82 164 164">
+  <title>OpenCode Together fox</title>
+  <circle r="82" fill="#70142b"/>
+  <path fill="#fa516a" d="M-67 15-63-59Q-61-71-51-62L-25-40Q0-48 25-40L51-62Q61-71 63-59L67 15Q48 53 0 62Q-48 53-67 15"/>
+  <path fill="#f7f6f9" d="M-67 15Q-25 5 0 36Q25 5 67 15Q51 55 0 62Q-51 55-67 15"/>
+  <g fill="#101015">
+    <path d="M-53-46-36-31-54-21M53-46 36-31 54-21"/>
+    <ellipse cy="34" rx="11" ry="8"/>
+    <ellipse cx="-29" cy="-3" rx="9" ry="12"/>
+    <ellipse cx="29" cy="-3" rx="9" ry="12"/>
+  </g>
+</svg>

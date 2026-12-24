@@ -13,11 +13,17 @@ if (beats.map((row) => row[3].trim()).join(" ") !== script.split("## Narration (
 const fps = 30
 const duration = 59
 mkdirSync("out", { recursive: true })
-const browser = await chromium.launch({ channel: "chrome", args: ["--allow-file-access-from-files"] })
+const browser = await chromium.launch({
+  ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : { channel: "chrome" }),
+  args: ["--allow-file-access-from-files"],
+})
 try {
   const page = await browser.newPage({ colorScheme: "dark" })
-  await page.goto(pathToFileURL("scene.html").href)
+  await page.goto(process.env.SCENE_URL || pathToFileURL("scene.html").href)
   await page.evaluate(() => Promise.all(Array.from(document.images, (img) => img.decode())))
+  await page.evaluate(async () => {
+    await Promise.all([document.fonts.load('600 16px "Inter Tight"'), document.fonts.load('16px "IBM Plex Mono"')])
+  })
   const frame = async (time) => {
     const url = await page.evaluate(([t, cues]) => window.picture(t, cues), [time, starts])
     return Buffer.from(url.split(",")[1], "base64")

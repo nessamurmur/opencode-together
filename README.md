@@ -2,7 +2,7 @@
 
 A plugin for [OpenCode](https://opencode.ai) that makes one OpenCode server feel like a shared room. Pair with a teammate, or run an agent session with a few people at once.
 
-**Status: early.** You can invite a teammate and join a room from the terminal or Desktop. You see each other in a roster and can chat, and `/summary` sends the agent an edited summary of that chat. So far it has been tested with two separate OpenCode installs on one Linux machine, not across two machines.
+**Very early preview. This plugin is not ready for production.** So far we've tested two separate OpenCode installs on one Linux machine. Please try it in a disposable environment with a trusted teammate and [leave feedback](https://github.com/nessamurmur/opencode-together/issues/new). Keep invite links, credentials and private code out of public issues.
 
 ## Install
 
@@ -20,11 +20,15 @@ You need OpenCode V2 (tested with 2.5.1). The plugin has no build step: the fold
 
 ### On the host
 
-Run `/host` from your local project in the terminal or choose **Host a room** in Desktop's command palette. Pick your tailnet or confirm a trusted LAN. Send the link privately to one [terminal](#join-from-the-terminal) or [Desktop](#join-from-desktop) guest you trust with full server access.
+To start a new temporary session, run `/host` from your local project in the terminal or choose **Host a room** in Desktop's command palette. Choose **This machine only** for a local test, pick your tailnet or confirm a trusted LAN. Send the link privately to one [terminal](#join-from-the-terminal) or [Desktop](#join-from-desktop) guest you trust with full server access.
 
-To invite someone outside your network, install the Tailscale CLI, sign in to your own account, and [enable Funnel](https://tailscale.com/kb/1223/funnel#enable-funnel). The free plan works. Funnel is off by default. It makes the room server public on the internet. Choose **Share beyond my network** and confirm. The link contains the public HTTPS address, session ID, and a single-use code that expires in five minutes. It contains no guest credential. If the code expires or someone uses it first, open the host menu in the terminal or Desktop and choose **New guest invite**. In the terminal, **New guest invite** works for Funnel as well as the room's own tailnet, LAN, or local address; in Desktop, it is available while Funnel is on.
+To invite someone outside your network, install the Tailscale CLI, sign in to your own account, and [enable Funnel](https://tailscale.com/kb/1223/funnel#enable-funnel). The free plan works. Funnel is off by default. It makes the room server public on the internet. Choose **Share beyond my network** and confirm. The link contains the public HTTPS address, session ID, and a single-use code that expires in five minutes. It contains no guest credential. If the code expires or someone uses it first, open the host menu in the terminal or Desktop and choose **New guest invite**. In the terminal, **New guest invite** works for Funnel as well as the room's own tailnet, LAN or local address. Desktop offers it while Funnel is on.
 
-In the terminal, closing the invite dialog moves you straight into the hosted temporary session. Run `/exit` to return to your local session while keeping the hosted room open; the Room area shows **You're not in this room yet** until you return or stop sharing. While the hosted room is open, `/invite` also creates a guest invite on that room's network (both inside the room and from your local session). Run `/host` again to get a **New guest invite**, **Re-enter room**, open the room in another terminal (for you, the host, not an invite), **Turn off Funnel** to keep the session on this machine only, or **Stop sharing**. In Desktop, your current session stays open; choose **Host a room** again to copy your own pairing link for Desktop's **Add server** dialog, get a new Funnel invite, turn off Funnel, or stop sharing. **Stop sharing** closes Funnel, disconnects everyone, and discards the temporary session.
+In the terminal, close the invite dialog to enter the temporary session. Run `/exit` to return to your local session and keep the hosted room open. The Room area shows **You're not in this room yet** until you return or stop sharing. While the room is open, `/invite` creates a guest invite on that room's network from either session. Run `/host` again for **New guest invite**, **Re-enter room**, **Join in another terminal** or **Stop sharing**. Keep the command for your second terminal private. While Funnel is active, **Turn off Funnel** keeps the room on this machine.
+
+In Desktop, your current session stays open. Choose **Host a room** again, then **Copy my pairing link**. Paste it into **Pairing link** in Desktop's **Add server** dialog. The host menu also lets you get a new Funnel invite, turn off Funnel or stop sharing.
+
+**Stop sharing** closes any active Funnel, disconnects everyone and discards the temporary session. Changes to project files remain.
 
 ### On a teammate's machine
 
@@ -74,7 +78,7 @@ The session sidebar and `/room` list the people in the room. To chat while the a
 - Enter sends, Shift+Enter starts a new line and Esc returns to the prompt. Each room keeps its own draft. You can also send with `/chat <message>` from the prompt.
 - A line like **room 2 · 3 new** above the prompt counts unread messages. Scroll to the bottom of chat to clear it. Page Up and Page Down scroll while you type in chat.
 
-The host stores room chat. A separate model reads it when you choose **Summarize chat** or run `/summary` with an empty draft. Only the summary you send reaches the coding agent.
+The host stores room chat. The room shows up to 500 messages from the last seven days. When the draft is empty, choosing **Summarize chat**, pressing Enter in the summary editor or running `/summary` asks a [model](#send-a-chat-summary-to-the-agent) to read the chat in a separate session. It can be the same model you use for coding. Sending the shared draft gives the coding agent the text and the sender's name.
 
 In the terminal, `/bots` opens a full-screen list. Press **n** to give a bot a name and one job. Use the arrow keys to select a bot and **d** to delete it. Everyone on the server shares the list, which survives restarts. Press **Enter** to open a bot. In **Chat**, type a message and press **Enter**. Everyone on the server can watch the reply stream in and read the conversation after a restart. The bot uses the provider and project instructions of the first project that opens it. **Tab** cycles through **Chat**, **Routines**, **Computer**, and **Reports**. **Alt+1** to **Alt+4** pick a tab. **Esc** goes back to the list.
 
@@ -112,11 +116,11 @@ Open **Diff** to see lines added and removed per file as the agent works. Diff c
 
 If the host [enabled the summary edit log](docs/summary.md#opt-in-to-the-summary-edit-log) for this room, Send is disabled in both the terminal and Desktop. If an earlier Send has no receipt, both clients show it read-only. In the terminal, press Ctrl+R to retry an unconfirmed edit or refresh the draft.
 
-In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a separate model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. Enter sends the shared text to the agent under "Room summary from <your name>" and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
+In the terminal, open **Summary** to write together. `/summary` opens the shared draft or asks a model to summarize the chat if the draft is empty. Everyone in the room can see edits as you type. Shift+Enter starts a new line. Esc leaves the draft in the room. With text in the draft, Enter sends it to the agent under `Room summary from <your name>` and locks the draft for everyone. If someone sends while you type, look for your edit in a new draft.
 
 If you write a client, see the [shared summary API](docs/summary.md) for range edits and retries.
 
-The raw chat never reaches the coding agent. A separate model writes the summary in its own throwaway session with every tool denied, and that session is deleted as soon as the summary is back or the model fails. That model does read the chat, so pick one you trust with it.
+Together keeps room chat out of the coding prompt. If you request a summary, the model reads the chat in a temporary session with all tools denied. Pick a provider you trust with the conversation. Together tries to remove the temporary session when the request finishes. An interruption or failed cleanup can leave it on the server.
 
 The model that writes the summary is:
 
@@ -134,7 +138,7 @@ The model that writes the summary is:
 }
 ```
 
-A local model works. For example, with [Ollama](https://ollama.com) running on the host, add it as a provider in the host's `opencode.json`, and the chat never leaves the host:
+To generate summaries locally with [Ollama](https://ollama.com) running on the host, select a local model as above and add the provider to the host's `opencode.json`.
 
 ```json
 {
@@ -206,9 +210,9 @@ For a trusted service, use `{ host, auth: "bearer" }`. Store the token on the ho
 OpenCode is server-first: several clients can connect to one `opencode serve`. This plugin adds the people part.
 
 - **See who is in the room.** Desktop shows a colour and an icon. In the terminal, labels like `[S] Sam` gain a word like `(turtle)` while names overlap. If the word also matches, later arrivals get a number in join order.
-- **Chat with each other.** Chat is kept on the host's machine and is never sent to the coding agent.
-- **Send only the context you want.** `/summary` turns the chat into a summary you edit, and only your edited text goes to the agent.
-- **See who is typing** and what they are looking at.
+- **Chat with each other.** The host stores room chat separately from the coding prompt.
+- **Edit a shared draft.** Open **Summary** to write together. Sending adds your name and the draft to the coding session.
+- **Planned** — see who is typing and what they are looking at.
 - **Join without typing a password.** An `/invite` command turns OpenCode's own short-lived pairing link into something you can paste to a teammate.
 
 ## Planned slices
@@ -223,7 +227,7 @@ Each slice should be something two real people can use.
 ## Shipped beyond slice 1
 
 - **Docked room chat.** Chat beside the session on Desktop and in the terminal. On narrow screens, switch between chat and the session.
-- **Chat summaries.** Summarize the room chat, edit the summary, then send it to the agent: `/summary` in the terminal UI. Desktop shares the same draft.
+- **Chat summaries.** In the terminal, `/summary` opens the shared draft and requests a summary if it’s empty. Desktop shares the same draft. Review the text before you send it.
 
 ## What it cannot do (today)
 
