@@ -166,7 +166,7 @@ export function createSummary({
 
   const ensureOpen = async (owner: Seat, room: RoomKey, memberID: string) => {
     const shown = draft()
-    if (shown && !shown.sentBy && openedBy === memberID) return
+    if (shown && !shown.sentBy && openedBy === memberID) return active?.resync()
     if (opening?.memberID !== memberID) {
       const ready = open(owner, room, memberID)
         .catch(report)

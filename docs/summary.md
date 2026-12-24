@@ -6,7 +6,7 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 In a default room, Desktop and the terminal keep your selection and queued edits as teammates type. Both editors retry a lost save reply with the same seat and sequence. If you leave the session while saving, the editor tries to finish the queue before leaving the room.
 
-If **Save unconfirmed** appears, reopen Summary to retry. When you switch away and back, the same running client can restore unsaved text for that session and location if the original draft and version still match. If the draft advanced, review the shared text and copy any missing edits from the recovery message. Copy your work before restarting the client. The recovery copy lives in memory.
+If a save is unconfirmed, reopen Summary to retry. When you switch away and back, the same running client can restore unsaved text for that session and location if the original draft and version still match. If the draft advanced, review the shared text and copy any missing edits from the recovery message. Copy your work before restarting the client. The recovery copy lives in memory.
 
 Press Enter to send the text you reviewed. If a teammate edits it or a paste is rejected, review the restored draft and press Enter again. Edits typed after Enter go to the next draft. Paste up to 65,536 characters at a time.
 
@@ -20,7 +20,7 @@ If the earlier Send has a matching receipt, v1 snapshots and catch-up replies in
 
 Start the server with `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS` set to a comma-separated list of exact OpenCode session IDs. For example, replace the sample ID in `OPENCODE_TOGETHER_SUMMARY_LOG_ROOMS=ses_example opencode serve`. The plugin reads this setting at startup. Joining or reading the room can migrate its existing draft. **Keep the ID in the list on restart.** Removing it blocks access to the migrated room. It does not undo the migration.
 
-In the terminal, open **Summary** and look for **Edit log · Send off**. If you see **Save unconfirmed**, reconnect with the same seat and press Ctrl+R. The editor retries the original typed edit before saving later typing. If your seat changed, copy your edits before leaving. A teammate who missed the edit can press Ctrl+R in their editor to refresh, then continue typing.
+In the terminal, open **Summary** and look for **Edit log · Send off**. If you see **Save unconfirmed**, reconnect with the same seat and press Ctrl+R. In Desktop, reopen Summary on the same seat to retry a failed save. The editor retries the original typed edit before saving later typing. If your seat changed, copy your edits before leaving. A teammate who missed the edit can press Ctrl+R in their editor to refresh, then continue typing.
 
 Existing clients still use the v1 API. Logged draft replies include `logged: true`. Send returns `send_disabled`. A v1 catch-up can return up to 64 edits from the current draft and lifetime when the log covers the whole interval. Otherwise it returns a snapshot. A lost save acknowledgement can still leave live listeners without an event.
 

@@ -54,7 +54,9 @@ export function createDraft(
   let summary = initial
   let text = initial.text
   let note: string | undefined
-  let submitted: string | undefined
+  // Equal text can reflect different edits. Count the batches present at
+  // Enter so a deletion and retype cannot leak into the following draft.
+  let submitted: { text: string; remaining: number } | undefined
   let sent: Summary | undefined
   let pending: Write | undefined
   let queue: TextDiff[][] = []
@@ -71,11 +73,12 @@ export function createDraft(
   const show = (move?: DraftState["move"]) => {
     if (!stopped) render({ summary, text, note, move })
   }
-  if (recovery && recovery.draftID === initial.draftID && !locked() && !initial.logged) {
-    if (recovery.version === initial.version && recovery.text !== initial.text) {
+  if (recovery && !locked() && !initial.logged) {
+    const sameBase = recovery.draftID === initial.draftID && recovery.version === initial.version
+    if (sameBase && recovery.text !== initial.text) {
       text = recovery.text
       queue = [[inputRange(initial.text, text)]]
-    } else if (recovery.version !== initial.version) {
+    } else if (!sameBase) {
       note = `Could not confirm this earlier edit. Copy what you need: ${recovery.text}`
     }
   }
@@ -90,6 +93,8 @@ export function createDraft(
     const ranges = base === summary.text ? peerEdits(summary, next, ops) : undefined
     if (summary.version !== next.version) committed = undefined
     const result = rebaseEdits(base, next.text, queue, ranges)
+    if (submitted)
+      submitted.remaining = result.local.slice(0, submitted.remaining).filter((batch) => batch.length).length
     queue = result.local.filter((batch) => batch.length)
     text = result.text
     summary = next
@@ -105,7 +110,7 @@ export function createDraft(
       throw new Error("Could not confirm the previous draft. Copy your edits before leaving.")
     pending = undefined
     sent = undefined
-    if (receipt.sendUncertain || !queue.length) {
+    if (receipt.sendUncertain || !residual(summary.text.length, queue).length) {
       note = undefined
       return merge(receipt)
     }
@@ -182,15 +187,15 @@ export function createDraft(
     const [edit] = edits
     // A correction that already removed the rejected paste still applies to
     // the original selection. Compose it before the next save.
+    const count = submitted?.remaining ?? queue.length
     const corrected =
-      queue.length > 1 &&
+      count > 1 &&
       edit.insert.length > 0 &&
-      residual(work.target.length, queue.slice(1)).some(
+      residual(work.target.length, queue.slice(1, count)).some(
         (range) => range.start <= edit.start && range.start + range.remove >= edit.start + edit.insert.length,
       )
     if (corrected || summary.logged || (!submitted && !queue[1] && [...edit.insert].length > 65_536)) {
-      const changes = residual(summary.text.length, queue)
-      queue = changes.length ? [changes] : []
+      combine()
       if (corrected) return
       refused = true
       throw cause
@@ -259,16 +264,22 @@ export function createDraft(
     if (count === null && originalGaps(work, next)) return
     pending = undefined
     rejoined = false
-    if (count !== null) queue.shift()
+    if (count !== null) {
+      queue.shift()
+      if (submitted) submitted.remaining--
+    }
     if (summary.logged || work.uncertain) note = undefined
     if (submitted !== undefined && (count === null || next.text !== work.target)) review()
     merge(next, count === null ? summary.text : work.target)
     if (typeof count === "number") committed = count
   }
 
-  function combine() {
-    const edits = residual(summary.text.length, queue)
-    queue = edits.length ? [edits] : []
+  function combine(limit = Infinity) {
+    const count = submitted?.remaining ?? queue.length
+    const edits = residual(summary.text.length, queue.slice(0, count))
+    if (edits.reduce((size, edit) => size + edit.insert.length, 0) > limit) return
+    queue.splice(0, count, ...(edits.length ? [edits] : []))
+    if (submitted) submitted.remaining = edits.length ? 1 : 0
     refused = false
   }
 
@@ -304,8 +315,8 @@ export function createDraft(
       sent = latest
       return
     }
-    if (queue.length && !latest.sendUncertain && submitted !== summary.text) return
-    if (submitted !== undefined && (latest.logged || latest.text !== submitted)) review()
+    if (queue.length && !latest.sendUncertain && submitted?.remaining !== 0) return
+    if (submitted !== undefined && (latest.logged || latest.text !== submitted.text)) review()
     merge(latest)
   }
 
@@ -321,12 +332,9 @@ export function createDraft(
 
   async function step() {
     if (sent && !pending) await afterSend()
-    else if (queue.length && submitted !== summary.text) {
-      if (!pending && queue.length > 1 && submitted === undefined) {
-        const edits = residual(summary.text.length, queue)
-        if (edits.reduce((size, edit) => size + edit.insert.length, 0) <= 65_536) queue = edits.length ? [edits] : []
-      }
-      if (queue.length) return saveEdit()
+    else if (queue.length && submitted?.remaining !== 0) {
+      if (!pending && queue.length > 1) combine(65_536)
+      if (queue.length && submitted?.remaining !== 0) return saveEdit()
     } else if (refresh) await read()
     else if (submitted !== undefined) await send()
     else return false
@@ -381,7 +389,7 @@ export function createDraft(
     },
     send() {
       if (summary.logged || refused || submitted !== undefined || locked() || sent) return
-      submitted = text
+      submitted = { text, remaining: queue.length }
       resync()
     },
     receive(next: Summary, op?: SummaryOp) {

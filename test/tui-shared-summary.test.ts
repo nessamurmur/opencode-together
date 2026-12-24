@@ -796,3 +796,70 @@ test("a lost replay window uses the original deletion anchors after a missed con
     expect((await bo.seat.snapshot()).summary?.text).toBe("aCD")
   })
 })
+
+for (const action of ["undo", "retype", "replace"]) {
+  test(`Enter after a queued ${action} leaves a single read-only receipt`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      const { draftID } = ada.read().summary
+      ada.draft.change("A")
+      if (action === "replace") ada.draft.change("A", 1, { start: 0, remove: 1 })
+      else {
+        ada.draft.change(action === "undo" ? "AB" : "")
+        ada.draft.change("A")
+      }
+      ada.draft.send()
+      await ada.draft.stop()
+      const receipt = (await bo.seat.snapshot()).summary
+      expect(receipt?.draftID).toBe(draftID)
+      expect(receipt?.sentBy?.name).toBe("Ada")
+      expect(ada.read().summary.sentBy?.name).toBe("Ada")
+      expect(prompts).toEqual(["Room summary from Ada\nA"])
+    })
+  })
+}
+
+test("Enter cannot send matching text while a save is still unconfirmed", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("dog")
+    await Bun.sleep(0)
+    const offline = new Error("offline")
+    spyOn(ada.seat, "update").mockRejectedValue(offline)
+    ada.draft.change("dog.")
+    await Bun.sleep(0)
+    ada.draft.change("dog")
+    await Bun.sleep(0)
+    ada.draft.send()
+    await ada.draft.stop()
+    expect(prompts).toEqual([])
+    expect(ada.read().note).toContain("Save unconfirmed")
+    expect(ada.errors.splice(0)).toEqual([offline, offline, offline])
+  })
+})
+
+test("an offline edit stays copyable if a peer sent the draft while away", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const initial = ada.read().summary
+    bo.draft.change("dog")
+    bo.draft.send()
+    await bo.draft.stop()
+    const current = await ada.seat.open()
+    expect(current.draftID).not.toBe(initial.draftID)
+    const update = spyOn(ada.seat, "update")
+    let state: DraftState | undefined
+    const reopened = createDraft(
+      ada.seat,
+      current,
+      (next) => {
+        state = next
+      },
+      (error) => ada.errors.push(error),
+      { draftID: initial.draftID, version: initial.version, text: "dog pending" },
+    )
+    reopened.resync()
+    await reopened.stop()
+    expect(state?.text).toBe("")
+    expect(state?.note).toContain("dog pending")
+    expect(update).not.toHaveBeenCalled()
+    expect(prompts).toEqual(["Room summary from Bo\ndog"])
+  })
+})

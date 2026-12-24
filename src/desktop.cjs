@@ -2347,11 +2347,12 @@ function createDraft(seat, initial, render, error, recovery) {
     if (!stopped)
       render({ summary, text, note, move });
   };
-  if (recovery && recovery.draftID === initial.draftID && !locked() && !initial.logged) {
-    if (recovery.version === initial.version && recovery.text !== initial.text) {
+  if (recovery && !locked() && !initial.logged) {
+    const sameBase = recovery.draftID === initial.draftID && recovery.version === initial.version;
+    if (sameBase && recovery.text !== initial.text) {
       text = recovery.text;
       queue = [[inputRange(initial.text, text)]];
-    } else if (recovery.version !== initial.version) {
+    } else if (!sameBase) {
       note = `Could not confirm this earlier edit. Copy what you need: ${recovery.text}`;
     }
   }
@@ -2365,6 +2366,8 @@ function createDraft(seat, initial, render, error, recovery) {
     if (summary.version !== next.version)
       committed = undefined;
     const result = rebaseEdits(base, next.text, queue, ranges);
+    if (submitted)
+      submitted.remaining = result.local.slice(0, submitted.remaining).filter((batch) => batch.length).length;
     queue = result.local.filter((batch) => batch.length);
     text = result.text;
     summary = next;
@@ -2381,7 +2384,7 @@ function createDraft(seat, initial, render, error, recovery) {
       throw new Error("Could not confirm the previous draft. Copy your edits before leaving.");
     pending = undefined;
     sent = undefined;
-    if (receipt.sendUncertain || !queue.length) {
+    if (receipt.sendUncertain || !residual(summary.text.length, queue).length) {
       note = undefined;
       return merge(receipt);
     }
@@ -2453,10 +2456,10 @@ ${late}` : late;
     pending = undefined;
     const edits = Array.isArray(work.change.diff) ? work.change.diff : [work.change.diff];
     const [edit] = edits;
-    const corrected = queue.length > 1 && edit.insert.length > 0 && residual(work.target.length, queue.slice(1)).some((range) => range.start <= edit.start && range.start + range.remove >= edit.start + edit.insert.length);
+    const count = submitted?.remaining ?? queue.length;
+    const corrected = count > 1 && edit.insert.length > 0 && residual(work.target.length, queue.slice(1, count)).some((range) => range.start <= edit.start && range.start + range.remove >= edit.start + edit.insert.length);
     if (corrected || summary.logged || !submitted && !queue[1] && [...edit.insert].length > 65536) {
-      const changes = residual(summary.text.length, queue);
-      queue = changes.length ? [changes] : [];
+      combine();
       if (corrected)
         return;
       refused = true;
@@ -2528,8 +2531,11 @@ ${late}` : late;
       return;
     pending = undefined;
     rejoined = false;
-    if (count !== null)
+    if (count !== null) {
       queue.shift();
+      if (submitted)
+        submitted.remaining--;
+    }
     if (summary.logged || work.uncertain)
       note = undefined;
     if (submitted !== undefined && (count === null || next.text !== work.target))
@@ -2538,9 +2544,14 @@ ${late}` : late;
     if (typeof count === "number")
       committed = count;
   }
-  function combine() {
-    const edits = residual(summary.text.length, queue);
-    queue = edits.length ? [edits] : [];
+  function combine(limit = Infinity) {
+    const count = submitted?.remaining ?? queue.length;
+    const edits = residual(summary.text.length, queue.slice(0, count));
+    if (edits.reduce((size, edit) => size + edit.insert.length, 0) > limit)
+      return;
+    queue.splice(0, count, ...edits.length ? [edits] : []);
+    if (submitted)
+      submitted.remaining = edits.length ? 1 : 0;
     refused = false;
   }
   async function saveEdit() {
@@ -2578,9 +2589,9 @@ ${late}` : late;
       sent = latest;
       return;
     }
-    if (queue.length && !latest.sendUncertain && submitted !== summary.text)
+    if (queue.length && !latest.sendUncertain && submitted?.remaining !== 0)
       return;
-    if (submitted !== undefined && (latest.logged || latest.text !== submitted))
+    if (submitted !== undefined && (latest.logged || latest.text !== submitted.text))
       review();
     merge(latest);
   }
@@ -2598,13 +2609,10 @@ ${late}` : late;
   async function step() {
     if (sent && !pending)
       await afterSend();
-    else if (queue.length && submitted !== summary.text) {
-      if (!pending && queue.length > 1 && submitted === undefined) {
-        const edits = residual(summary.text.length, queue);
-        if (edits.reduce((size, edit) => size + edit.insert.length, 0) <= 65536)
-          queue = edits.length ? [edits] : [];
-      }
-      if (queue.length)
+    else if (queue.length && submitted?.remaining !== 0) {
+      if (!pending && queue.length > 1)
+        combine(65536);
+      if (queue.length && submitted?.remaining !== 0)
         return saveEdit();
     } else if (refresh)
       await read();
@@ -2669,7 +2677,7 @@ ${late}` : late;
     send() {
       if (summary.logged || refused || submitted !== undefined || locked() || sent)
         return;
-      submitted = text;
+      submitted = { text, remaining: queue.length };
       resync();
     },
     receive(next, op) {
@@ -2926,6 +2934,8 @@ function summaryRoom(session, option, saved = new Map) {
       if (!input.parentElement || input.parentElement === page) {
         opening = !draft || !!draft.sentBy;
         note.textContent = "";
+        if (draft?.logged && !locked())
+          editor?.retryOrRefresh();
       }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
       page.replaceChildren(heading, note, help, write, input, hint, send);

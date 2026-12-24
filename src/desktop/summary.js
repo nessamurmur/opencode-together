@@ -226,6 +226,7 @@ export function summaryRoom(session, option, saved = new Map()) {
       if (!input.parentElement || input.parentElement === page) {
         opening = !draft || !!draft.sentBy
         note.textContent = ""
+        if (draft?.logged && !locked()) editor?.retryOrRefresh()
       }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere"
       page.replaceChildren(heading, note, help, write, input, hint, send)

@@ -896,3 +896,22 @@ test("retyping a selection sends a replacement even when the letters match", asy
   expect(r.read()).toBe("cat cat!")
   expect(r.errors).toEqual([])
 })
+
+test("revisiting Summary retries an unconfirmed default save without Send", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const update = spyOn(r.seat, "update").mockRejectedValueOnce(new Error("offline"))
+  draft.text = "A"
+  await Bun.sleep(0)
+  expect(draft.note).toContain("Save unconfirmed")
+  expect(r.read()).toBe("")
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(r.read()).toBe("A")
+  expect(draft.sentBy).toBeUndefined()
+  expect(draft.note).toBeUndefined()
+})

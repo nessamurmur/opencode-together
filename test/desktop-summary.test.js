@@ -760,3 +760,47 @@ test("Enter during a rejected paste restores the selection and requires another 
     expect(prompts).toEqual(["Room summary from Bo\nReady."])
   })
 })
+
+test("revisiting a logged Desktop draft explicitly retries a same-seat save with Send still off", async () => {
+  const room = freshRoom()
+  const location = { directory: "/project" }
+  const host = await startRoom(0, async () => {}, location.directory, undefined, { summaryLog: () => true })
+  const prior = globalThis.document
+  globalThis.document = { createElement: () => new Element() }
+  const rpc = serverRpc(host)
+  const update = rpc.update
+  const attempts = []
+  rpc.update = async (input) => {
+    attempts.push(input)
+    if (attempts.length === 1) throw new Error("Offline")
+    return update(input)
+  }
+  const desktop = summaryRoom({ id: room, location, server: { client: { rpc: () => rpc } } })
+  const chat = createRoom({ rpc: desktop.rpc, room, location: { location }, name: "Bo" })
+  try {
+    chat.start()
+    const page = new Element()
+    desktop.visit(page)
+    const [heading, note] = page.children
+    const input = page.children.find((child) => child.ariaLabel === "Room summary")
+    const send = page.children.at(-1)
+    await settle(() => heading.textContent.startsWith("Editing"))
+    input.value = "Hello"
+    input.oninput()
+    await settle(() => note.textContent.includes("retry"))
+    await desktop.rpc.snapshot({ room })
+    expect(attempts).toHaveLength(1)
+    desktop.visit(page)
+    await settle(() => attempts.length === 2 && !note.textContent)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual(attempts[0])
+    expect((await host.snapshot(room)).summary?.text).toBe("Hello")
+    expect(send.hidden).toBeTrue()
+    expect(send.disabled).toBeTrue()
+  } finally {
+    globalThis.document = prior
+    await desktop.stop()
+    await chat.stop()
+    await host.stop()
+  }
+})
