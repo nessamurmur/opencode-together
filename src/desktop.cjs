@@ -2414,6 +2414,9 @@ ${late}` : late;
     show();
     return false;
   }
+  function confirms(work, first) {
+    return first?.previousVersion === summary.version && first.writer.memberID === work.memberID && first.seq === work.change.seq && applyRanges(summary.text, first.ranges) === work.target;
+  }
   async function confirmed(work, cause) {
     if (work.seen)
       return work.seen;
@@ -2423,13 +2426,17 @@ ${late}` : late;
     if (!("ops" in replay) || replay.draftID !== summary.draftID)
       throw cause;
     const first = replay.ops[0];
-    if (first?.previousVersion !== summary.version || first.writer.memberID !== work.memberID || first.seq !== work.change.seq || applyRanges(summary.text, first.ranges) !== work.target)
+    if (!confirms(work, first))
       throw cause;
     const saved = (await seat.snapshot()).summary;
-    if (!saved || saved.draftID !== summary.draftID || saved.version !== first.version)
+    if (!saved || saved.draftID !== summary.draftID || saved.version !== first.version || saved.text !== work.target)
       throw cause;
-    work.seen = saved;
-    return saved;
+    if (saved.sentBy && !saved.sendUncertain) {
+      sent = saved;
+      work.seen = { ...saved, sentBy: undefined };
+    } else
+      work.seen = saved;
+    return work.seen;
   }
   async function write(work) {
     const { draftID } = summary;

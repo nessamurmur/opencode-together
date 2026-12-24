@@ -863,3 +863,29 @@ test("an offline edit stays copyable if a peer sent the draft while away", async
     expect(prompts).toEqual(["Room summary from Bo\ndog"])
   })
 })
+
+test("a Send between catch-up and the confirming snapshot moves only the unconfirmed suffix", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { update, catchUp } = ada.seat
+    if (!catchUp) throw new Error("Missing catch-up RPC")
+    spyOn(ada.seat, "update").mockImplementation(async (...args) => {
+      const result = await update(...args)
+      if (result.text === "A") throw new Error("lost reply")
+      return result
+    })
+    spyOn(ada.seat, "catchUp").mockImplementationOnce(async (draftID, version) => {
+      const result = await catchUp(draftID, version)
+      if (!("ops" in result)) throw new Error("Missing operation")
+      await bo.seat.send(draftID, result.version)
+      return result
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.draft.stop()
+    expect(prompts).toEqual(["Room summary from Bo\nA"])
+    expect(ada.read().text).toBe("B")
+    expect(ada.read().summary.sentBy).toBeUndefined()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+  })
+})

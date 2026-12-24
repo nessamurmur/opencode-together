@@ -141,6 +141,15 @@ export function createDraft(
     return false
   }
 
+  function confirms(work: Write, first?: SummaryOp) {
+    return (
+      first?.previousVersion === summary.version &&
+      first.writer.memberID === work.memberID &&
+      first.seq === work.change.seq &&
+      applyRanges(summary.text, first.ranges) === work.target
+    )
+  }
+
   // Both the first reply and its replay can be lost. A contiguous catch-up
   // can still identify the committed edit, even when another writer typed it too.
   async function confirmed(work: Write, cause: unknown) {
@@ -149,17 +158,17 @@ export function createDraft(
     const replay = await seat.catchUp(summary.draftID, summary.version)
     if (!("ops" in replay) || replay.draftID !== summary.draftID) throw cause
     const first = replay.ops[0]
-    if (
-      first?.previousVersion !== summary.version ||
-      first.writer.memberID !== work.memberID ||
-      first.seq !== work.change.seq ||
-      applyRanges(summary.text, first.ranges) !== work.target
-    )
-      throw cause
+    if (!confirms(work, first)) throw cause
     const saved = (await seat.snapshot()).summary
-    if (!saved || saved.draftID !== summary.draftID || saved.version !== first.version) throw cause
-    work.seen = saved
-    return saved
+    if (!saved || saved.draftID !== summary.draftID || saved.version !== first.version || saved.text !== work.target)
+      throw cause
+    // A peer may have sent this version between catch-up and snapshot.
+    // Acknowledge just the confirmed write before processing that receipt.
+    if (saved.sentBy && !saved.sendUncertain) {
+      sent = saved
+      work.seen = { ...saved, sentBy: undefined }
+    } else work.seen = saved
+    return work.seen
   }
 
   async function write(work: Write) {
