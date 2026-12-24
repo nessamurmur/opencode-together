@@ -4,7 +4,7 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
-- Desktop and terminal [summary editors](docs/summary.md#editing-together) keep queued edits and selections on the intended words during concurrent typing. They retry interrupted saves when switching sessions and ask for another review if a rejected paste changes what Enter would send.
+- Desktop and terminal [summary editors](docs/summary.md#editing-together) keep queued edits and selections on the intended words during concurrent typing. They retry interrupted saves, keep recovery copies across repeated session changes and ask for another review if a rejected paste changes what Enter would send. Queued pastes respect the per-request limit on retry. Deleting part of the text during Send now carries the revision to the next draft.
 
 - The project site and captioned walkthrough now flag the very early preview, explain guest access and chat summaries, and invite testing and feedback. The fox, turtle and owl return in light and dark Garden colours.
 

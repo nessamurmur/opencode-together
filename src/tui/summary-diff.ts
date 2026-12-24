@@ -1,6 +1,6 @@
 import type { DraftChange, Summary, SummaryOp, TextDiff } from "../rpc.ts"
 import { applyRanges, residual, splitBatches } from "../summary-edits.ts"
-import { inputRange, peerEdits, rebaseEdits } from "../summary-input.ts"
+import { aroundPaste, inputRange, originalPastes, peerEdits, rebaseEdits } from "../summary-input.ts"
 import type { Seat } from "./seat.ts"
 
 export { moveCursor } from "../summary-input.ts"
@@ -12,7 +12,14 @@ export type DraftState = {
   move?: (offset: number, right?: boolean) => number
 }
 
-export type UnconfirmedDraft = { draftID: string; version: string; text: string }
+export type UnconfirmedDraft = { draftID: string; version: string; text: string; earlier?: UnconfirmedDraft }
+
+function recoveryNote(copy?: UnconfirmedDraft) {
+  const notes = []
+  for (let entry = copy; entry; entry = entry.earlier)
+    notes.push(`Could not confirm this earlier edit. Copy what you need: ${entry.text}`)
+  return notes.join("\n") || undefined
+}
 
 type Write = {
   memberID?: string
@@ -21,6 +28,7 @@ type Write = {
   seen?: Summary
   uncertain?: boolean
   expired?: boolean
+  pastes?: { before: string; original: TextDiff[] }
 }
 
 function errorType(error: unknown) {
@@ -76,14 +84,18 @@ export function createDraft(
   const show = (move?: DraftState["move"]) => {
     if (!stopped) render({ summary, text, note, move })
   }
+  // A copy shown for manual recovery is still unsaved. Only consume the
+  // newest edit when we can retry against its own unchanged draft.
+  let copy = recovery
   if (recovery && !locked() && !initial.logged) {
-    const sameBase = recovery.draftID === initial.draftID && recovery.version === initial.version
-    if (sameBase && recovery.text !== initial.text) {
-      text = recovery.text
-      queue = [[inputRange(initial.text, text)]]
-    } else if (!sameBase) {
-      note = `Could not confirm this earlier edit. Copy what you need: ${recovery.text}`
+    if (recovery.draftID === initial.draftID && recovery.version === initial.version) {
+      copy = recovery.earlier
+      if (recovery.text !== initial.text) {
+        text = recovery.text
+        queue = splitBatches([inputRange(initial.text, text)])
+      }
     }
+    note = recoveryNote(copy)
   }
   show()
 
@@ -107,8 +119,8 @@ export function createDraft(
     }
   }
 
-  function merge(next: Summary, base = summary.text) {
-    const ranges = base === summary.text ? peerEdits(summary, next, ops) : undefined
+  function merge(next: Summary, base = summary.text, anchored?: TextDiff[]) {
+    const ranges = anchored ?? (base === summary.text ? peerEdits(summary, next, ops) : undefined)
     advance(next)
     const result = rebaseEdits(base, next.text, queue, ranges)
     if (submitted)
@@ -117,6 +129,13 @@ export function createDraft(
     text = result.text
     summary = next
     show(result.move)
+  }
+
+  // A deletion of sent text needs the revised body. A correction confined
+  // to new typing still moves only the unsent inserts.
+  function lateText() {
+    const edits = residual(summary.text.length, queue)
+    return edits.some((edit) => edit.remove) ? text : edits.map((edit) => edit.insert).join("")
   }
 
   async function afterSend() {
@@ -137,12 +156,10 @@ export function createDraft(
     const next = await seat.open()
     if (locked()) return
     // Opening the next draft can take long enough for another keystroke.
-    const late = residual(summary.text.length, queue)
-      .map((edit) => edit.insert)
-      .join("")
+    const late = lateText()
     const insert = next.text && late ? `\n${late}` : late
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : ""
-    note = `${who}Your edit moved to a new draft.`
+    note = late ? `${who}Your edit moved to a new draft.` : undefined
     advance(next)
     summary = next
     ops.clear()
@@ -251,7 +268,7 @@ export function createDraft(
     if (retired.has(next.version)) return false
     if (count === null) return next.version !== summary.version
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 0xffffffff) return false
-    if (work.change.expectedVersion === summary.version && next.text !== work.target) return false
+    if (work.change.expectedVersion === work.change.version && next.text !== work.target) return false
     const prior = count - Number(next.version !== summary.version)
     return committed === undefined ? prior >= minimum : prior === committed
   }
@@ -265,13 +282,25 @@ export function createDraft(
   // A peer can delete both neighbours of an insertion. The snapshot then
   // has only one gap, but the server still knows the original Yjs positions.
   function originalGaps(work: Write, next: Summary) {
+    if (work.pastes) {
+      if (submitted) review()
+      // The condition missed again. Only the expected version changes,
+      // never the version that identifies the user's insertion point.
+      pending = {
+        memberID: seat.memberID,
+        target: work.target,
+        change: { ...work.change, seq: seq++, expectedVersion: next.version },
+        pastes: { ...work.pastes, before: next.text },
+      }
+      committed = undefined
+      return true
+    }
     const ranges = peerEdits(summary, next, ops)
     const edits = residual(summary.text.length, queue)
     if (!edits.length) return false
     if (
       ranges &&
       (submitted !== undefined ||
-        work.change.expectedVersion !== summary.version ||
         !edits.some(
           (e) => e.insert && !e.remove && ranges.some((r) => r.start < e.start && e.start < r.start + r.remove),
         ))
@@ -280,11 +309,29 @@ export function createDraft(
     // The same applies when replay history has expired. Let the server
     // merge on the original version, without guessing which words survived.
     if (submitted !== undefined) review()
-    queue = [edits]
-    pending = request(summary, edits, seat.memberID, seq++)
+    const size = edits.reduce((total, edit) => total + [...edit.insert].length, 0)
+    if (size <= 65_536) queue = [edits]
+    pending = request(summary, queue[0], seat.memberID, seq++)
+    if (queue.length > 1) pending.pastes = { before: next.text, original: originalPastes(queue) }
     pending.change.expectedVersion = next.version
     committed = undefined
     return true
+  }
+
+  function mergeReply(work: Write, next: Summary, first?: TextDiff) {
+    const batch = work.pastes
+    const ranges =
+      first && batch?.original.length
+        ? aroundPaste(work.target, next.text, first, batch.before, ops.get(next.version))
+        : undefined
+    merge(next, work.target, ranges)
+    if (!batch?.original[1] || sent || !queue.length || submitted?.remaining === 0) return
+    // The displayed queue follows the newest text, but the server can
+    // place a disjoint paste at its exact pre-deletion gap.
+    pending = request(summary, queue[0], seat.memberID, seq++)
+    pending.change.version = work.change.version
+    pending.change.diff = batch.original[1]
+    pending.pastes = { before: next.text, original: batch.original.slice(1) }
   }
 
   async function accept(work: Write, next: Summary) {
@@ -295,13 +342,13 @@ export function createDraft(
     if (count === null && originalGaps(work, next)) return
     pending = undefined
     rejoined = false
-    if (count !== null) {
-      queue.shift()
-      if (submitted) submitted.remaining--
-    }
     if (summary.logged || work.uncertain) note = undefined
     if (submitted !== undefined && (count === null || next.text !== work.target)) review()
-    merge(next, count === null ? summary.text : work.target)
+    if (count === null) merge(next)
+    else {
+      if (submitted) submitted.remaining--
+      mergeReply(work, next, queue.shift()?.[0])
+    }
     if (typeof count === "number") {
       committed = count
       minimum = count
@@ -485,9 +532,9 @@ export function createDraft(
       resync()
     },
     resync,
-    unsaved() {
-      if (summary.logged || !pending || !pending.uncertain) return
-      return { draftID: summary.draftID, version: summary.version, text }
+    unsaved(): UnconfirmedDraft | undefined {
+      if (summary.logged || !pending?.uncertain) return copy
+      return { draftID: summary.draftID, version: summary.version, text, earlier: copy }
     },
     async stop() {
       await saving

@@ -2304,8 +2304,43 @@ function peerEdits(before, after, ops) {
     return snapshotEdits(before.text, after.text);
   return edits;
 }
+function originalPastes(queue) {
+  const pastes = [];
+  for (const batch of queue) {
+    if (batch.length !== 1 || batch[0].remove)
+      break;
+    const paste = { ...batch[0] };
+    for (let i = pastes.length - 1;i >= 0; i--) {
+      const { start, insert } = queue[i][0];
+      if (paste.start < start)
+        continue;
+      if (paste.start <= start + insert.length)
+        return pastes;
+      paste.start -= insert.length;
+    }
+    pastes.push(paste);
+  }
+  return pastes;
+}
+function aroundPaste(target, after, paste, previous, op) {
+  const { start, insert } = paste;
+  const actual = op?.ranges[0] ?? diff(previous, after);
+  if (actual.remove || actual.insert !== insert || applyRanges(previous, [actual]) !== after)
+    return;
+  const left = diff(target.slice(0, start), after.slice(0, actual.start));
+  const end = start + insert.length;
+  const right = diff(target.slice(end), after.slice(actual.start + insert.length));
+  return [left, { ...right, start: end + right.start }].filter((edit) => edit.remove || edit.insert);
+}
 
 // src/tui/summary-diff.ts
+function recoveryNote(copy) {
+  const notes = [];
+  for (let entry = copy;entry; entry = entry.earlier)
+    notes.push(`Could not confirm this earlier edit. Copy what you need: ${entry.text}`);
+  return notes.join(`
+`) || undefined;
+}
 function errorType(error) {
   if (typeof error === "object" && error !== null && "type" in error)
     return error.type;
@@ -2349,14 +2384,16 @@ function createDraft(seat, initial, render, error, recovery) {
     if (!stopped)
       render({ summary, text, note, move });
   };
+  let copy = recovery;
   if (recovery && !locked() && !initial.logged) {
-    const sameBase = recovery.draftID === initial.draftID && recovery.version === initial.version;
-    if (sameBase && recovery.text !== initial.text) {
-      text = recovery.text;
-      queue = [[inputRange(initial.text, text)]];
-    } else if (!sameBase) {
-      note = `Could not confirm this earlier edit. Copy what you need: ${recovery.text}`;
+    if (recovery.draftID === initial.draftID && recovery.version === initial.version) {
+      copy = recovery.earlier;
+      if (recovery.text !== initial.text) {
+        text = recovery.text;
+        queue = splitBatches([inputRange(initial.text, text)]);
+      }
     }
+    note = recoveryNote(copy);
   }
   show();
   function review() {
@@ -2376,8 +2413,8 @@ function createDraft(seat, initial, render, error, recovery) {
       committed = undefined;
     }
   }
-  function merge(next, base = summary.text) {
-    const ranges = base === summary.text ? peerEdits(summary, next, ops) : undefined;
+  function merge(next, base = summary.text, anchored) {
+    const ranges = anchored ?? (base === summary.text ? peerEdits(summary, next, ops) : undefined);
     advance(next);
     const result = rebaseEdits(base, next.text, queue, ranges);
     if (submitted)
@@ -2386,6 +2423,10 @@ function createDraft(seat, initial, render, error, recovery) {
     text = result.text;
     summary = next;
     show(result.move);
+  }
+  function lateText() {
+    const edits = residual(summary.text.length, queue);
+    return edits.some((edit) => edit.remove) ? text : edits.map((edit) => edit.insert).join("");
   }
   async function afterSend() {
     const receipt = sent && !pending?.uncertain ? sent : (await seat.snapshot()).summary;
@@ -2405,11 +2446,11 @@ function createDraft(seat, initial, render, error, recovery) {
     const next = await seat.open();
     if (locked())
       return;
-    const late = residual(summary.text.length, queue).map((edit) => edit.insert).join("");
+    const late = lateText();
     const insert = next.text && late ? `
 ${late}` : late;
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : "";
-    note = `${who}Your edit moved to a new draft.`;
+    note = late ? `${who}Your edit moved to a new draft.` : undefined;
     advance(next);
     summary = next;
     ops.clear();
@@ -2515,7 +2556,7 @@ ${late}` : late;
       return next.version !== summary.version;
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 4294967295)
       return false;
-    if (work.change.expectedVersion === summary.version && next.text !== work.target)
+    if (work.change.expectedVersion === work.change.version && next.text !== work.target)
       return false;
     const prior = count - Number(next.version !== summary.version);
     return committed === undefined ? prior >= minimum : prior === committed;
@@ -2529,19 +2570,46 @@ ${late}` : late;
         ops.set(op.version, op);
   }
   function originalGaps(work, next) {
+    if (work.pastes) {
+      if (submitted)
+        review();
+      pending = {
+        memberID: seat.memberID,
+        target: work.target,
+        change: { ...work.change, seq: seq++, expectedVersion: next.version },
+        pastes: { ...work.pastes, before: next.text }
+      };
+      committed = undefined;
+      return true;
+    }
     const ranges = peerEdits(summary, next, ops);
     const edits = residual(summary.text.length, queue);
     if (!edits.length)
       return false;
-    if (ranges && (submitted !== undefined || work.change.expectedVersion !== summary.version || !edits.some((e) => e.insert && !e.remove && ranges.some((r) => r.start < e.start && e.start < r.start + r.remove))))
+    if (ranges && (submitted !== undefined || !edits.some((e) => e.insert && !e.remove && ranges.some((r) => r.start < e.start && e.start < r.start + r.remove))))
       return false;
     if (submitted !== undefined)
       review();
-    queue = [edits];
-    pending = request(summary, edits, seat.memberID, seq++);
+    const size = edits.reduce((total, edit) => total + [...edit.insert].length, 0);
+    if (size <= 65536)
+      queue = [edits];
+    pending = request(summary, queue[0], seat.memberID, seq++);
+    if (queue.length > 1)
+      pending.pastes = { before: next.text, original: originalPastes(queue) };
     pending.change.expectedVersion = next.version;
     committed = undefined;
     return true;
+  }
+  function mergeReply(work, next, first) {
+    const batch = work.pastes;
+    const ranges = first && batch?.original.length ? aroundPaste(work.target, next.text, first, batch.before, ops.get(next.version)) : undefined;
+    merge(next, work.target, ranges);
+    if (!batch?.original[1] || sent || !queue.length || submitted?.remaining === 0)
+      return;
+    pending = request(summary, queue[0], seat.memberID, seq++);
+    pending.change.version = work.change.version;
+    pending.change.diff = batch.original[1];
+    pending.pastes = { before: next.text, original: batch.original.slice(1) };
   }
   async function accept(work, next) {
     const count = acknowledge(work, next);
@@ -2555,16 +2623,17 @@ ${late}` : late;
       return;
     pending = undefined;
     rejoined = false;
-    if (count !== null) {
-      queue.shift();
-      if (submitted)
-        submitted.remaining--;
-    }
     if (summary.logged || work.uncertain)
       note = undefined;
     if (submitted !== undefined && (count === null || next.text !== work.target))
       review();
-    merge(next, count === null ? summary.text : work.target);
+    if (count === null)
+      merge(next);
+    else {
+      if (submitted)
+        submitted.remaining--;
+      mergeReply(work, next, queue.shift()?.[0]);
+    }
     if (typeof count === "number") {
       committed = count;
       minimum = count;
@@ -2767,9 +2836,9 @@ ${late}` : late;
     },
     resync,
     unsaved() {
-      if (summary.logged || !pending || !pending.uncertain)
-        return;
-      return { draftID: summary.draftID, version: summary.version, text };
+      if (summary.logged || !pending?.uncertain)
+        return copy;
+      return { draftID: summary.draftID, version: summary.version, text, earlier: copy };
     },
     async stop() {
       await saving;
@@ -2874,6 +2943,13 @@ function summaryRoom(session, option, saved = new Map) {
     note.textContent = "Could not sync the summary. Select Summary to retry.";
     draw();
   }
+  function remember() {
+    const local = editor.unsaved();
+    if (local)
+      saved.set(key, { ...local, server: session.server });
+    else
+      saved.delete(key);
+  }
   let ready = Promise.resolve();
   function flush() {
     draw();
@@ -2896,8 +2972,8 @@ function summaryRoom(session, option, saved = new Map) {
       }
       await editor?.stop();
       const local = saved.get(key);
-      saved.delete(key);
       editor = createDraft(owner, next, display, report, local?.server === session.server ? local : undefined);
+      remember();
       editor.resync();
     }).catch(report);
   }
@@ -3004,9 +3080,8 @@ function summaryRoom(session, option, saved = new Map) {
       off();
       await ready;
       await editor?.stop();
-      const local = editor?.unsaved();
-      if (local)
-        saved.set(key, { ...local, server: session.server });
+      if (editor)
+        remember();
       seat = undefined;
     }
   };

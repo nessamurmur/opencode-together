@@ -125,3 +125,34 @@ export function peerEdits(before: Summary, after: Summary, ops: Map<string, Summ
     return snapshotEdits(before.text, after.text)
   return edits
 }
+
+// Keep independent pastes on their original gaps even if a peer deleted
+// both neighbours. A paste in an earlier insertion must follow its reply.
+export function originalPastes(queue: TextDiff[][]) {
+  const pastes: TextDiff[] = []
+  for (const batch of queue) {
+    if (batch.length !== 1 || batch[0].remove) break
+    const paste = { ...batch[0] }
+    for (let i = pastes.length - 1; i >= 0; i--) {
+      const { start, insert } = queue[i][0]
+      if (paste.start < start) continue
+      if (paste.start <= start + insert.length) return pastes
+      paste.start -= insert.length
+    }
+    pastes.push(paste)
+  }
+  return pastes
+}
+
+// When a paste is acknowledged on a newer base, the typed run is common
+// to both texts. Match the two sides separately, including when the paste
+// has no word boundaries or a peer inserted the same string.
+export function aroundPaste(target: string, after: string, paste: TextDiff, previous: string, op?: SummaryOp) {
+  const { start, insert } = paste
+  const actual = op?.ranges[0] ?? diff(previous, after)
+  if (actual.remove || actual.insert !== insert || applyRanges(previous, [actual]) !== after) return
+  const left = diff(target.slice(0, start), after.slice(0, actual.start))
+  const end = start + insert.length
+  const right = diff(target.slice(end), after.slice(actual.start + insert.length))
+  return [left, { ...right, start: end + right.start }].filter((edit) => edit.remove || edit.insert)
+}

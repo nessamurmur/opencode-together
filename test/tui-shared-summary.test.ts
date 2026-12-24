@@ -992,3 +992,202 @@ test("a delayed open at an unseen earlier version cannot invalidate the next com
     expect((await bo.seat.snapshot()).summary?.text).toBe("ABC")
   })
 })
+
+for (const withHistory of [true, false]) {
+  test(`two valid pastes survive a peer deletion across the first gap, history ${withHistory}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      bo.draft.change("abcde")
+      await Bun.sleep(0)
+      if (!withHistory) {
+        spyOn(ada.draft, "receive").mockImplementation(() => {})
+        if (!ada.seat.catchUp) throw new Error("Missing catch-up RPC")
+        spyOn(ada.seat, "catchUp").mockImplementation(async () => {
+          const { summary, ...snapshot } = await ada.seat.snapshot()
+          if (!summary) throw new Error("Missing draft")
+          return { ...snapshot, summary }
+        })
+      }
+      const { update } = ada.seat
+      const attempts = spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = bo.read().summary
+        await bo.seat.update(draftID, { version, diff: { start: 1, remove: 3, insert: "" } })
+        return update(...args)
+      })
+      const first = "x".repeat(33_000)
+      const last = "🦊".repeat(33_000)
+      ada.draft.change(`ab${first}cde`)
+      ada.draft.change(`ab${first}cde${last}`)
+      await ada.draft.stop()
+      const sizes = attempts.mock.calls.map(([, { diff }]) =>
+        [diff].flat().reduce((total, edit) => total + [...edit.insert].length, 0),
+      )
+      expect(sizes.every((size) => size <= 65_536)).toBe(true)
+      expect((await bo.seat.snapshot()).summary?.text === `a${first}e${last}`).toBe(true)
+      expect(ada.read().text === `a${first}e${last}`).toBe(true)
+      expect(prompts).toEqual([])
+    })
+  })
+}
+
+for (const peer of ["", "Bo's notes"]) {
+  test(`a deletion during Send preserves the revision after ${peer || "an empty successor"}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      ada.draft.change("Plan!")
+      await Bun.sleep(0)
+      const { send, open } = ada.seat
+      spyOn(ada.seat, "send").mockImplementationOnce((...args) => {
+        ada.draft.change("Plan")
+        return send(...args)
+      })
+      if (peer) {
+        spyOn(ada.seat, "open").mockImplementationOnce(async () => {
+          const { draftID, version } = await bo.seat.open()
+          await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: peer } })
+          return open()
+        })
+      }
+      ada.draft.send()
+      await ada.draft.stop()
+      const expected = peer ? `${peer}\nPlan` : "Plan"
+      expect(prompts).toEqual(["Room summary from Ada\nPlan!"])
+      expect((await bo.seat.snapshot()).summary?.text).toBe(expected)
+      expect(ada.read().text).toBe(expected)
+    })
+  })
+}
+
+test("a correction confined to typing after Send moves only the new text", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    ada.draft.change("Plan")
+    ada.draft.send()
+    ada.draft.change("Plan B")
+    ada.draft.change("Plan C")
+    await ada.draft.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe(" C")
+    expect(prompts).toEqual(["Room summary from Ada\nPlan"])
+  })
+})
+
+test("two independent pastes preserve a peer insertion inside a deletion across repeated misses", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("abcdefghij")
+    await Bun.sleep(0)
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { draftID, version } = bo.read().summary
+    const { update } = ada.seat
+    const attempts = spyOn(ada.seat, "update")
+      .mockImplementationOnce(async (...args) => {
+        await bo.seat.update(draftID, { version, diff: { start: 1, remove: 8, insert: "" } })
+        await bo.seat.update(draftID, { version, diff: { start: 5, remove: 0, insert: "!" } })
+        return update(...args)
+      })
+      .mockImplementationOnce(async (...args) => {
+        await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "A".repeat(32_768) } })
+        return update(...args)
+      })
+    const a = `${"A".repeat(32_767)}xA`
+    const b = "B".repeat(32_769)
+    ada.draft.change(`ab${a}cdefghij`)
+    ada.draft.change(`ab${a}cdefgh${b}ij`)
+    await ada.draft.stop()
+    expect(attempts.mock.calls.map(([, change]) => change.version === version)).toEqual([true, true, true, true])
+    const expected = `${"A".repeat(32_768)}a${a}!${b}j`
+    expect((await bo.seat.snapshot()).summary?.text === expected).toBe(true)
+    expect(ada.read().text === expected).toBe(true)
+    expect(prompts).toEqual([])
+  })
+})
+
+test("a peer Send between paste retries delivers one whole paste and moves only the other", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("abcde")
+    await Bun.sleep(0)
+    const { draftID, version } = bo.read().summary
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(async (...args) => {
+        await bo.seat.update(draftID, { version, diff: { start: 1, remove: 3, insert: "" } })
+        return update(...args)
+      })
+      .mockImplementationOnce(async (...args) => {
+        const first = await update(...args)
+        await bo.seat.send(draftID, first.version)
+        return first
+      })
+    const a = "a".repeat(33_000)
+    const b = "b".repeat(33_000)
+    ada.draft.change(`ab${a}cde`)
+    ada.draft.change(`ab${a}cde${b}`)
+    await ada.draft.stop()
+    expect(prompts.length).toBe(1)
+    expect(prompts[0] === `Room summary from Bo\na${a}e`).toBe(true)
+    expect((await bo.seat.snapshot()).summary?.text === b).toBe(true)
+    expect(ada.read().text === b).toBe(true)
+  })
+})
+
+test("multiple disconnects keep both recovery copies separate from the peer draft", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const original = ada.read().summary
+    bo.draft.change("Plan A")
+    await Bun.sleep(0)
+    const current = await ada.seat.open()
+    const update = spyOn(ada.seat, "update").mockRejectedValue(new Error("offline"))
+    const first = createDraft(
+      ada.seat,
+      current,
+      () => {},
+      () => {},
+      {
+        draftID: original.draftID,
+        version: original.version,
+        text: "Plan B",
+      },
+    )
+    first.change("Plan C")
+    await first.stop()
+    update.mockRestore()
+    bo.draft.change("Plan D")
+    await Bun.sleep(0)
+    const next = await ada.seat.open()
+    let shown: DraftState | undefined
+    const returned = createDraft(
+      ada.seat,
+      next,
+      (s) => {
+        shown = s
+      },
+      (e) => ada.errors.push(e),
+      first.unsaved(),
+    )
+    returned.resync()
+    await returned.stop()
+    expect(shown?.note).toContain("Plan C")
+    expect(shown?.note).toContain("Plan B")
+    expect((await bo.seat.snapshot()).summary?.text).toBe("Plan D")
+    expect(prompts).toEqual([])
+  })
+})
+
+test("same draft recovery keeps two large pastes within the room limit", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const initial = ada.read().summary
+    const text = `${"🦊".repeat(65_536)}B`
+    const draft = createDraft(
+      ada.seat,
+      initial,
+      () => {},
+      (error) => ada.errors.push(error),
+      {
+        draftID: initial.draftID,
+        version: initial.version,
+        text,
+      },
+    )
+    draft.resync()
+    await draft.stop()
+    expect((await bo.seat.snapshot()).summary?.text === text).toBe(true)
+    expect(draft.unsaved()).toBeUndefined()
+    expect(prompts).toEqual([])
+  })
+})

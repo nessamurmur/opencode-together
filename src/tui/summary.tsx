@@ -114,11 +114,15 @@ export function createSummary({
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const key = JSON.stringify([room, owner.location])
     const editor = createDraft(owner, initial, render, report, saved.get(key))
-    saved.delete(key)
-    owner.closeSummary = async () => {
-      await editor.stop()
+    const remember = () => {
       const local = editor.unsaved()
       if (local) saved.set(key, local)
+      else saved.delete(key)
+    }
+    remember()
+    owner.closeSummary = async () => {
+      await editor.stop()
+      remember()
     }
     active = editor
     editor.resync()

@@ -120,6 +120,12 @@ function room(
     fake,
     commands,
     errors,
+    async switchAway() {
+      const route = spyOn(ctx.ui.router, "current").mockReturnValueOnce({ type: "session", sessionID: "other" })
+      summary.draft()?.finish()
+      route.mockRestore()
+      await seat.closeSummary?.()
+    },
     field: () => field,
     read: () => latest.text,
     saved(text: string) {
@@ -914,4 +920,33 @@ test("revisiting Summary retries an unconfirmed default save without Send", asyn
   expect(r.read()).toBe("A")
   expect(draft.sentBy).toBeUndefined()
   expect(draft.note).toBeUndefined()
+})
+
+test("the terminal keeps the recovery copy on a second return to a changed draft", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const update = spyOn(r.seat, "update").mockRejectedValue(new Error("offline"))
+  draft.text = "Plan B"
+  await r.switchAway()
+  const peer = {
+    draftID: "one",
+    version: "peer",
+    text: "Plan A",
+    editors: [bo],
+    update: "",
+  }
+  spyOn(r.seat, "open").mockResolvedValue(peer)
+  const snapshot = await r.seat.snapshot?.()
+  if (!snapshot) throw new Error("Missing snapshot")
+  spyOn(r.seat, "snapshot").mockResolvedValue({ ...snapshot, summary: peer })
+  update.mockClear()
+  for (let visit = 1; visit <= 2; visit++) {
+    await r.summary.sendSummary("visit")
+    expect(r.summary.draft()?.text).toBe("Plan A")
+    expect(r.summary.draft()?.note).toContain("Plan B")
+    await r.switchAway()
+  }
+  expect(update).not.toHaveBeenCalled()
 })

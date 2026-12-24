@@ -115,6 +115,12 @@ export function summaryRoom(session, option, saved = new Map()) {
     draw()
   }
 
+  function remember() {
+    const local = editor.unsaved()
+    if (local) saved.set(key, { ...local, server: session.server })
+    else saved.delete(key)
+  }
+
   let ready = Promise.resolve()
   function flush() {
     draw()
@@ -133,8 +139,8 @@ export function summaryRoom(session, option, saved = new Map()) {
         }
         await editor?.stop()
         const local = saved.get(key)
-        saved.delete(key)
         editor = createDraft(owner, next, display, report, local?.server === session.server ? local : undefined)
+        remember()
         editor.resync()
       })
       .catch(report)
@@ -238,8 +244,7 @@ export function summaryRoom(session, option, saved = new Map()) {
       off()
       await ready
       await editor?.stop()
-      const local = editor?.unsaved()
-      if (local) saved.set(key, { ...local, server: session.server })
+      if (editor) remember()
       seat = undefined
     },
   }

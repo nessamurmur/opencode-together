@@ -825,3 +825,62 @@ test("Desktop keeps unconfirmed text for copying and stops on an expired retry",
     expect(note.textContent).toContain("Copy your edits")
   })
 })
+
+test("Desktop keeps the recovery copy on a second return to a changed draft", async () => {
+  await together(async ({ session, rpc, ada, prompts }) => {
+    const saved = new Map()
+    const update = rpc.update
+    async function visit(write) {
+      const desktop = summaryRoom(session, undefined, saved)
+      const seat = await desktop.rpc.join({ room: session.id, name: "Cal" })
+      try {
+        const page = new Element()
+        desktop.visit(page)
+        const [heading, note] = page.children
+        const input = page.children.find((child) => child.ariaLabel === "Room summary")
+        await settle(() => heading.textContent.startsWith("Editing"))
+        if (write) {
+          input.value = write
+          input.oninput()
+        }
+        await Bun.sleep(0)
+        return { text: input.value, note: note.textContent }
+      } finally {
+        await desktop.stop()
+        await rpc.leave({ room: session.id, memberID: seat.memberID, secret: seat.secret })
+      }
+    }
+    rpc.update = async () => {
+      throw new Error("offline")
+    }
+    await visit("Plan B")
+    const { draftID, version } = await rpc.open(ada)
+    await update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Plan A" } })
+    rpc.update = update
+    for (let visitNumber = 1; visitNumber <= 2; visitNumber++) {
+      const returned = await visit()
+      expect(returned.text).toBe("Plan A")
+      expect(returned.note).toContain("Plan B")
+    }
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Plan A")
+    expect(prompts).toEqual([])
+  })
+})
+
+test("a deletion that missed a peer Send carries the revision to Desktop", async () => {
+  await together(async ({ type, rpc, ada, input, prompts }) => {
+    type("Plan!")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      await rpc.send({ ...ada, draftID: request.draftID, expectedVersion: request.version })
+      return update(request)
+    }
+    type("Plan")
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\nPlan!"])
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Plan")
+    expect(input.value).toBe("Plan")
+  })
+})
