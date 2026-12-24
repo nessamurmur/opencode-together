@@ -884,3 +884,67 @@ test("a deletion that missed a peer Send carries the revision to Desktop", async
     expect(input.value).toBe("Plan")
   })
 })
+
+for (const [second, olderLast] of [
+  ["", false],
+  ["Plan C", false],
+  ["Plan C", true],
+]) {
+  test(`overlapping visits preserve ${second ? "both unsaved copies" : "the older failed save"}, older last ${olderLast}`, async () => {
+    await together(async ({ session, rpc, ada, prompts }) => {
+      const saved = new Map()
+      async function visit(name) {
+        const desktop = summaryRoom(session, undefined, saved)
+        const joined = await desktop.rpc.join({ room: session.id, name })
+        const page = new Element()
+        desktop.visit(page)
+        const [heading, note] = page.children
+        const input = page.children.find((child) => child.ariaLabel === "Room summary")
+        await settle(() => heading.textContent.startsWith("Editing"))
+        return {
+          note,
+          input,
+          type(text) {
+            input.value = text
+            input.oninput()
+          },
+          async close() {
+            await desktop.stop()
+            await rpc.leave({ room: session.id, memberID: joined.memberID, secret: joined.secret })
+          },
+        }
+      }
+      const update = rpc.update
+      const blocked = Promise.withResolvers()
+      const old = await visit("Cal")
+      let olderID
+      rpc.update = async ({ memberID }) => {
+        olderID ??= memberID
+        if (memberID === olderID) await blocked.promise
+        throw new Error("offline")
+      }
+      old.type("Plan B")
+      const closing = old.close()
+      const { draftID, version } = await rpc.open(ada)
+      await update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Plan A" } })
+      const current = await visit("Dee")
+      expect(current.input.value).toBe("Plan A")
+      if (second) current.type(second)
+      if (olderLast) await current.close()
+      blocked.resolve()
+      await closing
+      if (!olderLast) await current.close()
+      rpc.update = update
+      const returned = await visit("Eve")
+      try {
+        expect(returned.note.textContent).toContain("Plan B")
+        if (second) expect(returned.note.textContent).toContain("Plan C")
+        expect(returned.input.value).toBe("Plan A")
+        expect((await rpc.snapshot(ada)).summary.text).toBe("Plan A")
+        expect(prompts).toEqual([])
+      } finally {
+        await returned.close()
+      }
+    })
+  })
+}

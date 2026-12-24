@@ -950,3 +950,32 @@ test("the terminal keeps the recovery copy on a second return to a changed draft
   }
   expect(update).not.toHaveBeenCalled()
 })
+
+test("overlapping visits in the terminal keep the late recovery copy", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const blocked = Promise.withResolvers<void>()
+  const update = spyOn(r.seat, "update").mockImplementation(async () => {
+    await blocked.promise
+    throw new Error("offline")
+  })
+  draft.text = "Plan B"
+  const closing = r.switchAway()
+  const peer = { draftID: "one", version: "peer", text: "Plan A", editors: [bo], update: "" }
+  spyOn(r.seat, "open").mockResolvedValue(peer)
+  const snapshot = await r.seat.snapshot?.()
+  if (!snapshot) throw new Error("Missing snapshot")
+  spyOn(r.seat, "snapshot").mockResolvedValue({ ...snapshot, summary: peer })
+  await r.summary.sendSummary("visit")
+  expect(r.summary.draft()?.text).toBe("Plan A")
+  blocked.resolve()
+  await closing
+  update.mockClear()
+  await r.switchAway()
+  await r.summary.sendSummary("visit")
+  expect(r.summary.draft()?.text).toBe("Plan A")
+  expect(r.summary.draft()?.note).toContain("Plan B")
+  expect(update).not.toHaveBeenCalled()
+})

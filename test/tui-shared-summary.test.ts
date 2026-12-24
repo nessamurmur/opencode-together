@@ -1191,3 +1191,185 @@ test("same draft recovery keeps two large pastes within the room limit", async (
     expect(prompts).toEqual([])
   })
 })
+
+for (const mode of ["events", "catch-up", "snapshot"]) {
+  test(`bounded paste retry keeps a queued replacement on its selected word with ${mode}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      const initial = "abc left target right xyz"
+      bo.draft.change(initial)
+      await Bun.sleep(0)
+      if (mode !== "events") spyOn(ada.draft, "receive").mockImplementation(() => {})
+      if (mode === "snapshot" && ada.seat.catchUp) {
+        spyOn(ada.seat, "catchUp").mockImplementation(async () => {
+          const { summary, ...rest } = await ada.seat.snapshot()
+          if (!summary) throw new Error("Missing draft")
+          return { ...rest, summary }
+        })
+      }
+      const { draftID, version } = bo.read().summary
+      const { update } = ada.seat
+      let interim: string | undefined
+      const calls = spyOn(ada.seat, "update")
+        .mockImplementation((...args) => {
+          interim = ada.read().text
+          return update(...args)
+        })
+        .mockImplementationOnce(async (...args) => {
+          await bo.seat.update(draftID, {
+            version,
+            diff: [
+              { start: 1, remove: 2, insert: "" },
+              { start: 4, remove: 5, insert: "" },
+              { start: 15, remove: 6, insert: "" },
+            ],
+          })
+          return update(...args)
+        })
+      const first = "x".repeat(33_000)
+      const second = "y".repeat(33_000)
+      ada.draft.change(`ab${first}c left target right xyz`)
+      ada.draft.change(`ab${first}c left ${second} right xyz`, undefined, { start: 9 + first.length, remove: 6 })
+      await ada.draft.stop()
+      const expected = `a${first} ${second} xyz`
+      expect(
+        calls.mock.calls.every(([, { diff }]) => [diff].flat().reduce((n, e) => n + e.insert.length, 0) <= 65_536),
+      ).toBe(true)
+      expect((await bo.seat.snapshot()).summary?.text === expected).toBe(true)
+      expect(interim === expected).toBe(true)
+      expect(ada.read().text === expected).toBe(true)
+      expect(prompts).toEqual([])
+    })
+  })
+}
+
+for (const history of [true, false]) {
+  test(`late deletion keeps a teammate's sent wording with history ${history}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      bo.draft.change("Plan! Draft")
+      await Bun.sleep(0)
+      if (!history) spyOn(ada.draft, "receive").mockImplementation(() => {})
+      const { update, open } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = bo.read().summary
+        const written = await bo.seat.update(draftID, { version, diff: { start: 6, remove: 5, insert: "Final" } })
+        await bo.seat.send(draftID, written.version)
+        return update(...args)
+      })
+      spyOn(ada.seat, "open").mockImplementationOnce(async () => {
+        const next = await bo.seat.open()
+        await bo.seat.update(next.draftID, {
+          version: next.version,
+          diff: { start: 0, remove: 0, insert: "Peer note" },
+        })
+        return open()
+      })
+      ada.draft.change("Plan Draft")
+      await ada.draft.stop()
+      expect(prompts).toEqual(["Room summary from Bo\nPlan! Final"])
+      expect((await bo.seat.snapshot()).summary?.text).toBe("Peer note\nPlan Final")
+      expect(ada.read().text).toBe("Peer note\nPlan Final")
+    })
+  })
+}
+
+for (const extra of ["", " Next", "both ends"]) {
+  test(`undo during Send carries only new typing: ${extra || "nothing"}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      ada.draft.change("Plan!")
+      await Bun.sleep(0)
+      const { send } = ada.seat
+      const writes = spyOn(ada.seat, "update")
+      spyOn(ada.seat, "send").mockImplementationOnce((...args) => {
+        ada.draft.change("Plan")
+        ada.draft.change("Plan!")
+        if (extra) ada.draft.change("Plan! Next")
+        if (extra === "both ends") ada.draft.change("New Plan! Next")
+        return send(...args)
+      })
+      ada.draft.send()
+      await ada.draft.stop()
+      const current = (await bo.seat.snapshot()).summary
+      expect(prompts).toEqual(["Room summary from Ada\nPlan!"])
+      if (!extra) {
+        expect(writes).not.toHaveBeenCalled()
+        expect(current?.sentBy?.name).toBe("Ada")
+      } else {
+        expect(current?.text).toBe(extra === "both ends" ? "New  Next" : extra)
+        expect(current?.text).toBe(ada.read().text)
+      }
+    })
+  })
+}
+
+test("late deletion with no receipt keeps a copy without modifying a successor", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("Plan! Draft")
+    await Bun.sleep(0)
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      const written = await bo.seat.update(draftID, { version, diff: { start: 6, remove: 5, insert: "Final" } })
+      await bo.seat.send(draftID, written.version)
+      const next = await bo.seat.open()
+      await bo.seat.update(next.draftID, { version: next.version, diff: { start: 0, remove: 0, insert: "Peer note" } })
+      return update(...args)
+    })
+    ada.draft.change("Plan Draft")
+    await ada.draft.stop()
+    expect(prompts).toEqual(["Room summary from Bo\nPlan! Final"])
+    expect((await bo.seat.snapshot()).summary?.text).toBe("Peer note")
+    expect(ada.read().text).toBe("Peer note")
+    expect(ada.read().note).toContain("Plan Draft")
+    expect(ada.draft.unsaved()?.text).toBe("Plan Draft")
+  })
+})
+
+// Crossing the wire limit may change the grouping of requests, never the
+// location of a replacement or the intervening peer characters.
+for (const reversed of [false, true]) {
+  test(`replacement order survives deleted anchors above and below the wire limit, reverse ${reversed}`, async () => {
+    for (const size of [32768, 32769]) {
+      await twoTerminals(async (ada, bo, prompts) => {
+        const original = "abcdefghijklmnop"
+        bo.draft.change(original)
+        await Bun.sleep(0)
+        const { draftID, version } = bo.read().summary
+        const { update } = ada.seat
+        spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+          await bo.seat.update(draftID, {
+            version,
+            diff: [
+              { start: 1, remove: 4, insert: "" },
+              { start: 6, remove: 3, insert: "" },
+              { start: 11, remove: 4, insert: "" },
+            ],
+          })
+          await bo.seat.update(draftID, {
+            version,
+            diff: [
+              { start: 3, remove: 0, insert: "!" },
+              { start: 13, remove: 0, insert: "?" },
+            ],
+          })
+          return update(...args)
+        })
+        const x = "🦊".repeat(size)
+        const y = "Y".repeat(size)
+        const left = { start: 2, remove: 2, insert: x }
+        const right = { start: 12, remove: 2, insert: y }
+        let view = original
+        for (const edit of reversed ? [right, left] : [left, right]) {
+          const start = edit.start + (edit === right && !reversed ? x.length - 2 : 0)
+          view = view.slice(0, start) + edit.insert + view.slice(start + 2)
+          ada.draft.change(view, start + edit.insert.length, { start, remove: 2 })
+        }
+        await ada.draft.stop()
+        const expected = `a!${x}fjk?${y}p`
+        expect((await bo.seat.snapshot()).summary?.text === expected).toBe(true)
+        expect(ada.read().text === expected).toBe(true)
+        expect(prompts).toEqual([])
+      })
+    }
+  })
+}

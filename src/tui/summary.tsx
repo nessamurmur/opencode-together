@@ -14,13 +14,13 @@ import type { RoomKey, SummaryEvent } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
 import { writeSummary } from "./summarize.ts"
-import { createDraft, type DraftState, moveCursor, type UnconfirmedDraft } from "./summary-diff.ts"
+import { type DraftState, moveCursor, type UnconfirmedDraft, visitDraft } from "./summary-diff.ts"
 import type { RoomTab } from "./tabs.tsx"
 import type { View } from "./view.ts"
 
 export type Draft = {
   text: string
-  readonly change?: ReturnType<typeof createDraft>["change"]
+  readonly change?: ReturnType<typeof visitDraft>["change"]
   readonly move?: DraftState["move"]
   readonly draftID?: string
   readonly editors?: string
@@ -99,7 +99,7 @@ export function createSummary({
   const [writing, setWriting] = createSignal(false)
 
   const saved = new Map<string, UnconfirmedDraft>()
-  let active: ReturnType<typeof createDraft> | undefined
+  let active: ReturnType<typeof visitDraft> | undefined
   let openedBy: string | undefined
   let opening: { memberID: string; ready: Promise<void> } | undefined
 
@@ -113,17 +113,8 @@ export function createSummary({
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
     const key = JSON.stringify([room, owner.location])
-    const editor = createDraft(owner, initial, render, report, saved.get(key))
-    const remember = () => {
-      const local = editor.unsaved()
-      if (local) saved.set(key, local)
-      else saved.delete(key)
-    }
-    remember()
-    owner.closeSummary = async () => {
-      await editor.stop()
-      remember()
-    }
+    const editor = visitDraft(saved, key, owner, initial, render, report)
+    owner.closeSummary = editor.stop
     active = editor
     editor.resync()
     setDraft({

@@ -21,7 +21,7 @@ export default withHost({
     const [size, setSize] = createSignal(0)
     // A send can finish after the session or its panel unmounts.
     const drafts = ctx.storage.store("drafts", { schema: Schema.Record(Schema.String, Schema.String), initial: {} })
-    const summaries = new Map()
+    const summaries = new WeakMap()
     const divider = {}
     const key = "together:room"
     ctx.add(Style, css)

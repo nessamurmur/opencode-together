@@ -1,5 +1,5 @@
 import { parseModel, pickModel, summaryPrompt } from "../summary.ts"
-import { createDraft } from "../tui/summary-diff.ts"
+import { visitDraft } from "../tui/summary-diff.ts"
 import { el } from "./dom.js"
 import { Together } from "./room.js"
 
@@ -40,7 +40,9 @@ async function summarize({ server, id, location }, option, messages) {
   }
 }
 
-export function summaryRoom(session, option, saved = new Map()) {
+export function summaryRoom(session, option, servers = new WeakMap()) {
+  const saved = servers.get(session.server) ?? new Map()
+  servers.set(session.server, saved)
   const { id: room, location } = session
   const key = JSON.stringify([session.key, room, location])
   const method = Together.methods.say
@@ -115,12 +117,6 @@ export function summaryRoom(session, option, saved = new Map()) {
     draw()
   }
 
-  function remember() {
-    const local = editor.unsaved()
-    if (local) saved.set(key, { ...local, server: session.server })
-    else saved.delete(key)
-  }
-
   let ready = Promise.resolve()
   function flush() {
     draw()
@@ -138,9 +134,7 @@ export function summaryRoom(session, option, saved = new Map()) {
           return
         }
         await editor?.stop()
-        const local = saved.get(key)
-        editor = createDraft(owner, next, display, report, local?.server === session.server ? local : undefined)
-        remember()
+        editor = visitDraft(saved, key, owner, next, display, report)
         editor.resync()
       })
       .catch(report)
@@ -244,7 +238,6 @@ export function summaryRoom(session, option, saved = new Map()) {
       off()
       await ready
       await editor?.stop()
-      if (editor) remember()
       seat = undefined
     },
   }

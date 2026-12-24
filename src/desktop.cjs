@@ -2304,33 +2304,61 @@ function peerEdits(before, after, ops) {
     return snapshotEdits(before.text, after.text);
   return edits;
 }
-function originalPastes(queue) {
-  const pastes = [];
+function originalRanges(queue) {
+  const ranges = [];
   for (const batch of queue) {
-    if (batch.length !== 1 || batch[0].remove)
+    if (batch.length !== 1 || !batch[0].insert)
       break;
-    const paste = { ...batch[0] };
-    for (let i = pastes.length - 1;i >= 0; i--) {
-      const { start, insert } = queue[i][0];
-      if (paste.start < start)
+    const range = { ...batch[0] };
+    for (let i = ranges.length - 1;i >= 0; i--) {
+      const { start, remove, insert } = queue[i][0];
+      if (range.start + range.remove < start)
         continue;
-      if (paste.start <= start + insert.length)
-        return pastes;
-      paste.start -= insert.length;
+      if (range.start <= start + insert.length)
+        return ranges;
+      range.start += remove - insert.length;
     }
-    pastes.push(paste);
+    ranges.push(range);
   }
-  return pastes;
+  return ranges;
 }
-function aroundPaste(target, after, paste, previous, op) {
-  const { start, insert } = paste;
-  const actual = op?.ranges[0] ?? diff(previous, after);
-  if (actual.remove || actual.insert !== insert || applyRanges(previous, [actual]) !== after)
+function throughReply(before, guard, next, target, first, ops) {
+  const peer = peerEdits(before, guard, ops);
+  if (peer) {
+    const projected = transform(endpoints(peer), endpoints([first]), false);
+    if (applyRanges(target, projected) === next.text)
+      return projected;
+  }
+  const { start, insert } = first;
+  const actual = ops.get(next.version)?.ranges[0] ?? diff(guard.text, next.text);
+  if (actual.insert !== insert || applyRanges(guard.text, [actual]) !== next.text)
     return;
-  const left = diff(target.slice(0, start), after.slice(0, actual.start));
   const end = start + insert.length;
-  const right = diff(target.slice(end), after.slice(actual.start + insert.length));
-  return [left, { ...right, start: end + right.start }].filter((edit) => edit.remove || edit.insert);
+  const left = snapshotEdits(target.slice(0, start), next.text.slice(0, actual.start));
+  const right = snapshotEdits(target.slice(end), next.text.slice(actual.start + insert.length));
+  return [...left, ...right.map((e) => ({ ...e, start: e.start + end }))];
+}
+function visibleEdits(base, queue) {
+  return residual(base.length, queue).flatMap(({ start, remove, insert }) => {
+    if (!remove || !insert)
+      return [{ start, remove, insert }];
+    return snapshotEdits(base.slice(start, start + remove), insert).map((e) => ({ ...e, start: start + e.start }));
+  });
+}
+function rollover(base, receipt, queue, text, ops) {
+  if (base.text === text)
+    return { kind: "receipt" };
+  const edits = visibleEdits(base.text, queue);
+  if (!edits.length)
+    return { kind: "receipt" };
+  if (!text)
+    return { kind: "append", text: "" };
+  if (!edits.some((edit) => edit.remove))
+    return { kind: "append", text: edits.map((edit) => edit.insert).join("") };
+  if (receipt.draftID !== base.draftID || !receipt.sentBy)
+    return { kind: "recover", text };
+  const revised = rebaseEdits(base.text, receipt.text, [edits], peerEdits(base, receipt, ops));
+  return { kind: "append", text: revised.text === receipt.text ? "" : revised.text };
 }
 
 // src/tui/summary-diff.ts
@@ -2360,6 +2388,28 @@ function request(summary, edits, memberID, seq) {
   }
   return { memberID, change, target };
 }
+function visitDraft(saved, key, seat, initial, render, error) {
+  const local = saved.get(key);
+  saved.delete(key);
+  const editor = createDraft(seat, initial, render, error, local);
+  let closing;
+  async function close() {
+    await editor.stop();
+    const copy = editor.unsaved();
+    if (!copy)
+      return;
+    const other = saved.get(key);
+    if (other) {
+      copy.copyOnly = true;
+      let tail = copy;
+      while (tail.earlier)
+        tail = tail.earlier;
+      tail.earlier = other;
+    }
+    saved.set(key, copy);
+  }
+  return { ...editor, stop: () => closing ??= close() };
+}
 function createDraft(seat, initial, render, error, recovery) {
   let summary = initial;
   let text = initial.text;
@@ -2386,7 +2436,7 @@ function createDraft(seat, initial, render, error, recovery) {
   };
   let copy = recovery;
   if (recovery && !locked() && !initial.logged) {
-    if (recovery.draftID === initial.draftID && recovery.version === initial.version) {
+    if (!recovery.copyOnly && recovery.draftID === initial.draftID && recovery.version === initial.version) {
       copy = recovery.earlier;
       if (recovery.text !== initial.text) {
         text = recovery.text;
@@ -2424,10 +2474,6 @@ function createDraft(seat, initial, render, error, recovery) {
     summary = next;
     show(result.move);
   }
-  function lateText() {
-    const edits = residual(summary.text.length, queue);
-    return edits.some((edit) => edit.remove) ? text : edits.map((edit) => edit.insert).join("");
-  }
   async function afterSend() {
     const receipt = sent && !pending?.uncertain ? sent : (await seat.snapshot()).summary;
     if (locked())
@@ -2439,18 +2485,30 @@ function createDraft(seat, initial, render, error, recovery) {
       throw new Error("Could not confirm the previous draft. Copy your edits before leaving.");
     pending = undefined;
     sent = undefined;
-    if (receipt.sendUncertain || !residual(summary.text.length, queue).length) {
-      note = undefined;
+    if (receipt.sendUncertain)
+      return merge(receipt);
+    let result = rollover(summary, receipt, queue, text, ops);
+    if (result.kind === "receipt") {
+      queue = [];
+      note = recoveryNote(copy);
       return merge(receipt);
     }
+    const before = text;
     const next = await seat.open();
     if (locked())
       return;
-    const late = lateText();
+    if (text !== before)
+      result = rollover(summary, receipt, queue, text, ops);
+    moveToSuccessor(next, receipt, result);
+  }
+  function moveToSuccessor(next, receipt, result) {
+    if (result.kind === "recover")
+      copy = { draftID: summary.draftID, version: summary.version, text: result.text, earlier: copy, copyOnly: true };
+    const late = result.kind === "append" ? result.text : "";
     const insert = next.text && late ? `
 ${late}` : late;
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : "";
-    note = late ? `${who}Your edit moved to a new draft.` : undefined;
+    note = late ? `${who}Your edit moved to a new draft.` : recoveryNote(copy);
     advance(next);
     summary = next;
     ops.clear();
@@ -2570,14 +2628,14 @@ ${late}` : late;
         ops.set(op.version, op);
   }
   function originalGaps(work, next) {
-    if (work.pastes) {
+    if (work.retry) {
       if (submitted)
         review();
       pending = {
         memberID: seat.memberID,
         target: work.target,
         change: { ...work.change, seq: seq++, expectedVersion: next.version },
-        pastes: { ...work.pastes, before: next.text }
+        retry: { ...work.retry, guard: next }
       };
       committed = undefined;
       return true;
@@ -2586,7 +2644,10 @@ ${late}` : late;
     const edits = residual(summary.text.length, queue);
     if (!edits.length)
       return false;
-    if (ranges && (submitted !== undefined || !edits.some((e) => e.insert && !e.remove && ranges.some((r) => r.start < e.start && e.start < r.start + r.remove))))
+    if (ranges && !edits.some(({ start, remove, insert }) => {
+      const gap = start + remove;
+      return insert && ranges.some((r) => r.start < gap && gap < r.start + r.remove);
+    }))
       return false;
     if (submitted !== undefined)
       review();
@@ -2595,21 +2656,21 @@ ${late}` : late;
       queue = [edits];
     pending = request(summary, queue[0], seat.memberID, seq++);
     if (queue.length > 1)
-      pending.pastes = { before: next.text, original: originalPastes(queue) };
+      pending.retry = { guard: next, original: originalRanges(queue) };
     pending.change.expectedVersion = next.version;
     committed = undefined;
     return true;
   }
   function mergeReply(work, next, first) {
-    const batch = work.pastes;
-    const ranges = first && batch?.original.length ? aroundPaste(work.target, next.text, first, batch.before, ops.get(next.version)) : undefined;
+    const batch = work.retry;
+    const ranges = first && batch?.original.length ? throughReply(summary, batch.guard, next, work.target, first, ops) : undefined;
     merge(next, work.target, ranges);
     if (!batch?.original[1] || sent || !queue.length || submitted?.remaining === 0)
       return;
     pending = request(summary, queue[0], seat.memberID, seq++);
     pending.change.version = work.change.version;
     pending.change.diff = batch.original[1];
-    pending.pastes = { before: next.text, original: batch.original.slice(1) };
+    pending.retry = { guard: next, original: batch.original.slice(1) };
   }
   async function accept(work, next) {
     const count = acknowledge(work, next);
@@ -2874,7 +2935,9 @@ async function summarize({ server, id, location }, option, messages) {
     await client.session.remove({ sessionID }).catch(() => {});
   }
 }
-function summaryRoom(session, option, saved = new Map) {
+function summaryRoom(session, option, servers = new WeakMap) {
+  const saved = servers.get(session.server) ?? new Map;
+  servers.set(session.server, saved);
   const { id: room, location } = session;
   const key = JSON.stringify([session.key, room, location]);
   const method = Together.methods.say;
@@ -2943,13 +3006,6 @@ function summaryRoom(session, option, saved = new Map) {
     note.textContent = "Could not sync the summary. Select Summary to retry.";
     draw();
   }
-  function remember() {
-    const local = editor.unsaved();
-    if (local)
-      saved.set(key, { ...local, server: session.server });
-    else
-      saved.delete(key);
-  }
   let ready = Promise.resolve();
   function flush() {
     draw();
@@ -2971,9 +3027,7 @@ function summaryRoom(session, option, saved = new Map) {
         return;
       }
       await editor?.stop();
-      const local = saved.get(key);
-      editor = createDraft(owner, next, display, report, local?.server === session.server ? local : undefined);
-      remember();
+      editor = visitDraft(saved, key, owner, next, display, report);
       editor.resync();
     }).catch(report);
   }
@@ -3080,8 +3134,6 @@ function summaryRoom(session, option, saved = new Map) {
       off();
       await ready;
       await editor?.stop();
-      if (editor)
-        remember();
       seat = undefined;
     }
   };
@@ -3865,7 +3917,7 @@ var plugin_default = withHost({
     const [count, setCount] = createSignal(0);
     const [size, setSize] = createSignal(0);
     const drafts = ctx.storage.store("drafts", { schema: Schema.Record(Schema.String, Schema.String), initial: {} });
-    const summaries = new Map;
+    const summaries = new WeakMap;
     const divider = {};
     const key = "together:room";
     ctx.add(Style, css);

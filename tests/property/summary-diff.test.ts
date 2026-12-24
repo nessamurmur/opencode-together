@@ -114,3 +114,73 @@ test("a queued replacement keeps every peer insertion and every surviving code p
     const { text } = rebaseEdits(base, left + insert + right, batches, [change])
     expect(text).toBe(`${insert}cat.`)
   }))
+
+// Model the observable boundary, including two indistinguishable histories:
+// a peer may replace the sent wording and open another draft before our
+// rejected edit gets any evidence about the sent text.
+test("a late revision depends on the receipt, while undo carries only disjoint new typing", () =>
+  new hegel.Hegel(async (tc) => {
+    const left = `[${tc.draw(unicode, "old prefix")}]`
+    const mark = tc.draw(gs.sampledFrom(["!", "🦊", "e\u0301"]), "deleted")
+    const prefix = tc.draw(unicode, "new prefix")
+    const suffix = tc.draw(unicode, "new suffix")
+    const peer = tc.draw(gs.sampledFrom(["", "Peer note"]), "successor")
+    const restore = tc.draw(gs.booleans(), "undo")
+    const known = tc.draw(gs.booleans(), "receipt")
+    const sentBy = join(new Map(), "room", "Bo", 0).member
+    const base = { draftID: "first", version: "before", editors: [], update: "", text: `${left}${mark} Draft` }
+    const receipt = { ...base, version: "sent", text: `${left}${mark} Final`, sentBy }
+    let next = { ...base, draftID: "next", version: "peer", text: peer }
+    let opened = false
+    const errors: unknown[] = []
+    const writes: string[] = []
+    const editor = createDraft(
+      {
+        async send() {
+          throw new Error("Unexpected second Send")
+        },
+        async open() {
+          opened = true
+          return next
+        },
+        async snapshot() {
+          return {
+            lifetime: "one",
+            order: 1,
+            room: "room",
+            members: [],
+            messages: [],
+            summary: opened || !known ? next : receipt,
+          }
+        },
+        async update(id, { diff }) {
+          if (id === base.draftID) throw { type: "draft_sent" }
+          if (id !== next.draftID || Array.isArray(diff) || diff.remove || diff.start !== next.text.length)
+            throw new Error("Successor must be append-only")
+          writes.push(diff.insert)
+          next = { ...next, text: next.text + diff.insert, version: "saved" }
+          return next
+        },
+      },
+      base,
+      () => {},
+      (error) => errors.push(error),
+    )
+    let view = `${left} Draft`
+    editor.change(view, left.length, { start: left.length, remove: mark.length })
+    if (restore) {
+      view = base.text
+      editor.change(view, left.length + mark.length)
+    }
+    editor.change(prefix + view, prefix.length)
+    editor.change(prefix + view + suffix, prefix.length + view.length + suffix.length)
+    await editor.stop()
+    const carry = restore ? prefix + suffix : known ? `${prefix}${left} Final${suffix}` : ""
+    const append = peer && carry ? `\n${carry}` : carry
+    expect(errors).toEqual([])
+    expect(next.text).toBe(peer + append)
+    expect(writes).toEqual(append ? [append] : [])
+    expect(editor.unsaved()?.text).toBe(!restore && !known ? prefix + view + suffix : undefined)
+  })
+    .settings({ seed: 13901, testCases: 150 })
+    .run())

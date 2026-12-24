@@ -126,33 +126,76 @@ export function peerEdits(before: Summary, after: Summary, ops: Map<string, Summ
   return edits
 }
 
-// Keep independent pastes on their original gaps even if a peer deleted
-// both neighbours. A paste in an earlier insertion must follow its reply.
-export function originalPastes(queue: TextDiff[][]) {
-  const pastes: TextDiff[] = []
+// Disjoint edits keep their original Y.Text ranges even when a request
+// limit forces several writes. Stop at the first dependency on inserted text.
+export function originalRanges(queue: TextDiff[][]) {
+  const ranges: TextDiff[] = []
   for (const batch of queue) {
-    if (batch.length !== 1 || batch[0].remove) break
-    const paste = { ...batch[0] }
-    for (let i = pastes.length - 1; i >= 0; i--) {
-      const { start, insert } = queue[i][0]
-      if (paste.start < start) continue
-      if (paste.start <= start + insert.length) return pastes
-      paste.start -= insert.length
+    if (batch.length !== 1 || !batch[0].insert) break
+    const range = { ...batch[0] }
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const { start, remove, insert } = queue[i][0]
+      if (range.start + range.remove < start) continue
+      if (range.start <= start + insert.length) return ranges
+      range.start += remove - insert.length
     }
-    pastes.push(paste)
+    ranges.push(range)
   }
-  return pastes
+  return ranges
 }
 
-// When a paste is acknowledged on a newer base, the typed run is common
-// to both texts. Match the two sides separately, including when the paste
-// has no word boundaries or a peer inserted the same string.
-export function aroundPaste(target: string, after: string, paste: TextDiff, previous: string, op?: SummaryOp) {
-  const { start, insert } = paste
-  const actual = op?.ranges[0] ?? diff(previous, after)
-  if (actual.remove || actual.insert !== insert || applyRanges(previous, [actual]) !== after) return
-  const left = diff(target.slice(0, start), after.slice(0, actual.start))
+// Compare an acknowledged write with the local prediction. Project known
+// peer ranges through the same edit, verifying against the actual reply.
+// With snapshots only, use the accepted insertion as a common boundary.
+export function throughReply(
+  before: Summary,
+  guard: Summary,
+  next: Summary,
+  target: string,
+  first: TextDiff,
+  ops: Map<string, SummaryOp>,
+) {
+  const peer = peerEdits(before, guard, ops)
+  if (peer) {
+    const projected = transform(endpoints(peer), endpoints([first]), false)
+    if (applyRanges(target, projected) === next.text) return projected
+  }
+  const { start, insert } = first
+  const actual = ops.get(next.version)?.ranges[0] ?? diff(guard.text, next.text)
+  if (actual.insert !== insert || applyRanges(guard.text, [actual]) !== next.text) return
   const end = start + insert.length
-  const right = diff(target.slice(end), after.slice(actual.start + insert.length))
-  return [left, { ...right, start: end + right.start }].filter((edit) => edit.remove || edit.insert)
+  const left = snapshotEdits(target.slice(0, start), next.text.slice(0, actual.start))
+  const right = snapshotEdits(target.slice(end), next.text.slice(actual.start + insert.length))
+  return [...left, ...right.map((e) => ({ ...e, start: e.start + end }))]
+}
+
+// In-flight operations need identity, including delete-and-retype. Across
+// Send only visible changes carry over. Compare each residual span separately
+// so two insertions never copy the sent words between them.
+function visibleEdits(base: string, queue: TextDiff[][]) {
+  return residual(base.length, queue).flatMap(({ start, remove, insert }) => {
+    if (!remove || !insert) return [{ start, remove, insert }]
+    return snapshotEdits(base.slice(start, start + remove), insert).map((e) => ({ ...e, start: start + e.start }))
+  })
+}
+
+export type Rollover = { kind: "receipt" } | { kind: "append"; text: string } | { kind: "recover"; text: string }
+
+// Only a receipt for this draft identifies the sent body. Without it,
+// leave the revision for manual recovery.
+export function rollover(
+  base: Summary,
+  receipt: Summary,
+  queue: TextDiff[][],
+  text: string,
+  ops: Map<string, SummaryOp>,
+): Rollover {
+  if (base.text === text) return { kind: "receipt" }
+  const edits = visibleEdits(base.text, queue)
+  if (!edits.length) return { kind: "receipt" }
+  if (!text) return { kind: "append", text: "" }
+  if (!edits.some((edit) => edit.remove)) return { kind: "append", text: edits.map((edit) => edit.insert).join("") }
+  if (receipt.draftID !== base.draftID || !receipt.sentBy) return { kind: "recover", text }
+  const revised = rebaseEdits(base.text, receipt.text, [edits], peerEdits(base, receipt, ops))
+  return { kind: "append", text: revised.text === receipt.text ? "" : revised.text }
 }
