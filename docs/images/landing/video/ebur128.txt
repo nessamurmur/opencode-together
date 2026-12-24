@@ -2,14 +2,14 @@ landing.mp4
 Summary:
 
   Integrated loudness:
-    I:         -16.1 LUFS
+    I:         -16.2 LUFS
     Threshold: -26.4 LUFS
 
   Loudness range:
-    LRA:         3.6 LU
-    Threshold: -36.3 LUFS
-    LRA low:   -18.2 LUFS
-    LRA high:  -14.6 LUFS
+    LRA:         5.7 LU
+    Threshold: -36.4 LUFS
+    LRA low:   -20.2 LUFS
+    LRA high:  -14.5 LUFS
 
   True peak:
     Peak:       -1.7 dBFS
@@ -17,14 +17,14 @@ landing.webm
 Summary:
 
   Integrated loudness:
-    I:         -16.1 LUFS
-    Threshold: -26.3 LUFS
+    I:         -16.2 LUFS
+    Threshold: -26.4 LUFS
 
   Loudness range:
-    LRA:         3.5 LU
-    Threshold: -36.3 LUFS
-    LRA low:   -18.2 LUFS
-    LRA high:  -14.6 LUFS
+    LRA:         5.7 LU
+    Threshold: -36.4 LUFS
+    LRA low:   -20.1 LUFS
+    LRA high:  -14.4 LUFS
 
   True peak:
-    Peak:       -1.4 dBFS
+    Peak:       -1.3 dBFS

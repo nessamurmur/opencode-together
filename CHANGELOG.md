@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- The project site and captioned walkthrough now flag the very early preview, explain guest access and chat summaries, and invite testing and feedback. The fox, turtle and owl return in light and dark Garden colours.
+
 - Hosted rooms now open with the session title "Hosted room", and the host appears as "Host" in the Room roster unless `OPENCODE_TOGETHER_NAME` is set.
 - Room slash commands that take arguments (`/chat`, `/invite`, `/join`, and `/room`) now run on the first Enter press in the terminal while autocomplete is open, while partial prefixes such as `/ch` keep normal completion.
 - In the terminal, the **Summary** tab now frames the shared draft in a bordered **Edit together** box with distinct focused and unfocused borders, a visible block cursor while focused, and reliable line breaks via Shift+Enter, Alt+Enter, or Ctrl+J while plain Enter still sends.

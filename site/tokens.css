@@ -1,64 +1,109 @@
-:root {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --font-size-xs: 0.8125rem;
-  --font-size-sm: 0.9375rem;
-  --font-size-base: 1.0625rem;
-  --font-size-md: 1.25rem;
-  --font-size-xl: 2.25rem;
-  --font-size-display-min: 2rem;
-  --font-size-display-max: 3.75rem;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.5rem;
-  --space-6: 2rem;
-  --space-7: 3rem;
-  --radius-sm: 0.375rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1.25rem;
-  --size-wrap: 71rem;
-  --size-measure: 40rem;
-  --size-target: 2.75rem;
-  --size-ring: 3px;
-  --color-mint: #75e6bf;
-  --color-on-mint: #092219;
-  --color-bg: #faf9f5;
-  --color-surface: #ffffff;
-  --color-surface-2: #efeee8;
-  --color-text: #111214;
-  --color-text-muted: #4f545b;
-  --color-border: #deded5;
-  --color-border-strong: #777971;
-  --color-accent: #00684f;
-  --color-on-accent: #ffffff;
-  --color-now-bg: #e1f5ed;
-  --color-now-fg: #006449;
-  --color-soon-bg: #fbefc9;
-  --color-soon-fg: #6b4e00;
-  --person-fox: #a04100;
-  --person-turtle: #00756b;
-  --person-owl: #6e40c9;
-  color-scheme: light dark;
+/* Keep the page and walkthrough on the Garden palette.
+   https://blog.nessajane.tech/brand-kit/ */
+@font-face {
+  font-family: "Inter Tight";
+  src: url("assets/fonts/inter-tight-600.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
 }
+
+@font-face {
+  font-family: Inter;
+  src: url("assets/fonts/inter-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Inter;
+  src: url("assets/fonts/inter-600.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("assets/fonts/ibm-plex-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --font-sans: Inter, system-ui, sans-serif;
+  --font-display: "Inter Tight", Inter, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --weight-regular: 400;
+  --weight-strong: 600;
+  --text-micro: 0.75rem;
+  --text-small: 0.875rem;
+  --text-body: 1.125rem;
+  --text-heading: 1.5rem;
+  --text-title: 2.25rem;
+  --text-display: 3rem;
+  --leading-body: 1.65;
+  --leading-title: 1.08;
+  --space-xs: 0.25rem;
+  --space-s: 0.5rem;
+  --space-m: 1.25rem;
+  --space-l: 2.75rem;
+  --space-xl: 4.5rem;
+  --radius: 2px;
+  --focus-width: 3px;
+  --measure: 65ch;
+  --sidenote: 13rem;
+  --gutter: 1.5rem;
+
+  /* Garden, light */
+  --paper: #f7f6f9;
+  --ink: #101015;
+  --muted: #505765;
+  --accent: #70142b;
+  --blood: #b20d2c;
+  --emerald: #006148;
+  --plum: #69365f;
+  --rule: #9e5469;
+  --chat-nj: #f4e6ed;
+  --code-bg: #eaeaf0;
+
+  --focus: var(--emerald);
+  --code-ink: var(--ink);
+  --code-keyword: var(--accent);
+  --code-string: var(--emerald);
+  --code-number: var(--plum);
+  --code-comment: var(--muted);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #101015;
+  --ink: #e8e9ef;
+  --muted: #b2b8c6;
+  --accent: #ff8d9f;
+  --blood: #fa516a;
+  --emerald: #69dbb0;
+  --plum: #d7a4d2;
+  --rule: #aa435a;
+  --chat-nj: #331b2a;
+  --code-bg: #20212b;
+}
+
+/* Follow the system unless the reader has selected a theme. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0c0e10;
-    --color-surface: #16191d;
-    --color-surface-2: #1e2127;
-    --color-text: #f4f5f6;
-    --color-text-muted: #b0b5be;
-    --color-border: #2f343c;
-    --color-border-strong: #8b929e;
-    --color-accent: var(--color-mint);
-    --color-on-accent: var(--color-on-mint);
-    --color-now-bg: #12342b;
-    --color-now-fg: #87edc5;
-    --color-soon-bg: #2a2415;
-    --color-soon-fg: #e3b341;
-    --person-fox: #ffa657;
-    --person-turtle: #39c5bb;
-    --person-owl: #d2a8ff;
+  :root:not([data-theme]) {
+    --paper: #101015;
+    --ink: #e8e9ef;
+    --muted: #b2b8c6;
+    --accent: #ff8d9f;
+    --blood: #fa516a;
+    --emerald: #69dbb0;
+    --plum: #d7a4d2;
+    --rule: #aa435a;
+    --chat-nj: #331b2a;
+    --code-bg: #20212b;
   }
 }
