@@ -8,7 +8,10 @@ import { openSeat, type SeatRpc } from "../src/tui/seat.ts"
 import type { View } from "../src/tui/view.ts"
 import { freshRoom } from "../tests/property/support/room.ts"
 
+// Restore Bun's stack handling for Hegel after compiling the Summary component.
+const { prepareStackTrace, stackTraceLimit } = Error
 const { createSummary } = await import("../src/tui/summary.tsx")
+Object.assign(Error, { prepareStackTrace, stackTraceLimit })
 
 for (const reason of ["rename", "expiry"]) {
   test(`/summary lists both editors after ${reason}`, async () => {

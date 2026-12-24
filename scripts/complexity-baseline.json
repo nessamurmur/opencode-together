@@ -23,7 +23,6 @@
     "src/summary-ot.ts::verifiedCounts.return <anonymous>": 17,
     "src/summary-storage.ts::fold": 51,
     "src/summary-storage.ts::verify": 16,
-    "src/tui/summary-diff.ts::createDraft.save": 21,
     "src/tui/summary.tsx::createSummary.sendSummary": 30,
     "src/vm/index.ts::vmBackend.exchange": 22
   }

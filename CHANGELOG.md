@@ -4,6 +4,8 @@ All notable user-visible changes go here. The format follows [Keep a Changelog](
 
 ## Unreleased
 
+- Desktop and terminal [summary editors](docs/summary.md#editing-together) keep queued edits and selections on the intended words during concurrent typing. They retry interrupted saves, keep recovery copies across repeated session changes and ask for another review if a rejected paste changes what Enter would send. Queued replacements keep their place across separate paste retries. Edits during Send preserve a teammate’s wording when the sent text is available. Otherwise, you can copy your revision from the recovery message. Undoing a change during Send no longer duplicates the sent text.
+
 - The project site and captioned walkthrough now flag the very early preview, explain guest access and chat summaries, and invite testing and feedback. The fox, turtle and owl return in light and dark Garden colours.
 
 - Hosted rooms now open with the session title "Hosted room", and the host appears as "Host" in the Room roster unless `OPENCODE_TOGETHER_NAME` is set.

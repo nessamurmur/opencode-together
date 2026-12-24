@@ -62,7 +62,7 @@ async function together(run) {
           events: {
             async emit(name, data) {
               listeners.get(name)?.({ data })
-              if (name === "summary") editor?.receive(data.summary)
+              if (name === "summary") editor?.receive(data.summary, data.op)
             },
           },
         }
@@ -479,3 +479,472 @@ test("Desktop locks an already open draft read-only when server reports delivery
     await server.stop()
   }
 })
+
+test.each([" Next", " "])("a pending Desktop insertion avoids resend while saving %j", async (first) => {
+  await together(async ({ input, type, editor, rpc, ada }) => {
+    editor.change("send it now.")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      if (first === " ") type("send it now. Next")
+      type("send all of it now. Next")
+      const { draftID, version } = request
+      const next = await update({
+        ...ada,
+        draftID,
+        version,
+        diff: { start: 8, remove: 3, insert: "and resend later" },
+      })
+      await update({ ...ada, draftID, version: next.version, diff: { start: 0, remove: 5, insert: "review " } })
+      return update(request)
+    }
+    type(`send it now.${first}`)
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("review all of it and resend later. Next")
+    expect(input.value).toBe("review all of it and resend later. Next")
+  })
+})
+
+test("a pending replacement ends after a long identifier", async () => {
+  await together(async ({ type, editor, rpc, ada }) => {
+    const name = "internationalizationConfigurationSettings"
+    const before = `Use dog ${name} now.`
+    editor.change(before)
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      type("Use cat now. Next")
+      const { draftID, version } = request
+      await update({
+        ...ada,
+        draftID,
+        version,
+        diff: { start: 0, remove: before.length, insert: `Check dog ${name} tomorrow.` },
+      })
+      return update(request)
+    }
+    type(`${before} Next`)
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Check cat tomorrow. Next")
+  })
+})
+
+test("the Desktop caret stays before it when send becomes part of resend", async () => {
+  await together(async ({ input, editor }) => {
+    editor.change("send it now.")
+    await Bun.sleep(0)
+    input.setSelectionRange(5, 5)
+    editor.change("review it and resend later.")
+    await Bun.sleep(0)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([7, 7])
+  })
+})
+
+test("retyping a deleted character while saving keeps the new insertion", async () => {
+  await together(async ({ type, rpc, ada, input }) => {
+    type("dog")
+    await Bun.sleep(0)
+    type("dog!")
+    type("dog")
+    type("dog!")
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("dog!")
+    expect(input.value).toBe("dog!")
+  })
+})
+
+test("a replacement stays before its unsaved suffix", async () => {
+  await together(async ({ type, rpc, ada, input }) => {
+    for (let i = 0; i < 16; i++) {
+      type("dog")
+      await Bun.sleep(0)
+      type("dog.")
+      type("cat.")
+      await Bun.sleep(0)
+      expect((await rpc.snapshot(ada)).summary.text).toBe("cat.")
+      expect(input.value).toBe("cat.")
+    }
+  })
+})
+
+test("a teammate sending during a queued replacement sees the complete replacement", async () => {
+  await together(async ({ type, rpc, ada, prompts }) => {
+    type("dog")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      const next = await update(request)
+      if (next.text !== "dog.") {
+        rpc.update = update
+        await rpc.send({ ...ada, draftID: next.draftID, expectedVersion: next.version })
+      }
+      return next
+    }
+    type("dog.")
+    type("cat.")
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\ncat."])
+  })
+})
+
+test("a selection follows the second of two repeated words after a third is inserted before both", async () => {
+  await together(async ({ input, type, read, rpc, ada }) => {
+    type("dog dog")
+    await Bun.sleep(0)
+    input.setSelectionRange(4, 7)
+    const { draftID, version } = read().summary
+    await rpc.update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "dog " } })
+    await Bun.sleep(0)
+    expect(input.value).toBe("dog dog dog")
+    expect([input.selectionStart, input.selectionEnd]).toEqual([8, 11])
+  })
+})
+
+test("rejecting a replacement keeps later edits on either side of it", async () => {
+  await together(async ({ type, input, rpc, ada }) => {
+    type("Status: ready")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async () => {
+      rpc.update = update
+      throw Object.assign(new Error("invalid_update"), { type: "invalid_update" })
+    }
+    type("Status: waiting")
+    type("(waiting")
+    type("(waiting)")
+    await Bun.sleep(0)
+    expect(input.value).toBe("(ready)")
+    expect((await rpc.snapshot(ada)).summary.text).toBe(input.value)
+  })
+})
+
+test("an insertion sent before its reply was lost stays out of the next draft", async () => {
+  await together(async ({ type, rpc, ada, input, prompts }) => {
+    type("dog")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      const { draftID, version } = await update(request)
+      await rpc.send({ ...ada, draftID, expectedVersion: version })
+      throw new Error("lost reply")
+    }
+    type("cat dog")
+    type("big cat dog")
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\ncat dog"])
+    expect((await rpc.snapshot(ada)).summary.text).toBe("big ")
+    expect(input.value).toBe("big ")
+  })
+})
+
+test("two valid pastes move to the next draft within the per-request limit", async () => {
+  await together(async ({ type, rpc, ada, read, input, prompts }) => {
+    type("dog")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      if (request.diff.insert.length > 65_536) throw Object.assign(new Error("too long"), { type: "rpc.invalid_input" })
+      return update(request)
+    }
+    const first = "a".repeat(32_769)
+    const second = `${"b".repeat(32_766)}🦊b`
+    const { draftID, version } = read().summary
+    const sent = rpc.send({ ...ada, draftID, expectedVersion: version })
+    type(`${first}dog`)
+    type(`${first}${second}dog`)
+    await sent
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\ndog"])
+    expect(input.value.length).toBe(65_538)
+    expect(input.value).toBe(first + second)
+    expect((await rpc.snapshot(ada)).summary.text).toBe(first + second)
+  })
+})
+
+test("replacing pending typing leaves a teammate's insertion between its characters", async () => {
+  await together(async ({ type, rpc, ada, input }) => {
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      const { draftID, version } = await update(request)
+      type("X")
+      return update({ ...ada, draftID, version, diff: { start: 1, remove: 0, insert: "!" } })
+    }
+    type("ab")
+    await Bun.sleep(0)
+    expect((await rpc.snapshot(ada)).summary.text).toBe("!X")
+    expect(input.value).toBe("!X")
+  })
+})
+function queuedEdit(before, local, first, second, expected) {
+  return together(async ({ input, type, editor, rpc, ada }) => {
+    editor.change(`${before}!`)
+    await Bun.sleep(0)
+    const { memberID, secret } = await rpc.join({ room: ada.room, name: "Cy" })
+    const cy = { room: ada.room, memberID, secret }
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      type(local)
+      const { draftID, version } = request
+      await update({ ...ada, draftID, version, diff: first })
+      await update({ ...cy, draftID, version, diff: second })
+      return update(request)
+    }
+    type(before)
+    await Bun.sleep(0)
+    await rpc.leave(cy)
+    expect((await rpc.snapshot(ada)).summary.text).toBe(expected)
+    expect(input.value).toBe(expected)
+  })
+}
+
+test("a pending replacement next to a long identifier keeps the distant phrase", () => {
+  const phrase = "dog internationalizationConfigurationSettings"
+  const suffix = " in the lab."
+  return queuedEdit(
+    `Use ${phrase}${suffix}`,
+    "Use cat in the lab.",
+    { start: 0, remove: 3, insert: "Check" },
+    { start: 4 + phrase.length, remove: suffix.length, insert: " tomorrow. Meet in the hall." },
+    "Check cat tomorrow. Meet in the hall.",
+  )
+})
+
+test("a third writer deleting the anchor leaves the insertion inside a replacement", () =>
+  queuedEdit("abcde", "aXe", { start: 2, remove: 2, insert: "" }, { start: 2, remove: 0, insert: "!" }, "a!Xe"))
+
+test("insertions after b and c stay in order inside a replacement", () =>
+  queuedEdit("abcde", "abc?de", { start: 1, remove: 3, insert: "X" }, { start: 2, remove: 0, insert: "!" }, "a!?Xe"))
+
+test("backspace removes the selected occurrence of a repeated character", async () => {
+  await together(async ({ type, input, rpc, ada, read }) => {
+    type("aa")
+    await Bun.sleep(0)
+    const { draftID, version } = read().summary
+    input.setSelectionRange(1, 1)
+    input.onbeforeinput({ inputType: "deleteContentBackward" })
+    input.setSelectionRange(0, 0)
+    input.value = "a"
+    input.oninput({ inputType: "deleteContentBackward" })
+    await rpc.update({ ...ada, draftID, version, diff: { start: 1, remove: 0, insert: "!" } })
+    await Bun.sleep(0)
+    expect(input.value).toBe("!a")
+  })
+})
+
+test("Enter during a rejected paste restores the selection and requires another review", async () => {
+  await together(async ({ type, rpc, input, prompts }) => {
+    type("Ready")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      if (request.diff.insert === "paste") throw Object.assign(new Error("invalid_update"), { type: "invalid_update" })
+      return update(request)
+    }
+    type("Ready.")
+    input.setSelectionRange(0, 5)
+    input.onbeforeinput({ inputType: "insertFromPaste", data: null })
+    input.setSelectionRange(5, 5)
+    input.value = "paste."
+    input.oninput({ inputType: "insertFromPaste", data: null })
+    input.onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} })
+    await Bun.sleep(0)
+    expect(prompts).toEqual([])
+    expect(input.value).toBe("Ready.")
+    input.onkeydown({ key: "Enter", preventDefault() {}, stopPropagation() {} })
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Bo\nReady."])
+  })
+})
+
+test("revisiting a logged Desktop draft explicitly retries a same-seat save with Send still off", async () => {
+  const room = freshRoom()
+  const location = { directory: "/project" }
+  const host = await startRoom(0, async () => {}, location.directory, undefined, { summaryLog: () => true })
+  const prior = globalThis.document
+  globalThis.document = { createElement: () => new Element() }
+  const rpc = serverRpc(host)
+  const update = rpc.update
+  const attempts = []
+  rpc.update = async (input) => {
+    attempts.push(input)
+    if (attempts.length === 1) throw new Error("Offline")
+    return update(input)
+  }
+  const desktop = summaryRoom({ id: room, location, server: { client: { rpc: () => rpc } } })
+  const chat = createRoom({ rpc: desktop.rpc, room, location: { location }, name: "Bo" })
+  try {
+    chat.start()
+    const page = new Element()
+    desktop.visit(page)
+    const [heading, note] = page.children
+    const input = page.children.find((child) => child.ariaLabel === "Room summary")
+    const send = page.children.at(-1)
+    await settle(() => heading.textContent.startsWith("Editing"))
+    input.value = "Hello"
+    input.oninput()
+    await settle(() => note.textContent.includes("retry"))
+    await desktop.rpc.snapshot({ room })
+    expect(attempts).toHaveLength(1)
+    desktop.visit(page)
+    await settle(() => attempts.length === 2 && !note.textContent)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[1]).toEqual(attempts[0])
+    expect((await host.snapshot(room)).summary?.text).toBe("Hello")
+    expect(send.hidden).toBeTrue()
+    expect(send.disabled).toBeTrue()
+  } finally {
+    globalThis.document = prior
+    await desktop.stop()
+    await chat.stop()
+    await host.stop()
+  }
+})
+
+test("Desktop keeps unconfirmed text for copying and stops on an expired retry", async () => {
+  await together(async ({ rpc, type, input, send, note, prompts }) => {
+    let attempts = 0
+    rpc.update = async () => {
+      attempts++
+      throw { type: "request_expired" }
+    }
+    type("A")
+    await Bun.sleep(0)
+    expect(note.textContent).toContain("Copy your edits")
+    type("AB")
+    send.click()
+    await Bun.sleep(0)
+    expect(attempts).toBe(1)
+    expect(prompts).toEqual([])
+    expect(input.value).toBe("AB")
+    expect(input.readOnly).toBe(false)
+    expect(note.textContent).toContain("Copy your edits")
+  })
+})
+
+test("Desktop keeps the recovery copy on a second return to a changed draft", async () => {
+  await together(async ({ session, rpc, ada, prompts }) => {
+    const saved = new Map()
+    const update = rpc.update
+    async function visit(write) {
+      const desktop = summaryRoom(session, undefined, saved)
+      const seat = await desktop.rpc.join({ room: session.id, name: "Cal" })
+      try {
+        const page = new Element()
+        desktop.visit(page)
+        const [heading, note] = page.children
+        const input = page.children.find((child) => child.ariaLabel === "Room summary")
+        await settle(() => heading.textContent.startsWith("Editing"))
+        if (write) {
+          input.value = write
+          input.oninput()
+        }
+        await Bun.sleep(0)
+        return { text: input.value, note: note.textContent }
+      } finally {
+        await desktop.stop()
+        await rpc.leave({ room: session.id, memberID: seat.memberID, secret: seat.secret })
+      }
+    }
+    rpc.update = async () => {
+      throw new Error("offline")
+    }
+    await visit("Plan B")
+    const { draftID, version } = await rpc.open(ada)
+    await update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Plan A" } })
+    rpc.update = update
+    for (let visitNumber = 1; visitNumber <= 2; visitNumber++) {
+      const returned = await visit()
+      expect(returned.text).toBe("Plan A")
+      expect(returned.note).toContain("Plan B")
+    }
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Plan A")
+    expect(prompts).toEqual([])
+  })
+})
+
+test("a deletion that missed a peer Send carries the revision to Desktop", async () => {
+  await together(async ({ type, rpc, ada, input, prompts }) => {
+    type("Plan!")
+    await Bun.sleep(0)
+    const update = rpc.update
+    rpc.update = async (request) => {
+      rpc.update = update
+      await rpc.send({ ...ada, draftID: request.draftID, expectedVersion: request.version })
+      return update(request)
+    }
+    type("Plan")
+    await Bun.sleep(0)
+    expect(prompts).toEqual(["Room summary from Ada\nPlan!"])
+    expect((await rpc.snapshot(ada)).summary.text).toBe("Plan")
+    expect(input.value).toBe("Plan")
+  })
+})
+
+for (const [second, olderLast] of [
+  ["", false],
+  ["Plan C", false],
+  ["Plan C", true],
+]) {
+  test(`overlapping visits preserve ${second ? "both unsaved copies" : "the older failed save"}, older last ${olderLast}`, async () => {
+    await together(async ({ session, rpc, ada, prompts }) => {
+      const saved = new Map()
+      async function visit(name) {
+        const desktop = summaryRoom(session, undefined, saved)
+        const joined = await desktop.rpc.join({ room: session.id, name })
+        const page = new Element()
+        desktop.visit(page)
+        const [heading, note] = page.children
+        const input = page.children.find((child) => child.ariaLabel === "Room summary")
+        await settle(() => heading.textContent.startsWith("Editing"))
+        return {
+          note,
+          input,
+          type(text) {
+            input.value = text
+            input.oninput()
+          },
+          async close() {
+            await desktop.stop()
+            await rpc.leave({ room: session.id, memberID: joined.memberID, secret: joined.secret })
+          },
+        }
+      }
+      const update = rpc.update
+      const blocked = Promise.withResolvers()
+      const old = await visit("Cal")
+      let olderID
+      rpc.update = async ({ memberID }) => {
+        olderID ??= memberID
+        if (memberID === olderID) await blocked.promise
+        throw new Error("offline")
+      }
+      old.type("Plan B")
+      const closing = old.close()
+      const { draftID, version } = await rpc.open(ada)
+      await update({ ...ada, draftID, version, diff: { start: 0, remove: 0, insert: "Plan A" } })
+      const current = await visit("Dee")
+      expect(current.input.value).toBe("Plan A")
+      if (second) current.type(second)
+      if (olderLast) await current.close()
+      blocked.resolve()
+      await closing
+      if (!olderLast) await current.close()
+      rpc.update = update
+      const returned = await visit("Eve")
+      try {
+        expect(returned.note.textContent).toContain("Plan B")
+        if (second) expect(returned.note.textContent).toContain("Plan C")
+        expect(returned.input.value).toBe("Plan A")
+        expect((await rpc.snapshot(ada)).summary.text).toBe("Plan A")
+        expect(prompts).toEqual([])
+      } finally {
+        await returned.close()
+      }
+    })
+  })
+}

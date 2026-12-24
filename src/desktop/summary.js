@@ -1,49 +1,7 @@
 import { parseModel, pickModel, summaryPrompt } from "../summary.ts"
+import { visitDraft } from "../tui/summary-diff.ts"
 import { el } from "./dom.js"
 import { Together } from "./room.js"
-
-// The terminal's diff imports a top-level await that Desktop's CommonJS bundle cannot load.
-function diff(before, after) {
-  const a = [...before]
-  const b = [...after]
-  let left = 0
-  let right = 0
-  while (left < a.length && a[left] === b[left]) left++
-  while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right)) right++
-  const middle = (chars) => chars.slice(left, chars.length - right).join("")
-  return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) }
-}
-
-function move(before, { start, remove, insert }, offset) {
-  if (offset <= start) return offset
-  if (offset >= start + remove) return offset + insert.length - remove
-  // Two edits can surround the caret. Find unchanged text on either side, as in the terminal.
-  for (let size = Math.min(32, remove); size; size--) {
-    for (const from of [offset - size, offset]) {
-      if (from < start || from + size > start + remove) continue
-      const anchor = before.slice(from, from + size)
-      const at = insert.indexOf(anchor)
-      if (at >= 0 && at === insert.lastIndexOf(anchor)) return start + at + offset - from
-    }
-  }
-  return start + insert.length
-}
-
-function merge(input, before, after) {
-  if (before === after) return
-  const local = input.value
-  if (before !== local) {
-    const { start, remove, insert } = diff(before, local)
-    const remote = diff(before, after)
-    const at = move(before, remote, start)
-    const end = remove ? Math.max(at, move(before, remote, start + remove)) : at
-    after = after.slice(0, at) + insert + after.slice(end)
-  }
-  const change = diff(local, after)
-  const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset))
-  input.value = after
-  input.setSelectionRange(...selection)
-}
 
 async function summarize({ server, id, location }, option, messages) {
   const { client } = server
@@ -82,12 +40,15 @@ async function summarize({ server, id, location }, option, messages) {
   }
 }
 
-export function summaryRoom(session, option) {
+export function summaryRoom(session, option, servers = new WeakMap()) {
+  const saved = servers.get(session.server) ?? new Map()
+  servers.set(session.server, saved)
   const { id: room, location } = session
+  const key = JSON.stringify([session.key, room, location])
   const method = Together.methods.say
   const client = session.server.client.rpc({
     ...Together,
-    methods: { ...Together.methods, open: method, update: method, send: method },
+    methods: { ...Together.methods, open: method, catchUp: method, update: method, send: method },
     events: { ...Together.events, summary: Together.events.chat },
   })
   const heading = el("b", "", "Opening summary…")
@@ -100,14 +61,8 @@ export function summaryRoom(session, option) {
   const hint = el("div", "hint")
   const help = el("p", "", "Type together or let a separate model summarize the room chat.")
   const write = el("button", "more", "Summarize chat · Enter")
-  let seat, draft, receipt, sending, opening, refresh
+  let seat, draft, editor, opening, selection, sending, visibleText
   const locked = (value = draft) => !!(value?.sentBy || value?.sendUncertain)
-  let pending = Promise.resolve()
-
-  // The local draft was editable, and the reply shows it was sent or replaced by a newer draft.
-  function movedOn(draft, next, draftID) {
-    return !!draft && !locked(draft) && !next.sendUncertain && !!(next.sentBy || next.draftID !== draftID)
-  }
   const call = (name, data) => client[name]({ ...seat, ...data }, { location })
   function draw() {
     const sender = draft?.sentBy
@@ -120,90 +75,69 @@ export function summaryRoom(session, option) {
           : `Editing · ${draft.editors.map((m) => m.name).join(", ")}`
     note.hidden = !note.textContent
     input.readOnly = !draft || fixed || !!sending
-    send.hidden = !input.value || fixed
-    send.disabled = input.readOnly || !input.value.trim()
+    send.hidden = !input.value || fixed || !!draft?.logged
+    send.disabled = input.readOnly || !!draft?.logged || !input.value.trim()
     help.hidden = write.hidden = !draft || fixed || !!input.value
-    hint.textContent = fixed ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`
+    hint.textContent = fixed
+      ? ""
+      : `${draft?.logged ? "Edit log · Send off · " : input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`
   }
 
-  async function requestNext(draftID, version, text, target) {
-    if (opening) {
-      opening = false
-      return { next: await call("open") }
-    }
-    if (!draft || locked()) return { stop: "break" }
-    if (receipt) return { next: receipt }
-    if (target !== text) return { next: await call("update", { draftID, version, diff: diff(text, target) }) }
-    if (refresh) {
-      refresh = false
-      const next = (await call("snapshot")).summary
-      if (!next || receipt || (!next.sendUncertain && input.value !== target)) return { stop: "continue" }
-      return { next }
-    }
-    if (sending) {
-      const next = await call("send", { draftID, expectedVersion: version })
-      sending = false
-      if (!next.sentBy) note.textContent = "The draft changed. Review it before sending."
-      return { next }
-    }
-    return { stop: "break" }
+  const owner = {
+    get memberID() {
+      return seat?.memberID
+    },
+    open: () => call("open"),
+    catchUp: client.catchUp && ((draftID, version) => call("catchUp", { draftID, version })),
+    snapshot: () => call("snapshot"),
+    update(draftID, change, memberID) {
+      if (memberID !== seat?.memberID) throw new Error("Your seat changed.")
+      return call("update", { draftID, ...change })
+    },
+    send: (draftID, expectedVersion) => call("send", { draftID, expectedVersion }),
   }
 
-  async function recoverSent(error, text, target) {
-    if (error?.type !== "draft_sent") throw error
-    const next = receipt ?? (await call("snapshot")).summary
-    if (!next) throw error
-    return { next, base: text ?? target }
-  }
-
-  // One pass of the sync loop: ask the server, then fold the reply into the editor.
-  async function syncOnce() {
-    const { draftID, version, text } = draft ?? {}
-    const target = opening && draft && !locked(draft) ? text : input.value
-    let base = target
-    let next
-    try {
-      const step = await requestNext(draftID, version, text, target)
-      if (step.stop) return step.stop
-      next = step.next
-    } catch (error) {
-      ;({ next, base } = await recoverSent(error, text, target))
+  function display({ summary, text, note: message, move }) {
+    draft = summary
+    visibleText = text
+    if (input.value !== text) {
+      const { selectionStart: start, selectionEnd: end, selectionDirection } = input
+      input.value = text
+      if (move) input.setSelectionRange(move(start, start !== end), move(end), selectionDirection)
     }
-    await applyReply(next, base, { draftID, text, target })
-    return "continue"
-  }
-
-  async function applyReply(next, base, { draftID, text, target }) {
-    if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
-      sending = false
-      note.textContent = "The draft changed. Review it before sending."
-    }
-    if (movedOn(draft, next, draftID) && input.value !== text) {
-      next = await call("open")
-      const edit = diff(text, input.value)
-      input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join("\n")
-      note.textContent = "Your edit moved to a new draft."
-      refresh = true
-    } else merge(input, base, next.text)
-    draft = next
-    if (locked() || draftID !== next.draftID) receipt = undefined
-    if (locked()) note.textContent = ""
+    if (message || locked()) sending = false
+    note.textContent = message ?? ""
     draw()
   }
 
-  async function sync() {
-    while (seat) {
-      if ((await syncOnce()) === "break") break
-    }
+  function report(cause) {
+    sending = false
+    if (cause?.type === "request_expired") return draw()
+    note.textContent = "Could not sync the summary. Select Summary to retry."
+    draw()
   }
+
+  let ready = Promise.resolve()
   function flush() {
-    refresh = true
     draw()
-    pending = pending.then(sync).catch(() => {
-      sending = false
-      note.textContent = "Could not sync the summary. Select Summary to retry."
-      draw()
-    })
+    if (!seat) return
+    if (!opening) return editor?.resync()
+    opening = false
+    const ownerID = seat.memberID
+    ready = ready
+      .then(async () => {
+        const next = await call("open")
+        if (ownerID !== seat?.memberID) return
+        if (editor && !locked()) {
+          if (next.draftID === draft.draftID) editor.apply(next)
+          else editor.resync()
+          return
+        }
+        await editor?.stop()
+        editor = visitDraft(saved, key, owner, next, display, report)
+        editor.resync()
+      })
+      .catch(report)
   }
   write.onclick = async () => {
     const { draftID, version } = draft
@@ -229,13 +163,36 @@ export function summaryRoom(session, option) {
       write.textContent = "Summarize chat · Enter"
     }
   }
+  input.onbeforeinput = (event) => {
+    if (event.inputType === "insertFromPaste" && event.data && [...event.data].length > 65_536) {
+      event.preventDefault()
+      note.textContent = "Paste up to 65,536 characters at a time."
+      return draw()
+    }
+    const { selectionStart, selectionEnd } = input
+    selection = { start: selectionStart, remove: selectionEnd - selectionStart }
+  }
   input.oninput = () => {
-    note.textContent = ""
-    flush()
+    const range = selection
+    selection = undefined
+    // Chromium can omit clipboard text from beforeinput for textareas.
+    if (
+      range &&
+      input.value.length - visibleText.length + range.remove > 65_536 &&
+      [...input.value.slice(range.start, input.selectionStart)].length > 65_536
+    ) {
+      input.value = visibleText
+      input.setSelectionRange(range.start, range.start + range.remove)
+      note.textContent = "Paste up to 65,536 characters at a time."
+      return draw()
+    }
+    editor?.change(input.value, input.selectionStart, range)
   }
   send.onclick = () => {
+    if (!editor || draft.logged || locked()) return
     sending = true
-    flush()
+    draw()
+    editor.send()
   }
   input.onkeydown = (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || input.readOnly) return
@@ -247,8 +204,7 @@ export function summaryRoom(session, option) {
   }
   const off = client.events.on("summary", ({ data }) => {
     if (data.room !== room || data.summary.draftID !== draft?.draftID || locked()) return
-    if (data.summary.sentBy) receipt = data.summary
-    flush()
+    editor?.receive(data.summary, data.op)
   })
   return {
     rpc: {
@@ -271,6 +227,7 @@ export function summaryRoom(session, option) {
       if (!input.parentElement || input.parentElement === page) {
         opening = !draft || !!draft.sentBy
         note.textContent = ""
+        if (draft?.logged && !locked()) editor?.retryOrRefresh()
       }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere"
       page.replaceChildren(heading, note, help, write, input, hint, send)
@@ -279,7 +236,8 @@ export function summaryRoom(session, option) {
     },
     async stop() {
       off()
-      await pending
+      await ready
+      await editor?.stop()
       seat = undefined
     },
   }

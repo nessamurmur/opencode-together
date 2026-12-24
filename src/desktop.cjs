@@ -2051,54 +2051,866 @@ function pickModel(option, small, session) {
   return model;
 }
 
-// src/desktop/summary.js
-init_dom();
-init_room();
+// src/summary-edits.ts
 function diff(before, after) {
   const a = [...before];
   const b = [...after];
   let left = 0;
-  let right = 0;
   while (left < a.length && a[left] === b[left])
     left++;
+  let right = 0;
   while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right))
     right++;
-  const middle = (chars) => chars.slice(left, chars.length - right).join("");
-  return { start: a.slice(0, left).join("").length, remove: middle(a).length, insert: middle(b) };
+  return {
+    start: a.slice(0, left).join("").length,
+    remove: a.slice(left, a.length - right).join("").length,
+    insert: b.slice(left, b.length - right).join("")
+  };
 }
-function move(before, { start, remove, insert }, offset) {
-  if (offset <= start)
-    return offset;
-  if (offset >= start + remove)
-    return offset + insert.length - remove;
-  for (let size = Math.min(32, remove);size; size--) {
-    for (const from of [offset - size, offset]) {
-      if (from < start || from + size > start + remove)
-        continue;
-      const anchor = before.slice(from, from + size);
-      const at = insert.indexOf(anchor);
-      if (at >= 0 && at === insert.lastIndexOf(anchor))
-        return start + at + offset - from;
+function applyRanges(text, edits) {
+  let end = 0;
+  let result = "";
+  for (const { start, remove, insert } of edits) {
+    if (start + remove > text.length)
+      return;
+    if ((text.codePointAt(start - 1) ?? 0) > 65535 || (text.codePointAt(start + remove - 1) ?? 0) > 65535)
+      return;
+    result += text.slice(end, start) + insert;
+    end = start + remove;
+  }
+  return result + text.slice(end);
+}
+function transform(edits, over, afterTies) {
+  const result = [];
+  let index = 0;
+  let shift = 0;
+  let removedThrough = 0;
+  function project(position, includeTies) {
+    while (index < over.length) {
+      const { start, remove, insert } = over[index];
+      if (start > position || start === position && !includeTies)
+        break;
+      shift += insert.length - remove;
+      removedThrough = start + remove;
+      index++;
+    }
+    return Math.max(position, removedThrough) + shift;
+  }
+  for (const { start, remove, insert } of edits) {
+    if (insert)
+      result.push({ start: project(start, afterTies), remove: 0, insert });
+    const end = start + remove;
+    let position = start;
+    while (position < end) {
+      const from = project(position, true);
+      position = Math.min(end, over[index]?.start ?? end);
+      const to = project(position, false);
+      if (to > from)
+        result.push({ start: from, remove: to - from, insert: "" });
     }
   }
-  return start + insert.length;
+  return result;
 }
-function merge(input, before, after) {
-  if (before === after)
-    return;
-  const local = input.value;
-  if (before !== local) {
-    const { start, remove, insert } = diff(before, local);
-    const remote = diff(before, after);
-    const at = move(before, remote, start);
-    const end = remove ? Math.max(at, move(before, remote, start + remove)) : at;
-    after = after.slice(0, at) + insert + after.slice(end);
+function residual(length, batches) {
+  let pieces = [{ start: 0, length }];
+  for (const batch of batches) {
+    const next = [];
+    let index = 0;
+    let base = 0;
+    let position = 0;
+    const advance = (end, keep) => {
+      while (position < end && index < pieces.length) {
+        const piece = pieces[index];
+        const from = position - base;
+        const to = Math.min(piece.length, end - base);
+        if (keep)
+          next.push(typeof piece === "string" ? piece.slice(from, to) : { start: piece.start + from, length: to - from });
+        position = base + to;
+        if (to === piece.length) {
+          base = position;
+          index++;
+        }
+      }
+    };
+    for (const { start, remove, insert } of batch) {
+      advance(start, true);
+      advance(start + remove, false);
+      const last = next.at(-1);
+      if (typeof last === "string")
+        next[next.length - 1] = last + insert;
+      else if (insert)
+        next.push(insert);
+    }
+    advance(Infinity, true);
+    pieces = next;
   }
-  const change = diff(local, after);
-  const selection = [input.selectionStart, input.selectionEnd].map((offset) => move(local, change, offset));
-  input.value = after;
-  input.setSelectionRange(...selection);
+  const edits = [];
+  let start = 0;
+  let insert = "";
+  for (const piece of [...pieces, { start: length, length: 0 }]) {
+    if (typeof piece === "string") {
+      insert += piece;
+      continue;
+    }
+    if (insert || piece.start > start)
+      edits.push({ start, remove: piece.start - start, insert });
+    start = piece.start + piece.length;
+    insert = "";
+  }
+  return edits;
 }
+function splitBatches(edits, limit = 65536) {
+  const batches = [[]];
+  let batch = batches[0];
+  let remaining = limit;
+  let shift = 0;
+  let delta = 0;
+  for (const edit of edits) {
+    const points = [...edit.insert];
+    let remove = edit.remove;
+    let offset = 0;
+    do {
+      if (!remaining) {
+        shift += delta;
+        delta = 0;
+        remaining = limit;
+        batch = [];
+        batches.push(batch);
+      }
+      const insert = points.slice(offset, offset + remaining).join("");
+      batch.push({ start: edit.start + shift + edit.remove - remove, remove, insert });
+      delta += insert.length - remove;
+      remove = 0;
+      const used = Math.min(remaining, points.length - offset);
+      offset += used;
+      remaining -= used;
+    } while (offset < points.length);
+  }
+  return batches;
+}
+
+// src/summary-input.ts
+function inputRange(before, after, caret, selection) {
+  const delta = after.length - before.length;
+  const candidates = [];
+  if (selection)
+    candidates.push(selection);
+  if (caret !== undefined)
+    candidates.push({ start: caret - Math.max(delta, 0), remove: Math.max(-delta, 0) });
+  for (const { start, remove } of candidates) {
+    if (start < 0 || remove < 0 || remove + delta < 0)
+      continue;
+    const insert = after.slice(start, start + remove + delta);
+    const edit = { start, remove, insert };
+    if (insert.isWellFormed() && applyRanges(before, [edit]) === after)
+      return edit;
+  }
+  return diff(before, after);
+}
+function words(text) {
+  const found = new Map;
+  for (const { 0: word, index } of text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu))
+    found.set(word, found.has(word) ? -1 : index);
+  return found;
+}
+function snapshotEdits(before, after) {
+  if (before === after)
+    return [];
+  const edits = [];
+  let left = 0;
+  let right = 0;
+  function gap(a, b) {
+    const edit = diff(before.slice(left, a), after.slice(right, b));
+    const start = left + edit.start;
+    const middle = before.slice(start, start + edit.remove);
+    const inside = middle && edit.insert.indexOf(middle);
+    if (inside && inside > 0 && edit.insert.lastIndexOf(middle) === inside) {
+      edits.push({ start, remove: 0, insert: edit.insert.slice(0, inside) });
+      const suffix = edit.insert.slice(inside + middle.length);
+      if (suffix)
+        edits.push({ start: start + middle.length, remove: 0, insert: suffix });
+    } else if (edit.remove || edit.insert)
+      edits.push({ ...edit, start });
+  }
+  const target = words(after);
+  for (const [word, from] of words(before)) {
+    const to = target.get(word);
+    if (from < left || to === undefined || to < right)
+      continue;
+    gap(from, to);
+    left = from + word.length;
+    right = to + word.length;
+  }
+  gap(before.length, after.length);
+  return edits;
+}
+function moveThrough(edits, offset, right = false) {
+  let shift = 0;
+  for (const { start, remove, insert } of edits) {
+    if (offset < start || offset === start && !right)
+      break;
+    if (offset < start + remove)
+      return start + shift + insert.length;
+    shift += insert.length - remove;
+  }
+  return offset + shift;
+}
+function endpoints(edits) {
+  return edits.flatMap(({ start, remove, insert }) => remove && insert ? [
+    { start, remove, insert: "" },
+    { start: start + remove, remove: 0, insert }
+  ] : [{ start, remove, insert }]);
+}
+function rebaseEdits(before, after, batches, peer = snapshotEdits(before, after)) {
+  let remote = endpoints(peer);
+  let text = after;
+  const local = [];
+  for (const batch of batches) {
+    const changes = endpoints(batch);
+    const merged = transform(changes, remote, true);
+    remote = transform(remote, changes, false);
+    const edits = residual(text.length, [merged]);
+    local.push(edits);
+    const next = applyRanges(text, edits);
+    if (next === undefined)
+      throw new Error("Invalid summary edit");
+    text = next;
+  }
+  const length = text.length - remote.reduce((total, r) => total + r.insert.length - r.remove, 0);
+  const applied = residual(length, [remote]);
+  return { text, local, move: (offset, right) => moveThrough(applied, offset, right) };
+}
+function peerEdits(before, after, ops) {
+  let at = after.version;
+  const changes = [];
+  while (at !== before.version) {
+    const op = ops.get(at);
+    if (!op || changes.length >= ops.size)
+      return;
+    changes.unshift(op.ranges);
+    at = op.previousVersion;
+  }
+  let text = before.text;
+  for (const ranges of changes) {
+    const next = applyRanges(text, ranges);
+    if (next === undefined)
+      return;
+    text = next;
+  }
+  if (text !== after.text)
+    return;
+  const edits = residual(before.text.length, changes);
+  if (edits.length === 1 && edits[0].remove && edits[0].insert && edits[0].remove >= before.text.length - 1)
+    return snapshotEdits(before.text, after.text);
+  return edits;
+}
+function originalRanges(queue) {
+  const ranges = [];
+  for (const batch of queue) {
+    if (batch.length !== 1 || !batch[0].insert)
+      break;
+    const range = { ...batch[0] };
+    for (let i = ranges.length - 1;i >= 0; i--) {
+      const { start, remove, insert } = queue[i][0];
+      if (range.start + range.remove < start)
+        continue;
+      if (range.start <= start + insert.length)
+        return ranges;
+      range.start += remove - insert.length;
+    }
+    ranges.push(range);
+  }
+  return ranges;
+}
+function throughReply(before, guard, next, target, first, ops) {
+  const peer = peerEdits(before, guard, ops);
+  if (peer) {
+    const projected = transform(endpoints(peer), endpoints([first]), false);
+    if (applyRanges(target, projected) === next.text)
+      return projected;
+  }
+  const { start, insert } = first;
+  const actual = ops.get(next.version)?.ranges[0] ?? diff(guard.text, next.text);
+  if (actual.insert !== insert || applyRanges(guard.text, [actual]) !== next.text)
+    return;
+  const end = start + insert.length;
+  const left = snapshotEdits(target.slice(0, start), next.text.slice(0, actual.start));
+  const right = snapshotEdits(target.slice(end), next.text.slice(actual.start + insert.length));
+  return [...left, ...right.map((e) => ({ ...e, start: e.start + end }))];
+}
+function visibleEdits(base, queue) {
+  return residual(base.length, queue).flatMap(({ start, remove, insert }) => {
+    if (!remove || !insert)
+      return [{ start, remove, insert }];
+    return snapshotEdits(base.slice(start, start + remove), insert).map((e) => ({ ...e, start: start + e.start }));
+  });
+}
+function rollover(base, receipt, queue, text, ops) {
+  if (base.text === text)
+    return { kind: "receipt" };
+  const edits = visibleEdits(base.text, queue);
+  if (!edits.length)
+    return { kind: "receipt" };
+  if (!text)
+    return { kind: "append", text: "" };
+  if (!edits.some((edit) => edit.remove))
+    return { kind: "append", text: edits.map((edit) => edit.insert).join("") };
+  if (receipt.draftID !== base.draftID || !receipt.sentBy)
+    return { kind: "recover", text };
+  const revised = rebaseEdits(base.text, receipt.text, [edits], peerEdits(base, receipt, ops));
+  return { kind: "append", text: revised.text === receipt.text ? "" : revised.text };
+}
+
+// src/tui/summary-diff.ts
+function recoveryNote(copy) {
+  const notes = [];
+  for (let entry = copy;entry; entry = entry.earlier)
+    notes.push(`Could not confirm this earlier edit. Copy what you need: ${entry.text}`);
+  return notes.join(`
+`) || undefined;
+}
+function errorType(error) {
+  if (typeof error === "object" && error !== null && "type" in error)
+    return error.type;
+}
+function rejected(error) {
+  const type = errorType(error);
+  return type === "rpc.invalid_input" || type === "invalid_update";
+}
+function request(summary, edits, memberID, seq) {
+  const target = applyRanges(summary.text, edits);
+  if (target === undefined)
+    throw new Error("Invalid summary edit");
+  const change = { version: summary.version, diff: edits.length === 1 ? edits[0] : edits };
+  if (memberID && !summary.logged) {
+    change.seq = seq;
+    change.expectedVersion = summary.version;
+  }
+  return { memberID, change, target };
+}
+function visitDraft(saved, key, seat, initial, render, error) {
+  const local = saved.get(key);
+  saved.delete(key);
+  const editor = createDraft(seat, initial, render, error, local);
+  let closing;
+  async function close() {
+    await editor.stop();
+    const copy = editor.unsaved();
+    if (!copy)
+      return;
+    const other = saved.get(key);
+    if (other) {
+      copy.copyOnly = true;
+      let tail = copy;
+      while (tail.earlier)
+        tail = tail.earlier;
+      tail.earlier = other;
+    }
+    saved.set(key, copy);
+  }
+  return { ...editor, stop: () => closing ??= close() };
+}
+function createDraft(seat, initial, render, error, recovery) {
+  let summary = initial;
+  let text = initial.text;
+  let note;
+  let submitted;
+  let sent;
+  let pending;
+  let queue = [];
+  let seq = 0;
+  let committed = initial.version ? undefined : 0;
+  let minimum = initial.version ? 1 : 0;
+  const retired = new Set;
+  let refused = false;
+  let rejoined = false;
+  let refresh = false;
+  let busy = false;
+  let saving;
+  let stopped = false;
+  const ops = new Map;
+  const locked = () => stopped || summary.sentBy || summary.sendUncertain;
+  const show = (move) => {
+    if (!stopped)
+      render({ summary, text, note, move });
+  };
+  let copy = recovery;
+  if (recovery && !locked() && !initial.logged) {
+    if (!recovery.copyOnly && recovery.draftID === initial.draftID && recovery.version === initial.version) {
+      copy = recovery.earlier;
+      if (recovery.text !== initial.text) {
+        text = recovery.text;
+        queue = splitBatches([inputRange(initial.text, text)]);
+      }
+    }
+    note = recoveryNote(copy);
+  }
+  show();
+  function review() {
+    submitted = undefined;
+    note = "The draft changed. Review it before sending.";
+  }
+  function advance(next) {
+    if (next.draftID !== summary.draftID) {
+      retired.clear();
+      minimum = next.version ? 1 : 0;
+      committed = next.version ? undefined : 0;
+    } else if (next.version !== summary.version) {
+      if (retired.size >= 64)
+        retired.delete(retired.values().next().value);
+      retired.add(summary.version);
+      minimum++;
+      committed = undefined;
+    }
+  }
+  function merge(next, base = summary.text, anchored) {
+    const ranges = anchored ?? (base === summary.text ? peerEdits(summary, next, ops) : undefined);
+    advance(next);
+    const result = rebaseEdits(base, next.text, queue, ranges);
+    if (submitted)
+      submitted.remaining = result.local.slice(0, submitted.remaining).filter((batch) => batch.length).length;
+    queue = result.local.filter((batch) => batch.length);
+    text = result.text;
+    summary = next;
+    show(result.move);
+  }
+  async function afterSend() {
+    const receipt = sent && !pending?.uncertain ? sent : (await seat.snapshot()).summary;
+    if (locked())
+      return;
+    if (!receipt)
+      throw new Error("Could not find the shared draft.");
+    submitted = undefined;
+    if (pending?.uncertain && receipt.draftID !== summary.draftID)
+      throw new Error("Could not confirm the previous draft. Copy your edits before leaving.");
+    pending = undefined;
+    sent = undefined;
+    if (receipt.sendUncertain)
+      return merge(receipt);
+    let result = rollover(summary, receipt, queue, text, ops);
+    if (result.kind === "receipt") {
+      queue = [];
+      note = recoveryNote(copy);
+      return merge(receipt);
+    }
+    const before = text;
+    const next = await seat.open();
+    if (locked())
+      return;
+    if (text !== before)
+      result = rollover(summary, receipt, queue, text, ops);
+    moveToSuccessor(next, receipt, result);
+  }
+  function moveToSuccessor(next, receipt, result) {
+    if (result.kind === "recover")
+      copy = { draftID: summary.draftID, version: summary.version, text: result.text, earlier: copy, copyOnly: true };
+    const late = result.kind === "append" ? result.text : "";
+    const insert = next.text && late ? `
+${late}` : late;
+    const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : "";
+    note = late ? `${who}Your edit moved to a new draft.` : recoveryNote(copy);
+    advance(next);
+    summary = next;
+    ops.clear();
+    queue = insert ? splitBatches([{ start: next.text.length, remove: 0, insert }], 32768) : [];
+    text = next.text + insert;
+    refresh = true;
+    show(() => text.length);
+  }
+  function hold() {
+    if (pending?.expired || summary.logged && !seat.memberID)
+      return false;
+    pending ??= request(summary, queue[0], seat.memberID, seq++);
+    if (pending.memberID === seat.memberID)
+      return true;
+    note = "Seat changed. Copy your edits before reopening the room.";
+    show();
+    return false;
+  }
+  function confirms(work, first) {
+    return first?.previousVersion === summary.version && first.writer.memberID === work.memberID && first.seq === work.change.seq && applyRanges(summary.text, first.ranges) === work.target;
+  }
+  async function confirmed(work, cause) {
+    if (work.seen)
+      return work.seen;
+    if (!seat.catchUp || !work.memberID || work.change.expectedVersion !== summary.version)
+      throw cause;
+    const replay = await seat.catchUp(summary.draftID, summary.version);
+    if (!("ops" in replay) || replay.draftID !== summary.draftID)
+      throw cause;
+    const first = replay.ops[0];
+    if (!confirms(work, first))
+      throw cause;
+    const saved = (await seat.snapshot()).summary;
+    if (!saved || saved.draftID !== summary.draftID || saved.version !== first.version || saved.text !== work.target)
+      throw cause;
+    if (saved.sentBy && !saved.sendUncertain) {
+      sent = saved;
+      work.seen = { ...saved, sentBy: undefined };
+    } else
+      work.seen = saved;
+    return work.seen;
+  }
+  async function write(work) {
+    const { draftID } = summary;
+    const send = () => seat.update(draftID, structuredClone(work.change), work.memberID);
+    if (work.seen)
+      return work.seen;
+    try {
+      return await send();
+    } catch (cause) {
+      if (summary.logged || rejected(cause) || errorType(cause) === "draft_sent")
+        throw cause;
+      if (work.seen)
+        return work.seen;
+      const type = errorType(cause);
+      if (type && type !== "rpc.internal" && type !== "rpc.unavailable" && type !== "offline")
+        throw cause;
+      work.uncertain = true;
+      if (!work.memberID || seat.memberID !== work.memberID)
+        return confirmed(work, cause);
+      return send().catch((failure) => confirmed(work, failure));
+    }
+  }
+  function reject(work, cause) {
+    pending = undefined;
+    const edits = Array.isArray(work.change.diff) ? work.change.diff : [work.change.diff];
+    const [edit] = edits;
+    const count = submitted?.remaining ?? queue.length;
+    const corrected = count > 1 && edit.insert.length > 0 && residual(work.target.length, queue.slice(1, count)).some((range) => range.start <= edit.start && range.start + range.remove >= edit.start + edit.insert.length);
+    if (corrected || summary.logged || !submitted && !queue[1] && [...edit.insert].length > 65536) {
+      combine();
+      if (corrected)
+        return;
+      refused = true;
+      throw cause;
+    }
+    if (submitted !== undefined)
+      review();
+    else
+      note = "The edit was rejected. Review the restored text.";
+    queue.shift();
+    merge(summary, work.target);
+  }
+  function acknowledge(work, next) {
+    if (next.draftID !== summary.draftID || typeof next.version !== "string")
+      throw new Error("Unexpected summary draft");
+    if (work.change.seq === undefined)
+      return;
+    if (!("seq" in next) && work.seen && peerEdits(work.seen, next, ops))
+      return;
+    if (!("seq" in next) || next.seq !== work.change.seq || !("memberID" in next) || next.memberID !== work.memberID)
+      throw new Error("Unexpected summary reply");
+    if (!("committedVersion" in next) || next.committedVersion === undefined)
+      throw new Error("Missing summary commit");
+    return next.committedVersion;
+  }
+  function validCommit(work, next, count) {
+    if (count === undefined)
+      return true;
+    if (retired.has(next.version))
+      return false;
+    if (count === null)
+      return next.version !== summary.version;
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 4294967295)
+      return false;
+    if (work.change.expectedVersion === work.change.version && next.text !== work.target)
+      return false;
+    const prior = count - Number(next.version !== summary.version);
+    return committed === undefined ? prior >= minimum : prior === committed;
+  }
+  async function catchUp(next) {
+    if (!seat.catchUp || summary.logged || peerEdits(summary, next, ops))
+      return;
+    const replay = await seat.catchUp(summary.draftID, summary.version);
+    if ("ops" in replay && replay.draftID === summary.draftID)
+      for (const op of replay.ops)
+        ops.set(op.version, op);
+  }
+  function originalGaps(work, next) {
+    if (work.retry) {
+      if (submitted)
+        review();
+      pending = {
+        memberID: seat.memberID,
+        target: work.target,
+        change: { ...work.change, seq: seq++, expectedVersion: next.version },
+        retry: { ...work.retry, guard: next }
+      };
+      committed = undefined;
+      return true;
+    }
+    const ranges = peerEdits(summary, next, ops);
+    const edits = residual(summary.text.length, queue);
+    if (!edits.length)
+      return false;
+    if (ranges && !edits.some(({ start, remove, insert }) => {
+      const gap = start + remove;
+      return insert && ranges.some((r) => r.start < gap && gap < r.start + r.remove);
+    }))
+      return false;
+    if (submitted !== undefined)
+      review();
+    const size = edits.reduce((total, edit) => total + [...edit.insert].length, 0);
+    if (size <= 65536)
+      queue = [edits];
+    pending = request(summary, queue[0], seat.memberID, seq++);
+    if (queue.length > 1)
+      pending.retry = { guard: next, original: originalRanges(queue) };
+    pending.change.expectedVersion = next.version;
+    committed = undefined;
+    return true;
+  }
+  function mergeReply(work, next, first) {
+    const batch = work.retry;
+    const ranges = first && batch?.original.length ? throughReply(summary, batch.guard, next, work.target, first, ops) : undefined;
+    merge(next, work.target, ranges);
+    if (!batch?.original[1] || sent || !queue.length || submitted?.remaining === 0)
+      return;
+    pending = request(summary, queue[0], seat.memberID, seq++);
+    pending.change.version = work.change.version;
+    pending.change.diff = batch.original[1];
+    pending.retry = { guard: next, original: batch.original.slice(1) };
+  }
+  async function accept(work, next) {
+    const count = acknowledge(work, next);
+    if (!validCommit(work, next, count))
+      throw new Error("Unexpected summary commit");
+    if (count === null)
+      await catchUp(next);
+    if (locked())
+      return;
+    if (count === null && originalGaps(work, next))
+      return;
+    pending = undefined;
+    rejoined = false;
+    if (summary.logged || work.uncertain)
+      note = undefined;
+    if (submitted !== undefined && (count === null || next.text !== work.target))
+      review();
+    if (count === null)
+      merge(next);
+    else {
+      if (submitted)
+        submitted.remaining--;
+      mergeReply(work, next, queue.shift()?.[0]);
+    }
+    if (typeof count === "number") {
+      committed = count;
+      minimum = count;
+    }
+  }
+  function combine(limit = Infinity) {
+    const count = submitted?.remaining ?? queue.length;
+    const edits = residual(summary.text.length, queue.slice(0, count));
+    if (edits.reduce((size, edit) => size + edit.insert.length, 0) > limit)
+      return;
+    queue.splice(0, count, ...edits.length ? [edits] : []);
+    if (submitted)
+      submitted.remaining = edits.length ? 1 : 0;
+    refused = false;
+  }
+  async function rebaseRefusal(cause) {
+    const latest = (await seat.snapshot()).summary;
+    if (!latest || latest.draftID !== summary.draftID || latest.sentBy || latest.sendUncertain)
+      throw cause;
+    if (latest.version === summary.version || latest.logged)
+      throw cause;
+    await catchUp(latest);
+    if (!peerEdits(summary, latest, ops))
+      throw cause;
+    pending = undefined;
+    if (submitted)
+      review();
+    merge(latest);
+    return true;
+  }
+  async function saveEdit() {
+    if (!hold() || !pending)
+      return false;
+    const work = pending;
+    try {
+      const next = await write(work);
+      if (!locked())
+        await accept(work, next);
+    } catch (cause) {
+      if (locked())
+        return false;
+      if (errorType(cause) === "stale_base" && !summary.logged)
+        return rebaseRefusal(cause);
+      if (errorType(cause) === "not_member" && !work.uncertain && !rejoined && !summary.logged) {
+        rejoined = true;
+        await seat.snapshot();
+        if (seat.memberID === work.memberID)
+          throw cause;
+        pending = undefined;
+        refresh = true;
+        return true;
+      }
+      if (!rejected(cause))
+        throw cause;
+      reject(work, cause);
+    }
+    return true;
+  }
+  async function read() {
+    refresh = false;
+    const latest = (await seat.snapshot()).summary;
+    if (locked() || !latest || sent)
+      return;
+    if (latest.sentBy || latest.draftID !== summary.draftID) {
+      sent = latest;
+      return;
+    }
+    if (queue.length && !latest.sendUncertain && submitted?.remaining !== 0)
+      return;
+    if (submitted !== undefined && (latest.logged || latest.text !== submitted.text))
+      review();
+    merge(latest);
+  }
+  async function send() {
+    const result = await seat.send(summary.draftID, summary.version).catch((cause) => {
+      if (errorType(cause) !== "empty_draft" || !queue.length)
+        throw cause;
+      submitted = undefined;
+      error(cause);
+    });
+    if (!result)
+      return;
+    if (locked())
+      return;
+    if (result.sentBy)
+      sent = result;
+    else {
+      review();
+      merge(result);
+    }
+  }
+  async function step() {
+    if (sent && !pending)
+      await afterSend();
+    else if (queue.length && submitted?.remaining !== 0) {
+      if (!pending && queue.length > 1)
+        combine(65536);
+      if (queue.length && submitted?.remaining !== 0)
+        return saveEdit();
+    } else if (refresh)
+      await read();
+    else if (submitted !== undefined)
+      await send();
+    else
+      return false;
+    return true;
+  }
+  async function save() {
+    busy = true;
+    try {
+      while (!locked() && (sent || queue.length || refresh || submitted !== undefined)) {
+        try {
+          if (!await step())
+            break;
+        } catch (cause) {
+          if (errorType(cause) !== "draft_sent")
+            throw cause;
+          await afterSend();
+        }
+      }
+    } catch (cause) {
+      submitted = undefined;
+      if (pending) {
+        pending.uncertain = true;
+        pending.expired = !summary.logged && errorType(cause) === "request_expired";
+        note = summary.logged ? "Save unconfirmed. Ctrl+R to retry." : "Save unconfirmed. Reopen Summary to retry.";
+        if (pending.expired)
+          note = "Save unconfirmed. Retry expired. Copy your edits before leaving.";
+        show();
+      }
+      if (!stopped)
+        error(cause);
+    } finally {
+      busy = false;
+    }
+  }
+  function flush(retry = false) {
+    if (!refused && (!pending || retry || !summary.logged) && !busy && !locked())
+      saving = save();
+  }
+  const resync = () => {
+    refresh = true;
+    flush();
+  };
+  return {
+    change(next, caret, selection) {
+      if (locked() || text === next && !selection?.remove)
+        return;
+      const edit = inputRange(text, next, caret, selection);
+      if (!edit.insert && !edit.remove)
+        return;
+      queue.push([edit]);
+      text = next;
+      if (refused)
+        combine();
+      show();
+      flush();
+    },
+    retryOrRefresh() {
+      refresh = true;
+      flush(true);
+    },
+    send() {
+      if (pending?.expired)
+        return show();
+      if (summary.logged || refused || submitted !== undefined || locked() || sent)
+        return;
+      submitted = { text, remaining: queue.length };
+      resync();
+    },
+    receive(next, op) {
+      if (next.draftID !== summary.draftID)
+        return;
+      if (next.sentBy)
+        sent = next;
+      if (op && op.version === next.version) {
+        if (ops.size >= 64)
+          ops.clear();
+        ops.set(op.version, op);
+        if (pending && pending.change.seq !== undefined && op.writer.memberID === pending.memberID && op.seq === pending.change.seq && op.previousVersion === pending.change.expectedVersion && (op.previousVersion !== summary.version || next.text === pending.target))
+          pending.seen = next;
+      }
+      resync();
+    },
+    apply(next) {
+      if (stopped || next.draftID !== summary.draftID)
+        return;
+      if (next.sendUncertain) {
+        submitted = undefined;
+        sent = undefined;
+        pending = undefined;
+        note = undefined;
+        return merge(next);
+      }
+      if (next.sentBy)
+        sent = next;
+      else if (!locked() && !busy && !queue.length && next.version === summary.version)
+        merge(next);
+      resync();
+    },
+    resync,
+    unsaved() {
+      if (summary.logged || !pending?.uncertain)
+        return copy;
+      return { draftID: summary.draftID, version: summary.version, text, earlier: copy };
+    },
+    async stop() {
+      await saving;
+      stopped = true;
+    }
+  };
+}
+
+// src/desktop/summary.js
+init_dom();
+init_room();
 async function summarize({ server, id, location }, option, messages) {
   const { client } = server;
   const config = await client.config.get({ location });
@@ -2123,12 +2935,15 @@ async function summarize({ server, id, location }, option, messages) {
     await client.session.remove({ sessionID }).catch(() => {});
   }
 }
-function summaryRoom(session, option) {
+function summaryRoom(session, option, servers = new WeakMap) {
+  const saved = servers.get(session.server) ?? new Map;
+  servers.set(session.server, saved);
   const { id: room, location } = session;
+  const key = JSON.stringify([session.key, room, location]);
   const method = Together.methods.say;
   const client = session.server.client.rpc({
     ...Together,
-    methods: { ...Together.methods, open: method, update: method, send: method },
+    methods: { ...Together.methods, open: method, catchUp: method, update: method, send: method },
     events: { ...Together.events, summary: Together.events.chat }
   });
   const heading = el("b", "", "Opening summary…");
@@ -2141,12 +2956,8 @@ function summaryRoom(session, option) {
   const hint = el("div", "hint");
   const help = el("p", "", "Type together or let a separate model summarize the room chat.");
   const write = el("button", "more", "Summarize chat · Enter");
-  let seat, draft, receipt, sending, opening, refresh;
+  let seat, draft, editor, opening, selection, sending, visibleText;
   const locked = (value = draft) => !!(value?.sentBy || value?.sendUncertain);
-  let pending = Promise.resolve();
-  function movedOn(draft, next, draftID) {
-    return !!draft && !locked(draft) && !next.sendUncertain && !!(next.sentBy || next.draftID !== draftID);
-  }
   const call = (name, data) => client[name]({ ...seat, ...data }, { location });
   function draw() {
     const sender = draft?.sentBy;
@@ -2155,97 +2966,70 @@ function summaryRoom(session, option) {
       heading.textContent = draft.sendUncertain ? "Earlier Send unconfirmed. Check the session. Read only." : sender ? `Sent by ${sender.name}` : `Editing · ${draft.editors.map((m) => m.name).join(", ")}`;
     note.hidden = !note.textContent;
     input.readOnly = !draft || fixed || !!sending;
-    send.hidden = !input.value || fixed;
-    send.disabled = input.readOnly || !input.value.trim();
+    send.hidden = !input.value || fixed || !!draft?.logged;
+    send.disabled = input.readOnly || !!draft?.logged || !input.value.trim();
     help.hidden = write.hidden = !draft || fixed || !!input.value;
-    hint.textContent = fixed ? "" : `${input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
+    hint.textContent = fixed ? "" : `${draft?.logged ? "Edit log · Send off · " : input.value ? "Enter sends · " : ""}Shift+Enter new line · Esc leaves`;
   }
-  async function requestNext(draftID, version, text, target) {
-    if (opening) {
-      opening = false;
-      return { next: await call("open") };
+  const owner = {
+    get memberID() {
+      return seat?.memberID;
+    },
+    open: () => call("open"),
+    catchUp: client.catchUp && ((draftID, version) => call("catchUp", { draftID, version })),
+    snapshot: () => call("snapshot"),
+    update(draftID, change, memberID) {
+      if (memberID !== seat?.memberID)
+        throw new Error("Your seat changed.");
+      return call("update", { draftID, ...change });
+    },
+    send: (draftID, expectedVersion) => call("send", { draftID, expectedVersion })
+  };
+  function display({ summary, text, note: message, move }) {
+    draft = summary;
+    visibleText = text;
+    if (input.value !== text) {
+      const { selectionStart: start, selectionEnd: end, selectionDirection } = input;
+      input.value = text;
+      if (move)
+        input.setSelectionRange(move(start, start !== end), move(end), selectionDirection);
     }
-    if (!draft || locked())
-      return { stop: "break" };
-    if (receipt)
-      return { next: receipt };
-    if (target !== text)
-      return { next: await call("update", { draftID, version, diff: diff(text, target) }) };
-    if (refresh) {
-      refresh = false;
-      const next = (await call("snapshot")).summary;
-      if (!next || receipt || !next.sendUncertain && input.value !== target)
-        return { stop: "continue" };
-      return { next };
-    }
-    if (sending) {
-      const next = await call("send", { draftID, expectedVersion: version });
+    if (message || locked())
       sending = false;
-      if (!next.sentBy)
-        note.textContent = "The draft changed. Review it before sending.";
-      return { next };
-    }
-    return { stop: "break" };
-  }
-  async function recoverSent(error, text, target) {
-    if (error?.type !== "draft_sent")
-      throw error;
-    const next = receipt ?? (await call("snapshot")).summary;
-    if (!next)
-      throw error;
-    return { next, base: text ?? target };
-  }
-  async function syncOnce() {
-    const { draftID, version, text } = draft ?? {};
-    const target = opening && draft && !locked(draft) ? text : input.value;
-    let base = target;
-    let next;
-    try {
-      const step = await requestNext(draftID, version, text, target);
-      if (step.stop)
-        return step.stop;
-      next = step.next;
-    } catch (error) {
-      ({ next, base } = await recoverSent(error, text, target));
-    }
-    await applyReply(next, base, { draftID, text, target });
-    return "continue";
-  }
-  async function applyReply(next, base, { draftID, text, target }) {
-    if (sending && (next.text !== target || locked(next) || next.draftID !== draftID)) {
-      sending = false;
-      note.textContent = "The draft changed. Review it before sending.";
-    }
-    if (movedOn(draft, next, draftID) && input.value !== text) {
-      next = await call("open");
-      const edit = diff(text, input.value);
-      input.value = [next.text, edit.remove ? input.value : edit.insert].filter(Boolean).join(`
-`);
-      note.textContent = "Your edit moved to a new draft.";
-      refresh = true;
-    } else
-      merge(input, base, next.text);
-    draft = next;
-    if (locked() || draftID !== next.draftID)
-      receipt = undefined;
-    if (locked())
-      note.textContent = "";
+    note.textContent = message ?? "";
     draw();
   }
-  async function sync() {
-    while (seat) {
-      if (await syncOnce() === "break")
-        break;
-    }
+  function report(cause) {
+    sending = false;
+    if (cause?.type === "request_expired")
+      return draw();
+    note.textContent = "Could not sync the summary. Select Summary to retry.";
+    draw();
   }
+  let ready = Promise.resolve();
   function flush() {
-    refresh = true;
     draw();
-    pending = pending.then(sync).catch(() => {
-      sending = false;
-      note.textContent = "Could not sync the summary. Select Summary to retry.";
-      draw();
-    });
+    if (!seat)
+      return;
+    if (!opening)
+      return editor?.resync();
+    opening = false;
+    const ownerID = seat.memberID;
+    ready = ready.then(async () => {
+      const next = await call("open");
+      if (ownerID !== seat?.memberID)
+        return;
+      if (editor && !locked()) {
+        if (next.draftID === draft.draftID)
+          editor.apply(next);
+        else
+          editor.resync();
+        return;
+      }
+      await editor?.stop();
+      editor = visitDraft(saved, key, owner, next, display, report);
+      editor.resync();
+    }).catch(report);
   }
   write.onclick = async () => {
     const { draftID, version } = draft;
@@ -2271,13 +3055,32 @@ function summaryRoom(session, option) {
       write.textContent = "Summarize chat · Enter";
     }
   };
+  input.onbeforeinput = (event) => {
+    if (event.inputType === "insertFromPaste" && event.data && [...event.data].length > 65536) {
+      event.preventDefault();
+      note.textContent = "Paste up to 65,536 characters at a time.";
+      return draw();
+    }
+    const { selectionStart, selectionEnd } = input;
+    selection = { start: selectionStart, remove: selectionEnd - selectionStart };
+  };
   input.oninput = () => {
-    note.textContent = "";
-    flush();
+    const range = selection;
+    selection = undefined;
+    if (range && input.value.length - visibleText.length + range.remove > 65536 && [...input.value.slice(range.start, input.selectionStart)].length > 65536) {
+      input.value = visibleText;
+      input.setSelectionRange(range.start, range.start + range.remove);
+      note.textContent = "Paste up to 65,536 characters at a time.";
+      return draw();
+    }
+    editor?.change(input.value, input.selectionStart, range);
   };
   send.onclick = () => {
+    if (!editor || draft.logged || locked())
+      return;
     sending = true;
-    flush();
+    draw();
+    editor.send();
   };
   input.onkeydown = (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing || input.readOnly)
@@ -2294,9 +3097,7 @@ function summaryRoom(session, option) {
   const off = client.events.on("summary", ({ data }) => {
     if (data.room !== room || data.summary.draftID !== draft?.draftID || locked())
       return;
-    if (data.summary.sentBy)
-      receipt = data.summary;
-    flush();
+    editor?.receive(data.summary, data.op);
   });
   return {
     rpc: {
@@ -2320,6 +3121,8 @@ function summaryRoom(session, option) {
       if (!input.parentElement || input.parentElement === page) {
         opening = !draft || !!draft.sentBy;
         note.textContent = "";
+        if (draft?.logged && !locked())
+          editor?.retryOrRefresh();
       }
       page.style.cssText = "padding:16px;gap:12px;overflow:auto;overflow-wrap:anywhere";
       page.replaceChildren(heading, note, help, write, input, hint, send);
@@ -2329,7 +3132,8 @@ function summaryRoom(session, option) {
     },
     async stop() {
       off();
-      await pending;
+      await ready;
+      await editor?.stop();
       seat = undefined;
     }
   };
@@ -2628,50 +3432,6 @@ function follows(at, r) {
     return at.sendStatus === "attempted";
   return at.sendStatus === null;
 }
-function applyRanges(text, edits) {
-  let end = 0;
-  let result = "";
-  for (const { start, remove, insert } of edits) {
-    if (start + remove > text.length)
-      return;
-    if ((text.codePointAt(start - 1) ?? 0) > 65535 || (text.codePointAt(start + remove - 1) ?? 0) > 65535)
-      return;
-    result += text.slice(end, start) + insert;
-    end = start + remove;
-  }
-  return result + text.slice(end);
-}
-function transform(edits, over, afterTies) {
-  const result = [];
-  let index = 0;
-  let shift = 0;
-  let removedThrough = 0;
-  function project(position, includeTies) {
-    while (index < over.length) {
-      const { start, remove, insert } = over[index];
-      if (start > position || start === position && !includeTies)
-        break;
-      shift += insert.length - remove;
-      removedThrough = start + remove;
-      index++;
-    }
-    return Math.max(position, removedThrough) + shift;
-  }
-  for (const { start, remove, insert } of edits) {
-    if (insert)
-      result.push({ start: project(start, afterTies), remove: 0, insert });
-    const end = start + remove;
-    let position = start;
-    while (position < end) {
-      const from = project(position, true);
-      position = Math.min(end, over[index]?.start ?? end);
-      const to = project(position, false);
-      if (to > from)
-        result.push({ start: from, remove: to - from, insert: "" });
-    }
-  }
-  return result;
-}
 function transformSummary(text, peer, local) {
   if (!unicode(text) || !ranges(peer) || applyRanges(text, peer) === undefined)
     return;
@@ -2775,83 +3535,6 @@ function verifiedCounts() {
     }
     return true;
   };
-}
-function residual(length, batches) {
-  let pieces = [{ start: 0, length }];
-  for (const batch of batches) {
-    const next = [];
-    let index = 0;
-    let base = 0;
-    let position = 0;
-    const advance = (end, keep) => {
-      while (position < end && index < pieces.length) {
-        const piece = pieces[index];
-        const from = position - base;
-        const to = Math.min(piece.length, end - base);
-        if (keep)
-          next.push(typeof piece === "string" ? piece.slice(from, to) : { start: piece.start + from, length: to - from });
-        position = base + to;
-        if (to === piece.length) {
-          base = position;
-          index++;
-        }
-      }
-    };
-    for (const { start, remove, insert } of batch) {
-      advance(start, true);
-      advance(start + remove, false);
-      const last = next.at(-1);
-      if (typeof last === "string")
-        next[next.length - 1] = last + insert;
-      else if (insert)
-        next.push(insert);
-    }
-    advance(Infinity, true);
-    pieces = next;
-  }
-  const edits = [];
-  let start = 0;
-  let insert = "";
-  for (const piece of [...pieces, { start: length, length: 0 }]) {
-    if (typeof piece === "string") {
-      insert += piece;
-      continue;
-    }
-    if (insert || piece.start > start)
-      edits.push({ start, remove: piece.start - start, insert });
-    start = piece.start + piece.length;
-    insert = "";
-  }
-  return edits;
-}
-function splitBatches(edits) {
-  const batches = [[]];
-  let batch = batches[0];
-  let remaining = 65536;
-  let shift = 0;
-  let delta = 0;
-  for (const edit of edits) {
-    const points = [...edit.insert];
-    let remove = edit.remove;
-    let offset = 0;
-    do {
-      if (!remaining) {
-        shift += delta;
-        delta = 0;
-        remaining = 65536;
-        batch = [];
-        batches.push(batch);
-      }
-      const insert = points.slice(offset, offset + remaining).join("");
-      batch.push({ start: edit.start + shift + edit.remove - remove, remove, insert });
-      delta += insert.length - remove;
-      remove = 0;
-      const used = Math.min(remaining, points.length - offset);
-      offset += used;
-      remaining -= used;
-    } while (offset < points.length);
-  }
-  return batches;
 }
 function followSummary(credentials, transport) {
   const seat = summarySeat(credentials);
@@ -3234,6 +3917,7 @@ var plugin_default = withHost({
     const [count, setCount] = createSignal(0);
     const [size, setSize] = createSignal(0);
     const drafts = ctx.storage.store("drafts", { schema: Schema.Record(Schema.String, Schema.String), initial: {} });
+    const summaries = new WeakMap;
     const divider = {};
     const key = "together:room";
     ctx.add(Style, css);
@@ -3251,7 +3935,7 @@ var plugin_default = withHost({
     };
     createKeyed(current, (session) => {
       const server = session.server;
-      const summary = summaryRoom(session, ctx.options.summaryModel);
+      const summary = summaryRoom(session, ctx.options.summaryModel, summaries);
       const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } });
       const seat = { room, session, summary, drafts, key: session.key };
       let history;

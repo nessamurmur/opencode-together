@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
 import { rgbToHex, type TextareaRenderable } from "@opentui/core"
 import "@opentui/solid/preload"
@@ -72,7 +72,7 @@ function room(
         competingSummary = undefined
       }
       if (expectedVersion !== undefined && expectedVersion !== latest.version) return latest
-      if (!diff) throw new Error("Missing text diff")
+      if (!diff || Array.isArray(diff)) throw new Error("Missing text diff")
       const { text } = latest
       const next = text.slice(0, diff.start) + diff.insert + text.slice(diff.start + diff.remove)
       latest = { ...latest, text: next }
@@ -120,6 +120,12 @@ function room(
     fake,
     commands,
     errors,
+    async switchAway() {
+      const route = spyOn(ctx.ui.router, "current").mockReturnValueOnce({ type: "session", sessionID: "other" })
+      summary.draft()?.finish()
+      route.mockRestore()
+      await seat.closeSummary?.()
+    },
     field: () => field,
     read: () => latest.text,
     saved(text: string) {
@@ -860,4 +866,116 @@ test("Backspace, Delete, and arrow keys edit across lines in the shared draft", 
   expect(frame).toContain("hello world")
   expect(frame).toContain("second line!")
   expect(r.errors).toEqual([])
+})
+
+test("a burst of typing preserves the selection and the caret between emoji", async () => {
+  const r = room()
+  r.saved("x👩👧")
+  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await screen.flush()
+  const editor = r.field()
+  if (!editor) throw new Error("Summary did not mount its textarea")
+  editor.setSelection(0, 1)
+  screen.mockInput.pressKey("a")
+  screen.mockInput.pressKey("b")
+  screen.mockInput.pressBackspace()
+  screen.mockInput.pressKey("c")
+  await screen.flush()
+  editor.cursorOffset = 4
+  await screen.mockInput.pasteBracketedText("\u200d")
+  await screen.flush()
+  expect(r.read()).toBe("ac👩‍👧")
+  expect(editor.plainText).toBe(r.read())
+  expect(r.errors).toEqual([])
+})
+
+test("retyping a selection sends a replacement even when the letters match", async () => {
+  const r = room()
+  r.saved("cat cat!")
+  const update = spyOn(r.seat as Seat, "update")
+  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await screen.flush()
+  r.field()?.setSelection(0, 4)
+  await screen.mockInput.pasteBracketedText("cat ")
+  await screen.flush()
+  expect(update.mock.calls[0][1].diff).toEqual({ start: 0, remove: 4, insert: "cat " })
+  expect(r.read()).toBe("cat cat!")
+  expect(r.errors).toEqual([])
+})
+
+test("revisiting Summary retries an unconfirmed default save without Send", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const update = spyOn(r.seat, "update").mockRejectedValueOnce(new Error("offline"))
+  draft.text = "A"
+  await Bun.sleep(0)
+  expect(draft.note).toContain("Save unconfirmed")
+  expect(r.read()).toBe("")
+  await r.summary.sendSummary("visit")
+  await Bun.sleep(0)
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(r.read()).toBe("A")
+  expect(draft.sentBy).toBeUndefined()
+  expect(draft.note).toBeUndefined()
+})
+
+test("the terminal keeps the recovery copy on a second return to a changed draft", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const update = spyOn(r.seat, "update").mockRejectedValue(new Error("offline"))
+  draft.text = "Plan B"
+  await r.switchAway()
+  const peer = {
+    draftID: "one",
+    version: "peer",
+    text: "Plan A",
+    editors: [bo],
+    update: "",
+  }
+  spyOn(r.seat, "open").mockResolvedValue(peer)
+  const snapshot = await r.seat.snapshot?.()
+  if (!snapshot) throw new Error("Missing snapshot")
+  spyOn(r.seat, "snapshot").mockResolvedValue({ ...snapshot, summary: peer })
+  update.mockClear()
+  for (let visit = 1; visit <= 2; visit++) {
+    await r.summary.sendSummary("visit")
+    expect(r.summary.draft()?.text).toBe("Plan A")
+    expect(r.summary.draft()?.note).toContain("Plan B")
+    await r.switchAway()
+  }
+  expect(update).not.toHaveBeenCalled()
+})
+
+test("overlapping visits in the terminal keep the late recovery copy", async () => {
+  const r = room()
+  await r.summary.sendSummary("visit")
+  const draft = r.summary.draft()
+  if (!draft || !r.seat.update) throw new Error("Summary did not open")
+  const blocked = Promise.withResolvers<void>()
+  const update = spyOn(r.seat, "update").mockImplementation(async () => {
+    await blocked.promise
+    throw new Error("offline")
+  })
+  draft.text = "Plan B"
+  const closing = r.switchAway()
+  const peer = { draftID: "one", version: "peer", text: "Plan A", editors: [bo], update: "" }
+  spyOn(r.seat, "open").mockResolvedValue(peer)
+  const snapshot = await r.seat.snapshot?.()
+  if (!snapshot) throw new Error("Missing snapshot")
+  spyOn(r.seat, "snapshot").mockResolvedValue({ ...snapshot, summary: peer })
+  await r.summary.sendSummary("visit")
+  expect(r.summary.draft()?.text).toBe("Plan A")
+  blocked.resolve()
+  await closing
+  update.mockClear()
+  await r.switchAway()
+  await r.summary.sendSummary("visit")
+  expect(r.summary.draft()?.text).toBe("Plan A")
+  expect(r.summary.draft()?.note).toContain("Plan B")
+  expect(update).not.toHaveBeenCalled()
 })

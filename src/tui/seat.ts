@@ -3,8 +3,7 @@
 import type { LocationRef } from "@opencode/client"
 import { retryUnavailable } from "../client.ts"
 import { BEAT_MS, type Credentials } from "../presence.ts"
-import type { DraftRequest, Joined, RoomKey, Snapshot, Summary } from "../rpc.ts"
-import type { TextChange } from "../shared-text.ts"
+import type { DraftChange, DraftRequest, Joined, RoomKey, Snapshot, Summary, SummaryCatchUp } from "../rpc.ts"
 import { type Step, step, type View } from "./view.ts"
 
 type Call<Input> = (input: Input, options: { readonly location: LocationRef }) => Promise<unknown>
@@ -16,7 +15,8 @@ export type SeatRpc = {
   readonly beat: Call<Credentials>
   readonly say: Call<Credentials & { readonly text: string }>
   readonly open?: Call<Credentials>
-  readonly update?: Call<Credentials & DraftRequest & TextChange>
+  readonly catchUp?: Call<Credentials & DraftRequest & { version: string }>
+  readonly update?: Call<Credentials & DraftRequest & DraftChange>
   readonly send?: Call<Credentials & DraftRequest>
   readonly snapshot: Call<Credentials>
 }
@@ -32,17 +32,15 @@ export type SeatOptions = {
 }
 
 export type Seat = {
+  readonly location?: LocationRef
   readonly memberID?: string
   closeSummary?: () => Promise<void>
   readonly apply: (next: Step) => void
   readonly resync: () => Promise<void>
   readonly say: (text: string) => Promise<void>
   readonly open: () => Promise<Summary>
-  readonly update: (
-    draftID: string,
-    change: TextChange & Pick<DraftRequest, "expectedVersion">,
-    memberID?: string,
-  ) => Promise<Summary>
+  readonly catchUp?: (draftID: string, version: string) => Promise<SummaryCatchUp>
+  readonly update: (draftID: string, change: DraftChange, memberID?: string) => Promise<Summary>
   readonly send: (draftID: string, expectedVersion: string) => Promise<Summary>
   readonly snapshot: () => Promise<Snapshot>
   readonly rename: (name: string | undefined) => Promise<void>
@@ -158,6 +156,7 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
   }
 
   const seat: Seat = {
+    location,
     get memberID() {
       return credentials?.memberID
     },
@@ -167,6 +166,9 @@ export function openSeat({ rpc, room, location, name, beatMs = BEAT_MS, onView }
       await asMember(rpc.say, { text })
     },
     open: () => asMember(rpc.open, {}) as Promise<Summary>,
+    catchUp: rpc.catchUp
+      ? (draftID, version) => asMember(rpc.catchUp, { draftID, version }) as Promise<SummaryCatchUp>
+      : undefined,
     async update(draftID, change, memberID) {
       const input = { ...change, draftID }
       if (!memberID) return asMember(rpc.update, input) as Promise<Summary>
