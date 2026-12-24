@@ -13,6 +13,17 @@ try {
   assert(await video.isVisible(), "Reduced motion hides the captioned player")
   assert(await video.evaluate((v) => v.poster && v.paused && !v.autoplay))
 
+  // An unsupported colour function must not hide the keyboard outline.
+  await page.keyboard.press("Tab")
+  const outline = await page.locator(".skip").evaluate((link) => {
+    link.style.setProperty("--focus", "unsupported(black)")
+    const style = getComputedStyle(link)
+    const result = [style.outlineStyle, style.outlineWidth, style.outlineOffset]
+    link.style.removeProperty("--focus")
+    return result
+  })
+  assert.deepEqual(outline, ["solid", "3px", "2px"], "Keyboard focus needs a visible fallback")
+
   await page.getByRole("button", { name: /Play walkthrough/ }).press("Space")
   await page.waitForFunction(() => {
     const video = document.querySelector(".walkthrough video")

@@ -54,17 +54,17 @@
   --sidenote: 13rem;
   --gutter: 1.5rem;
 
-  /* Garden palette. The first value is for light paper, the second for dark. */
-  --paper: light-dark(#f7f6f9, #101015);
-  --ink: light-dark(#101015, #e8e9ef);
-  --muted: light-dark(#505765, #b2b8c6);
-  --accent: light-dark(#70142b, #ff8d9f);
-  --blood: light-dark(#b20d2c, #fa516a);
-  --emerald: light-dark(#006148, #69dbb0);
-  --plum: light-dark(#69365f, #d7a4d2);
-  --rule: light-dark(#9e5469, #aa435a);
-  --chat-nj: light-dark(#f4e6ed, #331b2a);
-  --code-bg: light-dark(#eaeaf0, #20212b);
+  /* Garden, light */
+  --paper: #f7f6f9;
+  --ink: #101015;
+  --muted: #505765;
+  --accent: #70142b;
+  --blood: #b20d2c;
+  --emerald: #006148;
+  --plum: #69365f;
+  --rule: #9e5469;
+  --chat-nj: #f4e6ed;
+  --code-bg: #eaeaf0;
 
   --focus: var(--emerald);
   --code-ink: var(--ink);
@@ -80,4 +80,30 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --paper: #101015;
+  --ink: #e8e9ef;
+  --muted: #b2b8c6;
+  --accent: #ff8d9f;
+  --blood: #fa516a;
+  --emerald: #69dbb0;
+  --plum: #d7a4d2;
+  --rule: #aa435a;
+  --chat-nj: #331b2a;
+  --code-bg: #20212b;
+}
+
+/* Follow the system unless the reader has selected a theme. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --paper: #101015;
+    --ink: #e8e9ef;
+    --muted: #b2b8c6;
+    --accent: #ff8d9f;
+    --blood: #fa516a;
+    --emerald: #69dbb0;
+    --plum: #d7a4d2;
+    --rule: #aa435a;
+    --chat-nj: #331b2a;
+    --code-bg: #20212b;
+  }
 }

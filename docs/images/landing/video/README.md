@@ -4,7 +4,7 @@ Use Node 24, npm, Google Chrome, Bash, jq and FFmpeg 7 with ffprobe, x264, VP9, 
 
 ## Check reduced-motion playback
 
-Run `npm ci && node reduced-motion.mjs`. Playwright checks that the video starts paused and English captions appear when you press Space. It compares both the caption text and the spoken parts of the transcript to the narration in the script.
+Run `npm ci && node reduced-motion.mjs`. Playwright checks that keyboard focus stays visible when the browser cannot resolve the outline colour. It also checks that the video starts paused and English captions appear when you press Space. It compares both the caption text and the spoken parts of the transcript to the narration in the script.
 
 ## Render the silent cut
 
