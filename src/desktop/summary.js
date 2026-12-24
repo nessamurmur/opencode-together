@@ -108,8 +108,9 @@ export function summaryRoom(session, option, saved = new Map()) {
     draw()
   }
 
-  function report() {
+  function report(cause) {
     sending = false
+    if (cause?.type === "request_expired") return draw()
     note.textContent = "Could not sync the summary. Select Summary to retry."
     draw()
   }

@@ -6,7 +6,7 @@ Together's `join` method returns the `memberID` and `secret` that `open` accepts
 
 In a default room, Desktop and the terminal keep your selection and queued edits as teammates type. Both editors retry a lost save reply with the same seat and sequence. If you leave the session while saving, the editor tries to finish the queue before leaving the room.
 
-If a save is unconfirmed, reopen Summary to retry. When you switch away and back, the same running client can restore unsaved text for that session and location if the original draft and version still match. If the draft advanced, review the shared text and copy any missing edits from the recovery message. Copy your work before restarting the client. The recovery copy lives in memory.
+If a save is unconfirmed, reopen Summary to retry. If the retry has expired, copy your edits before leaving. The editor stops retrying because the room can no longer confirm whether it saved that edit. When you switch away and back, the same running client can restore unsaved text for that session and location if the original draft and version still match. If the draft advanced, review the shared text and copy any missing edits from the recovery message. Copy your work before restarting the client. The recovery copy lives in memory.
 
 Press Enter to send the text you reviewed. If a teammate edits it or a paste is rejected, review the restored draft and press Enter again. Edits typed after Enter go to the next draft. Paste up to 65,536 characters at a time.
 

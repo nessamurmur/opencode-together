@@ -889,3 +889,85 @@ test("a Send between catch-up and the confirming snapshot moves only the unconfi
     expect((await bo.seat.snapshot()).summary?.text).toBe("B")
   })
 })
+
+test("an old Send event cannot confirm a missing edit after the draft has been replaced", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const { receive } = ada.draft
+    spyOn(ada.draft, "receive").mockImplementation((next, op) => {
+      if (next.sentBy) receive(next, op)
+    })
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      await bo.seat.send(draftID, version)
+      const next = await bo.seat.open()
+      await bo.seat.update(next.draftID, { version: next.version, diff: { start: 0, remove: 0, insert: "T" } })
+      throw new Error("Lost reply")
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.draft.stop()
+    expect(prompts).toEqual(["Room summary from Bo\nA"])
+    expect((await bo.seat.snapshot()).summary?.text).toBe("T")
+    expect(ada.draft.unsaved()?.text).toBe("AB")
+    expect(ada.errors.shift()).toEqual(
+      new Error("Could not confirm the previous draft. Copy your edits before leaving."),
+    )
+  })
+})
+
+test("a refused old base can follow peer ranges and retry at a new sequence", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    const writes = spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      const x = await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "X" } })
+      for (let seq = 0; seq < 65; seq++)
+        await bo.seat.update(draftID, { version: x.version, seq, diff: { start: 0, remove: 0, insert: "" } })
+      return update(...args)
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.draft.stop()
+    expect(writes.mock.calls.map(([, change]) => change.seq)).toEqual([0, 1])
+    expect((await bo.seat.snapshot()).summary?.text).toBe("XAB")
+  })
+})
+
+test("a refused empty Send releases later typing without sending it", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const { send } = ada.seat
+    spyOn(ada.seat, "send").mockImplementationOnce((...args) => {
+      ada.draft.change("B")
+      return send(...args)
+    })
+    ada.draft.send()
+    await ada.draft.stop()
+    expect(ada.errors.shift()).toMatchObject({ type: "empty_draft" })
+    expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+    expect(prompts).toEqual([])
+  })
+})
+
+test("a peer snapshot raises the minimum count for the next save", async () => {
+  await twoTerminals(async (ada, bo) => {
+    ada.draft.change("A")
+    await Bun.sleep(0)
+    bo.draft.change("XA")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => ({
+      ...(await update(...args)),
+      committedVersion: 2,
+    }))
+    ada.draft.change("XAB")
+    await Bun.sleep(0)
+    expect(ada.errors.shift()).toEqual(new Error("Unexpected summary commit"))
+    expect(ada.draft.unsaved()?.text).toBe("XAB")
+    ada.draft.retryOrRefresh()
+    await ada.draft.stop()
+    expect(ada.draft.unsaved()).toBeUndefined()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("XAB")
+  })
+})

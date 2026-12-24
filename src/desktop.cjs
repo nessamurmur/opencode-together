@@ -2335,6 +2335,8 @@ function createDraft(seat, initial, render, error, recovery) {
   let queue = [];
   let seq = 0;
   let committed = initial.version ? undefined : 0;
+  let minimum = initial.version ? 1 : 0;
+  const retired = new Set;
   let refused = false;
   let rejoined = false;
   let refresh = false;
@@ -2361,10 +2363,22 @@ function createDraft(seat, initial, render, error, recovery) {
     submitted = undefined;
     note = "The draft changed. Review it before sending.";
   }
+  function advance(next) {
+    if (next.draftID !== summary.draftID) {
+      retired.clear();
+      minimum = next.version ? 1 : 0;
+      committed = next.version ? undefined : 0;
+    } else if (next.version !== summary.version) {
+      if (retired.size >= 64)
+        retired.delete(retired.values().next().value);
+      retired.add(summary.version);
+      minimum++;
+      committed = undefined;
+    }
+  }
   function merge(next, base = summary.text) {
     const ranges = base === summary.text ? peerEdits(summary, next, ops) : undefined;
-    if (summary.version !== next.version)
-      committed = undefined;
+    advance(next);
     const result = rebaseEdits(base, next.text, queue, ranges);
     if (submitted)
       submitted.remaining = result.local.slice(0, submitted.remaining).filter((batch) => batch.length).length;
@@ -2374,7 +2388,7 @@ function createDraft(seat, initial, render, error, recovery) {
     show(result.move);
   }
   async function afterSend() {
-    const receipt = sent ?? (await seat.snapshot()).summary;
+    const receipt = sent && !pending?.uncertain ? sent : (await seat.snapshot()).summary;
     if (locked())
       return;
     if (!receipt)
@@ -2396,8 +2410,8 @@ function createDraft(seat, initial, render, error, recovery) {
 ${late}` : late;
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : "";
     note = `${who}Your edit moved to a new draft.`;
+    advance(next);
     summary = next;
-    committed = next.version ? undefined : 0;
     ops.clear();
     queue = insert ? splitBatches([{ start: next.text.length, remove: 0, insert }], 32768) : [];
     text = next.text + insert;
@@ -2405,7 +2419,7 @@ ${late}` : late;
     show(() => text.length);
   }
   function hold() {
-    if (summary.logged && !seat.memberID)
+    if (pending?.expired || summary.logged && !seat.memberID)
       return false;
     pending ??= request(summary, queue[0], seat.memberID, seq++);
     if (pending.memberID === seat.memberID)
@@ -2495,13 +2509,16 @@ ${late}` : late;
   function validCommit(work, next, count) {
     if (count === undefined)
       return true;
+    if (retired.has(next.version))
+      return false;
     if (count === null)
       return next.version !== summary.version;
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1)
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 4294967295)
       return false;
     if (work.change.expectedVersion === summary.version && next.text !== work.target)
       return false;
-    return committed === undefined || count === committed + Number(next.version !== summary.version);
+    const prior = count - Number(next.version !== summary.version);
+    return committed === undefined ? prior >= minimum : prior === committed;
   }
   async function catchUp(next) {
     if (!seat.catchUp || summary.logged || peerEdits(summary, next, ops))
@@ -2548,8 +2565,10 @@ ${late}` : late;
     if (submitted !== undefined && (count === null || next.text !== work.target))
       review();
     merge(next, count === null ? summary.text : work.target);
-    if (typeof count === "number")
+    if (typeof count === "number") {
       committed = count;
+      minimum = count;
+    }
   }
   function combine(limit = Infinity) {
     const count = submitted?.remaining ?? queue.length;
@@ -2560,6 +2579,21 @@ ${late}` : late;
     if (submitted)
       submitted.remaining = edits.length ? 1 : 0;
     refused = false;
+  }
+  async function rebaseRefusal(cause) {
+    const latest = (await seat.snapshot()).summary;
+    if (!latest || latest.draftID !== summary.draftID || latest.sentBy || latest.sendUncertain)
+      throw cause;
+    if (latest.version === summary.version || latest.logged)
+      throw cause;
+    await catchUp(latest);
+    if (!peerEdits(summary, latest, ops))
+      throw cause;
+    pending = undefined;
+    if (submitted)
+      review();
+    merge(latest);
+    return true;
   }
   async function saveEdit() {
     if (!hold() || !pending)
@@ -2572,6 +2606,8 @@ ${late}` : late;
     } catch (cause) {
       if (locked())
         return false;
+      if (errorType(cause) === "stale_base" && !summary.logged)
+        return rebaseRefusal(cause);
       if (errorType(cause) === "not_member" && !work.uncertain && !rejoined && !summary.logged) {
         rejoined = true;
         await seat.snapshot();
@@ -2603,7 +2639,14 @@ ${late}` : late;
     merge(latest);
   }
   async function send() {
-    const result = await seat.send(summary.draftID, summary.version);
+    const result = await seat.send(summary.draftID, summary.version).catch((cause) => {
+      if (errorType(cause) !== "empty_draft" || !queue.length)
+        throw cause;
+      submitted = undefined;
+      error(cause);
+    });
+    if (!result)
+      return;
     if (locked())
       return;
     if (result.sentBy)
@@ -2646,7 +2689,10 @@ ${late}` : late;
       submitted = undefined;
       if (pending) {
         pending.uncertain = true;
+        pending.expired = !summary.logged && errorType(cause) === "request_expired";
         note = summary.logged ? "Save unconfirmed. Ctrl+R to retry." : "Save unconfirmed. Reopen Summary to retry.";
+        if (pending.expired)
+          note = "Save unconfirmed. Retry expired. Copy your edits before leaving.";
         show();
       }
       if (!stopped)
@@ -2682,6 +2728,8 @@ ${late}` : late;
       flush(true);
     },
     send() {
+      if (pending?.expired)
+        return show();
       if (summary.logged || refused || submitted !== undefined || locked() || sent)
         return;
       submitted = { text, remaining: queue.length };
@@ -2713,7 +2761,7 @@ ${late}` : late;
       }
       if (next.sentBy)
         sent = next;
-      else if (!locked() && !busy && !queue.length)
+      else if (!locked() && !busy && !queue.length && !retired.has(next.version))
         merge(next);
       resync();
     },
@@ -2819,8 +2867,10 @@ function summaryRoom(session, option, saved = new Map) {
     note.textContent = message ?? "";
     draw();
   }
-  function report() {
+  function report(cause) {
     sending = false;
+    if (cause?.type === "request_expired")
+      return draw();
     note.textContent = "Could not sync the summary. Select Summary to retry.";
     draw();
   }

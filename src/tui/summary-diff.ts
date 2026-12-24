@@ -20,6 +20,7 @@ type Write = {
   target: string
   seen?: Summary
   uncertain?: boolean
+  expired?: boolean
 }
 
 function errorType(error: unknown) {
@@ -62,6 +63,8 @@ export function createDraft(
   let queue: TextDiff[][] = []
   let seq = 0
   let committed = initial.version ? undefined : 0
+  let minimum = initial.version ? 1 : 0
+  const retired = new Set<string>()
   let refused = false
   let rejoined = false
   let refresh = false
@@ -89,9 +92,24 @@ export function createDraft(
     note = "The draft changed. Review it before sending."
   }
 
+  // V1 snapshots omit the log length. Every observed new version advances
+  // its lower bound until a sequenced reply supplies an exact count again.
+  function advance(next: Summary) {
+    if (next.draftID !== summary.draftID) {
+      retired.clear()
+      minimum = next.version ? 1 : 0
+      committed = next.version ? undefined : 0
+    } else if (next.version !== summary.version) {
+      if (retired.size >= 64) retired.delete(retired.values().next().value as string)
+      retired.add(summary.version)
+      minimum++
+      committed = undefined
+    }
+  }
+
   function merge(next: Summary, base = summary.text) {
     const ranges = base === summary.text ? peerEdits(summary, next, ops) : undefined
-    if (summary.version !== next.version) committed = undefined
+    advance(next)
     const result = rebaseEdits(base, next.text, queue, ranges)
     if (submitted)
       submitted.remaining = result.local.slice(0, submitted.remaining).filter((batch) => batch.length).length
@@ -102,7 +120,9 @@ export function createDraft(
   }
 
   async function afterSend() {
-    const receipt = sent ?? (await seat.snapshot()).summary
+    // A cached Send event can outlive both the draft and its retry evidence.
+    // Verify that a refused retry really addressed the current draft.
+    const receipt = sent && !pending?.uncertain ? sent : (await seat.snapshot()).summary
     if (locked()) return
     if (!receipt) throw new Error("Could not find the shared draft.")
     submitted = undefined
@@ -123,8 +143,8 @@ export function createDraft(
     const insert = next.text && late ? `\n${late}` : late
     const who = receipt.sentBy ? `Sent by ${receipt.sentBy.name}. ` : ""
     note = `${who}Your edit moved to a new draft.`
+    advance(next)
     summary = next
-    committed = next.version ? undefined : 0
     ops.clear()
     queue = insert ? splitBatches([{ start: next.text.length, remove: 0, insert }], 32_768) : []
     text = next.text + insert
@@ -133,7 +153,7 @@ export function createDraft(
   }
 
   function hold() {
-    if (summary.logged && !seat.memberID) return false
+    if (pending?.expired || (summary.logged && !seat.memberID)) return false
     pending ??= request(summary, queue[0], seat.memberID, seq++)
     if (pending.memberID === seat.memberID) return true
     note = "Seat changed. Copy your edits before reopening the room."
@@ -228,10 +248,12 @@ export function createDraft(
 
   function validCommit(work: Write, next: Summary, count: unknown) {
     if (count === undefined) return true
+    if (retired.has(next.version)) return false
     if (count === null) return next.version !== summary.version
-    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1) return false
+    if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || count > 0xffffffff) return false
     if (work.change.expectedVersion === summary.version && next.text !== work.target) return false
-    return committed === undefined || count === committed + Number(next.version !== summary.version)
+    const prior = count - Number(next.version !== summary.version)
+    return committed === undefined ? prior >= minimum : prior === committed
   }
 
   async function catchUp(next: Summary) {
@@ -280,7 +302,10 @@ export function createDraft(
     if (summary.logged || work.uncertain) note = undefined
     if (submitted !== undefined && (count === null || next.text !== work.target)) review()
     merge(next, count === null ? summary.text : work.target)
-    if (typeof count === "number") committed = count
+    if (typeof count === "number") {
+      committed = count
+      minimum = count
+    }
   }
 
   function combine(limit = Infinity) {
@@ -292,6 +317,20 @@ export function createDraft(
     refused = false
   }
 
+  // stale_base proves refusal. Unlike an expired reply it is safe to
+  // replace this request, provided we can follow the actual peer ranges.
+  async function rebaseRefusal(cause: unknown) {
+    const latest = (await seat.snapshot()).summary
+    if (!latest || latest.draftID !== summary.draftID || latest.sentBy || latest.sendUncertain) throw cause
+    if (latest.version === summary.version || latest.logged) throw cause
+    await catchUp(latest)
+    if (!peerEdits(summary, latest, ops)) throw cause
+    pending = undefined
+    if (submitted) review()
+    merge(latest)
+    return true
+  }
+
   async function saveEdit() {
     if (!hold() || !pending) return false
     const work = pending
@@ -300,6 +339,7 @@ export function createDraft(
       if (!locked()) await accept(work, next)
     } catch (cause) {
       if (locked()) return false
+      if (errorType(cause) === "stale_base" && !summary.logged) return rebaseRefusal(cause)
       if (errorType(cause) === "not_member" && !work.uncertain && !rejoined && !summary.logged) {
         rejoined = true
         // The server refused this attempt before writing. A snapshot can
@@ -330,7 +370,14 @@ export function createDraft(
   }
 
   async function send() {
-    const result = await seat.send(summary.draftID, summary.version)
+    const result = await seat.send(summary.draftID, summary.version).catch((cause) => {
+      if (errorType(cause) !== "empty_draft" || !queue.length) throw cause
+      // Enter on an empty draft was refused. Save typing after Enter without
+      // sending it or waiting for another keystroke.
+      submitted = undefined
+      error(cause)
+    })
+    if (!result) return
     if (locked()) return
     if (result.sentBy) sent = result
     else {
@@ -365,7 +412,9 @@ export function createDraft(
       submitted = undefined
       if (pending) {
         pending.uncertain = true
+        pending.expired = !summary.logged && errorType(cause) === "request_expired"
         note = summary.logged ? "Save unconfirmed. Ctrl+R to retry." : "Save unconfirmed. Reopen Summary to retry."
+        if (pending.expired) note = "Save unconfirmed. Retry expired. Copy your edits before leaving."
         show()
       }
       if (!stopped) error(cause)
@@ -397,6 +446,7 @@ export function createDraft(
       flush(true)
     },
     send() {
+      if (pending?.expired) return show()
       if (summary.logged || refused || submitted !== undefined || locked() || sent) return
       submitted = { text, remaining: queue.length }
       resync()
@@ -429,7 +479,7 @@ export function createDraft(
         return merge(next)
       }
       if (next.sentBy) sent = next
-      else if (!locked() && !busy && !queue.length) merge(next)
+      else if (!locked() && !busy && !queue.length && !retired.has(next.version)) merge(next)
       resync()
     },
     resync,

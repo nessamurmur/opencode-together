@@ -804,3 +804,24 @@ test("revisiting a logged Desktop draft explicitly retries a same-seat save with
     await host.stop()
   }
 })
+
+test("Desktop keeps unconfirmed text for copying and stops on an expired retry", async () => {
+  await together(async ({ rpc, type, input, send, note, prompts }) => {
+    let attempts = 0
+    rpc.update = async () => {
+      attempts++
+      throw { type: "request_expired" }
+    }
+    type("A")
+    await Bun.sleep(0)
+    expect(note.textContent).toContain("Copy your edits")
+    type("AB")
+    send.click()
+    await Bun.sleep(0)
+    expect(attempts).toBe(1)
+    expect(prompts).toEqual([])
+    expect(input.value).toBe("AB")
+    expect(input.readOnly).toBe(false)
+    expect(note.textContent).toContain("Copy your edits")
+  })
+})
