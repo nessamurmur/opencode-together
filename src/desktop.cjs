@@ -2761,7 +2761,7 @@ ${late}` : late;
       }
       if (next.sentBy)
         sent = next;
-      else if (!locked() && !busy && !queue.length && !retired.has(next.version))
+      else if (!locked() && !busy && !queue.length && next.version === summary.version)
         merge(next);
       resync();
     },

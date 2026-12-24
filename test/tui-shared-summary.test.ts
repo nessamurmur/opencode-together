@@ -971,3 +971,24 @@ test("a peer snapshot raises the minimum count for the next save", async () => {
     expect((await bo.seat.snapshot()).summary?.text).toBe("XAB")
   })
 })
+
+test("a delayed open at an unseen earlier version cannot invalidate the next commit", async () => {
+  await twoTerminals(async (ada, bo) => {
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { draftID, version } = bo.read().summary
+    const a = await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "A" } })
+    const delayed = await ada.seat.open()
+    await bo.seat.update(draftID, { version: a.version, diff: { start: 1, remove: 0, insert: "B" } })
+    ada.draft.apply(await ada.seat.open())
+    await Bun.sleep(0)
+    expect(ada.read().text).toBe("AB")
+    ada.draft.apply(delayed)
+    expect(ada.read().text).toBe("AB")
+    await Bun.sleep(0)
+    ada.draft.change("ABC")
+    await ada.draft.stop()
+    expect(ada.draft.unsaved()).toBeUndefined()
+    expect(ada.read().summary.text).toBe("ABC")
+    expect((await bo.seat.snapshot()).summary?.text).toBe("ABC")
+  })
+})

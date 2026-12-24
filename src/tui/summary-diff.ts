@@ -479,7 +479,9 @@ export function createDraft(
         return merge(next)
       }
       if (next.sentBy) sent = next
-      else if (!locked() && !busy && !queue.length && !retired.has(next.version)) merge(next)
+      // An open can finish after a newer snapshot. A version we have never
+      // seen can still be older. Read changes through the serialized save loop.
+      else if (!locked() && !busy && !queue.length && next.version === summary.version) merge(next)
       resync()
     },
     resync,
