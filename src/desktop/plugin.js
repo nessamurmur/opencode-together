@@ -21,6 +21,7 @@ export default withHost({
     const [size, setSize] = createSignal(0)
     // A send can finish after the session or its panel unmounts.
     const drafts = ctx.storage.store("drafts", { schema: Schema.Record(Schema.String, Schema.String), initial: {} })
+    const summaries = new Map()
     const divider = {}
     const key = "together:room"
     ctx.add(Style, css)
@@ -40,7 +41,7 @@ export default withHost({
       current,
       (session) => {
         const server = session.server
-        const summary = summaryRoom(session, ctx.options.summaryModel)
+        const summary = summaryRoom(session, ctx.options.summaryModel, summaries)
         const room = createRoom({ rpc: summary.rpc, room: session.id, location: { location: session.location } })
         const seat = { room, session, summary, drafts, key: session.key }
         let history

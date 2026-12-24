@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin"
-import type { SummaryEvent } from "../src/rpc.ts"
+import type { SummaryEvent, TextDiff } from "../src/rpc.ts"
 import { createPlugin } from "../src/server.ts"
 import { openSeat, type SeatRpc } from "../src/tui/seat.ts"
 import { createDraft, type DraftState, moveCursor } from "../src/tui/summary-diff.ts"
@@ -31,11 +31,12 @@ async function terminal(room: string, name: string, rpc: SeatRpc, errors: unknow
     (error) => errors.push(error),
   )
   seat.closeSummary = draft.stop
-  return { seat, draft, read: () => state }
+  return { seat, draft, read: () => state, errors }
 }
 
-async function twoTerminals(
-  run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>) => Promise<void>,
+async function twoTerminals<T>(
+  run: (ada: Terminal, bo: Terminal, prompts: string[], sending: Promise<void>) => Promise<T>,
+  now = Date.now,
 ) {
   const sending = Promise.withResolvers<void>()
   const room = freshRoom()
@@ -44,7 +45,7 @@ async function twoTerminals(
   const terminals: Terminal[] = []
   let handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {}
   const location = { directory: "project" }
-  const stop = await createPlugin().setup({
+  const stop = await createPlugin({ now }).setup({
     location,
     storage: { scan: async () => ({ entries: [] }), set: async () => {} },
     tool: { transform: async () => {} },
@@ -61,8 +62,8 @@ async function twoTerminals(
         handlers = methods
         return {
           events: {
-            emit: async (event: string, { summary }: SummaryEvent) => {
-              if (event === "summary") for (const t of terminals) t.draft.receive(summary)
+            emit: async (event: string, { summary, op }: SummaryEvent) => {
+              if (event === "summary") for (const t of terminals) t.draft.receive(summary, op)
             },
           },
         }
@@ -81,6 +82,7 @@ async function twoTerminals(
     leave: call("leave"),
     say: call("say"),
     open: call("open"),
+    catchUp: call("catchUp"),
     update: call("update"),
     send: call("send"),
     snapshot: call("snapshot"),
@@ -88,8 +90,9 @@ async function twoTerminals(
   try {
     for (const name of ["Ada", "Bo"]) terminals.push(await terminal(room, name, rpc, errors))
     await Bun.sleep(0)
-    await run(terminals[0], terminals[1], prompts, sending.promise)
+    const result = await run(terminals[0], terminals[1], prompts, sending.promise)
     expect(errors).toEqual([])
+    return result
   } finally {
     for (const t of terminals) {
       t.draft.stop()
@@ -281,6 +284,7 @@ test("logged draft waits for an explicit same-seat retry and keeps later typing 
       async update(id, change, member) {
         calls.push([id, change, member])
         if (calls.length === 1) throw new Error("lost acknowledgement")
+        if (Array.isArray(change.diff)) throw new Error("Expected a single edit")
         latest = { ...initial, version: change.diff.insert, text: latest.text + change.diff.insert }
         return latest
       },
@@ -340,6 +344,7 @@ for (const type of ["rpc.invalid_input", "invalid_update"]) {
       {
         memberID: "ada",
         async update(_, { diff }) {
+          if (Array.isArray(diff)) throw new Error("Expected a single edit")
           calls.push(diff.insert.length)
           if (diff.insert.length > 65_536) throw { type }
           return { ...initial, version: "saved", text: diff.insert }
@@ -385,6 +390,7 @@ test("a logged draft moves late typing after draft_sent without retrying the old
       async update(id, { diff }) {
         writes.push(id)
         if (id === initial.draftID) throw { type: "draft_sent" }
+        if (Array.isArray(diff)) throw new Error("Expected a single edit")
         latest = { ...latest, text: diff.insert }
         return latest
       },
@@ -412,4 +418,381 @@ test("a logged draft moves late typing after draft_sent without retrying the old
   expect(state.summary.text).toBe("!")
   expect(state.note ?? "").not.toContain("Save unconfirmed")
   expect(errors).toEqual([])
+})
+
+test("switching sessions keeps queued typing when its first save fails", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const saved = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(async (...args) => {
+        const result = await update(...args)
+        saved.resolve()
+        await release.promise
+        return result
+      })
+      .mockRejectedValueOnce(new Error("transient disconnect"))
+    ada.draft.change("A")
+    await saved.promise
+    ada.draft.change("AB")
+    const leaving = ada.seat.stop()
+    release.resolve()
+    await leaving
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
+test("switching sessions keeps queued typing once when the server saved A but its reply was lost", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementation(async (...args) => {
+      const saved = await update(...args)
+      if (saved.text === "A") throw new Error("lost reply")
+      return saved
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("AB")
+  })
+})
+
+test("a queued insertion stays in its word when both adjacent fragments repeat", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("ct.")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = bo.read().summary
+      const next = await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "black " } })
+      await bo.seat.update(draftID, { version: next.version, diff: { start: 8, remove: 1, insert: " at noon!" } })
+      return update(...args)
+    })
+    ada.draft.change("cat.")
+    ada.draft.change("chat.")
+    await ada.seat.stop()
+    expect((await bo.seat.open()).text).toBe("black chat at noon!")
+  })
+})
+
+test("a rejected paste does not block the corrected draft on leaving", async () => {
+  const initial = { draftID: "one", text: "", version: "", editors: [], update: "" }
+  const rejected = Promise.withResolvers<void>()
+  let saved = ""
+  const unexpected = (): never => {
+    throw new Error("Unexpected call")
+  }
+  const editor = createDraft(
+    {
+      open: unexpected,
+      send: unexpected,
+      snapshot: async () => ({ lifetime: "one", order: 0, room: "room", members: [], messages: [], summary: initial }),
+      update: async (_, { diff }) => {
+        if (Array.isArray(diff) || diff.insert.length > 65_536)
+          throw Object.assign(new Error(), { type: "rpc.invalid_input" })
+        saved = diff.insert
+        return { ...initial, text: saved }
+      },
+    },
+    initial,
+    () => {},
+    () => rejected.resolve(),
+  )
+  editor.change("x".repeat(65_537))
+  await rejected.promise
+  editor.change("shortened draft")
+  await editor.stop()
+  expect(saved).toBe("shortened draft")
+})
+
+test("Enter sends the correction once even if the rejected paste is still in flight", async () => {
+  await twoTerminals(async (ada, _bo, prompts) => {
+    spyOn(ada.seat, "update").mockRejectedValueOnce({ type: "rpc.invalid_input" })
+    ada.draft.change("x".repeat(65_537))
+    ada.draft.change("short 🦊")
+    ada.draft.send()
+    await ada.seat.stop()
+    expect(prompts).toEqual(["Room summary from Ada\nshort 🦊"])
+  })
+})
+
+test("a teammate sending at the first opportunity sees the complete queued replacement", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    bo.draft.change("abcd")
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(async (...args) => {
+        const result = await update(...args)
+        await bo.seat.send(result.draftID, result.version)
+        return result
+      })
+    ada.draft.change("abxcd", 3)
+    ada.draft.change("yxcd", 1)
+    await ada.seat.stop()
+    expect(prompts).toEqual(["Room summary from Bo\nyxcd"])
+  })
+})
+
+test("a lost reply followed by a rename and a session switch never duplicates the edit", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "X" } })
+      await ada.seat.rename("Cy")
+      throw new Error("Lost reply")
+    })
+    ada.draft.change("A")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("XA")
+  })
+})
+
+test("switching sessions retries the failed range on its original base and drains queued typing", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const saves = spyOn(ada.seat, "update").mockRejectedValueOnce(new Error("Disconnected"))
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("AB")
+    expect(saves.mock.calls[1]).toEqual(saves.mock.calls[0])
+  })
+})
+function queuedEdit(base: string, remote: TextDiff[], local: string, initial = `${base}#`) {
+  return twoTerminals(async (ada, bo) => {
+    bo.draft.change(initial)
+    await Bun.sleep(0)
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      let latest = bo.read().summary
+      for (const diff of remote) latest = await bo.seat.update(latest.draftID, { version: latest.version, diff })
+      return update(...args)
+    })
+    ada.draft.change(base)
+    ada.draft.change(local)
+    await ada.seat.stop()
+    return (await bo.seat.snapshot()).summary?.text
+  })
+}
+
+test("overlapping deletions never delete a different passage after a remote append", async () => {
+  for (const word of ["cat", "🦊", "e\u0301"]) {
+    const saved = await queuedEdit(
+      `old ${word}, new ${word}.`,
+      [
+        { start: 0, remove: `old ${word}, `.length, insert: "" },
+        { start: `new ${word}`.length, remove: 0, insert: ", too" },
+      ],
+      `old , new ${word}.`,
+    )
+    expect(saved).toBe(`new ${word}, too.`)
+  }
+})
+
+test("a queued insertion at the start of a replacement stays before it", async () => {
+  const saved = await queuedEdit("the cat", [{ start: 4, remove: 3, insert: "dog and the car" }], "the big cat")
+  expect(saved).toBe("the big dog and the car")
+})
+
+test("an insertion between queued characters and a retyped deletion keep their local order", async () => {
+  await twoTerminals(async (ada, bo) => {
+    for (const text of ["a", "ab", "aab", "aa", "aab"]) ada.draft.change(text)
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("aab")
+  })
+})
+
+test("deleting one of two identical emoji sends the range at the caret", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("🦊🦊")
+    await Bun.sleep(0)
+    const saves = spyOn(ada.seat, "update")
+    const { draftID, version } = ada.read().summary
+    ada.draft.change("🦊", 0)
+    await ada.seat.stop()
+    expect(saves.mock.calls[0][0]).toBe(draftID)
+    expect(saves.mock.calls[0][1]).toMatchObject({ version, diff: { start: 0, remove: 2, insert: "" } })
+  })
+})
+
+test("a lost reply through seat expiry keeps the queued suffix exactly once", async () => {
+  let now = 0
+  await twoTerminals(
+    async (ada, bo) => {
+      const { update } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = await update(...args)
+        now = 10_000
+        await bo.seat.update(draftID, { version, diff: { start: 0, remove: 0, insert: "X" } })
+        await bo.seat.resync()
+        now = 16_000
+        throw new Error("Lost reply")
+      })
+      ada.draft.change("A")
+      ada.draft.change("AB")
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("XAB")
+    },
+    () => now,
+  )
+})
+
+for (const timing of ["before", "after"]) {
+  test(`correcting a paste ${timing} rejection spares the second identical word`, async () => {
+    await twoTerminals(async (ada, bo) => {
+      bo.draft.change("cat cat!")
+      await Bun.sleep(0)
+      const { draftID, version } = bo.read().summary
+      const rejection = { type: "rpc.invalid_input" }
+      spyOn(ada.seat, "update").mockImplementationOnce(async () => {
+        await bo.seat.update(draftID, { version, diff: { start: 0, remove: 4, insert: "dog " } })
+        throw rejection
+      })
+      ada.draft.change(`${"x".repeat(65_537)}cat!`, 65_537)
+      if (timing === "after") {
+        await Bun.sleep(0)
+        expect(ada.errors.shift()).toEqual(rejection)
+      }
+      ada.draft.change("cat!", 0)
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("dog cat!")
+    })
+  })
+}
+
+test("a deletion queued behind a lost reply spares text inserted inside the lost range", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      await bo.seat.update(draftID, { version, diff: { start: 1, remove: 1, insert: "X" } })
+      throw new Error("Lost reply")
+    })
+    ada.draft.change("ABC")
+    ada.draft.change("")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("X")
+  })
+})
+
+for (const event of ["delivered", "withheld"]) {
+  test(`a sent snapshot after a lost reply moves only later typing when the event is ${event}`, async () => {
+    await twoTerminals(async (ada, bo, prompts) => {
+      if (event === "withheld") spyOn(ada.draft, "receive").mockImplementation(() => {})
+      const { update } = ada.seat
+      spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+        const { draftID, version } = await update(...args)
+        await bo.seat.send(draftID, version)
+        throw new Error("Lost reply")
+      })
+      ada.draft.change("A")
+      ada.draft.change("AB")
+      await Bun.sleep(0)
+      expect((await bo.seat.snapshot()).summary?.text).toBe("B")
+      expect(ada.read().note).toContain("Your edit moved to a new draft")
+      ada.draft.change("BC")
+      await ada.seat.stop()
+      expect((await bo.seat.snapshot()).summary?.text).toBe("BC")
+      expect(prompts).toEqual(["Room summary from Bo\nA"])
+    })
+  })
+}
+
+test("a queued replacement preserves a teammate's insertion inside the selected local text", async () => {
+  await twoTerminals(async (ada, bo) => {
+    const { update } = ada.seat
+    const saves = spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      const { draftID, version } = await update(...args)
+      return bo.seat.update(draftID, { version, diff: { start: 1, remove: 1, insert: "🦊" } })
+    })
+    ada.draft.change("ABC")
+    ada.draft.change("done")
+    await ada.seat.stop()
+    expect(saves).toHaveBeenCalledTimes(2)
+    expect((await bo.seat.snapshot()).summary?.text).toBe("🦊done")
+  })
+})
+
+test("catch-up confirms a dropped event and two lost replies before the seat leaves", async () => {
+  await twoTerminals(async (ada, bo) => {
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { update } = ada.seat
+    const writes = spyOn(ada.seat, "update").mockImplementation(async (...args) => {
+      const result = await update(...args)
+      if (result.text === "A") throw new Error("Lost reply")
+      return result
+    })
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    await ada.seat.stop()
+    expect(writes.mock.calls[1]).toEqual(writes.mock.calls[0])
+    expect((await bo.seat.snapshot()).summary?.text).toBe("AB")
+  })
+})
+
+test("a peer typing identical text cannot confirm a lost save or authorize Send", async () => {
+  await twoTerminals(async (ada, bo, prompts) => {
+    const { version, draftID } = bo.read().summary
+    const failure = new Error("Disconnected")
+    spyOn(ada.seat, "update")
+      .mockImplementationOnce(async () => {
+        await bo.seat.update(draftID, { version, seq: 0, diff: { start: 0, remove: 0, insert: "A" } })
+        throw failure
+      })
+      .mockRejectedValueOnce(failure)
+    ada.draft.change("A")
+    ada.draft.change("AB")
+    ada.draft.send()
+    await ada.seat.stop()
+    expect(ada.errors.shift()).toBe(failure)
+    expect(ada.draft.unsaved()).toEqual({ version, draftID, text: "AB" })
+    expect((await bo.seat.snapshot()).summary?.text).toBe("A")
+    expect(prompts).toEqual([])
+  })
+})
+
+test("new keystrokes during the next open never disappear into the sent draft", async () => {
+  await twoTerminals(async (ada, _bo, prompts) => {
+    const { open } = ada.seat
+    spyOn(ada.seat, "open").mockImplementationOnce(() => {
+      ada.draft.change("ABC")
+      return open()
+    })
+    ada.draft.change("A")
+    ada.draft.send()
+    ada.draft.change("AB")
+    await ada.draft.stop()
+    expect((await ada.seat.snapshot()).summary?.text).toBe("BC")
+    expect(prompts).toEqual(["Room summary from Ada\nA"])
+  })
+})
+
+test("a lost replay window uses the original deletion anchors after a missed condition", async () => {
+  await twoTerminals(async (ada, bo) => {
+    bo.draft.change("abcdef")
+    await Bun.sleep(0)
+    spyOn(ada.draft, "receive").mockImplementation(() => {})
+    const { update } = ada.seat
+    // A reloaded server has the saved Yjs versions but no live operations.
+    if (!ada.seat.catchUp) throw new Error("Missing catch-up RPC")
+    spyOn(ada.seat, "catchUp").mockImplementation(async () => {
+      const { summary, ...snapshot } = await ada.seat.snapshot()
+      if (!summary) throw new Error("Missing draft")
+      return { ...snapshot, summary }
+    })
+    const { version, draftID } = bo.read().summary
+    spyOn(ada.seat, "update").mockImplementationOnce(async (...args) => {
+      await bo.seat.update(draftID, { version, diff: { start: 1, remove: 5, insert: "D" } })
+      return update(...args)
+    })
+    ada.draft.change("abcdefA")
+    ada.draft.change("abcBA")
+    ada.draft.change("ab")
+    ada.draft.change("aCb")
+    await ada.seat.stop()
+    expect((await bo.seat.snapshot()).summary?.text).toBe("aCD")
+  })
 })

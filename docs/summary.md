@@ -2,6 +2,14 @@
 
 Together's `join` method returns the `memberID` and `secret` that `open` accepts with `room`. The draft includes `draftID`, `version`, `text`, `editors`, and a read-only Yjs `update`.
 
+## Editing together
+
+In a default room, Desktop and the terminal keep your selection and queued edits as teammates type. Both editors retry a lost save reply with the same seat and sequence. If you leave the session while saving, the editor tries to finish the queue before leaving the room.
+
+If **Save unconfirmed** appears, reopen Summary to retry. When you switch away and back, the same running client can restore unsaved text for that session and location if the original draft and version still match. If the draft advanced, review the shared text and copy any missing edits from the recovery message. Copy your work before restarting the client. The recovery copy lives in memory.
+
+Press Enter to send the text you reviewed. If a teammate edits it or a paste is rejected, review the restored draft and press Enter again. Edits typed after Enter go to the next draft. Paste up to 65,536 characters at a time.
+
 ## Opt in to the summary edit log
 
 The log is off by default. **Send is unavailable in a logged room**, including from Desktop. Use a room where you only need to edit and copy the draft. Finish any pending Send before you switch.

@@ -1,18 +1,27 @@
 import type { LocationRef } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
-import type { BoxRenderable, CursorStyleOptions, KeyBinding, TextareaRenderable } from "@opentui/core"
+import type {
+  BoxRenderable,
+  CursorStyleOptions,
+  KeyBinding,
+  KeyEvent,
+  PasteEvent,
+  TextareaRenderable,
+} from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { type Accessor, createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import type { RoomKey, SummaryEvent } from "../rpc.ts"
 import { rpcMessage, type Seat } from "./seat.ts"
 import { accent, muted, NO_ROOM, PANEL, plain, press } from "./shared.ts"
 import { writeSummary } from "./summarize.ts"
-import { createDraft, type DraftState, moveCursor } from "./summary-diff.ts"
+import { createDraft, type DraftState, moveCursor, type UnconfirmedDraft } from "./summary-diff.ts"
 import type { RoomTab } from "./tabs.tsx"
 import type { View } from "./view.ts"
 
 export type Draft = {
   text: string
+  readonly change?: ReturnType<typeof createDraft>["change"]
+  readonly move?: DraftState["move"]
   readonly draftID?: string
   readonly editors?: string
   readonly note?: string
@@ -89,6 +98,7 @@ export function createSummary({
   const [draft, setDraft] = createSignal<Draft>()
   const [writing, setWriting] = createSignal(false)
 
+  const saved = new Map<string, UnconfirmedDraft>()
   let active: ReturnType<typeof createDraft> | undefined
   let openedBy: string | undefined
   let opening: { memberID: string; ready: Promise<void> } | undefined
@@ -102,8 +112,14 @@ export function createSummary({
     if (draft()?.draftID === initial.draftID) return active?.apply(initial)
     void active?.stop()
     const [state, render] = createSignal<DraftState>({ summary: initial, text: initial.text })
-    const editor = createDraft(owner, initial, render, report)
-    owner.closeSummary = editor.stop
+    const key = JSON.stringify([room, owner.location])
+    const editor = createDraft(owner, initial, render, report, saved.get(key))
+    saved.delete(key)
+    owner.closeSummary = async () => {
+      await editor.stop()
+      const local = editor.unsaved()
+      if (local) saved.set(key, local)
+    }
     active = editor
     editor.resync()
     setDraft({
@@ -116,6 +132,10 @@ export function createSummary({
       },
       set text(text) {
         editor.change(text)
+      },
+      change: editor.change,
+      get move() {
+        return state().move
       },
       get draftID() {
         return state().summary.draftID
@@ -212,7 +232,7 @@ export function createSummary({
     sendSummary,
     receive(event: SummaryEvent) {
       const current = view()
-      if (current.status === "joined" && current.room === event.room) active?.receive(event.summary)
+      if (current.status === "joined" && current.room === event.room) active?.receive(event.summary, event.op)
     },
     resync: () => active?.resync(),
   }
@@ -287,14 +307,44 @@ function SummaryEditor(props: {
   const chrome = () => editorChrome(ctx, props.focused)
   const draftText = createMemo(() => draft.text)
   let editor: TextareaRenderable
+  const index = (cell = editor.cursorOffset) => editor.editBuffer.cellOffsetToStringIndex(cell)
+  let selection: { start: number; remove: number } | undefined
+  function changed() {
+    const range = selection
+    selection = undefined
+    const next = editor.plainText
+    if (next === draft.text && !range?.remove) return
+    if (draft.change) draft.change(next, index(), range)
+    else draft.text = next
+  }
+  function beforeInput(event: KeyEvent | PasteEvent) {
+    // OpenTUI can defer content callbacks until after a burst of keys.
+    changed()
+    if (event.defaultPrevented) return
+    if (
+      "sequence" in event &&
+      (event.ctrl || event.meta || event.super || event.hyper || event.sequence < " " || event.sequence === "\x7f")
+    )
+      return
+    const range = editor.getSelection()
+    if (!range) return
+    const start = index(range.start)
+    selection = { start, remove: index(range.end) - start }
+  }
   onCleanup(() => props.mount())
   createEffect(() => {
     const after = draftText()
     const before = editor.plainText
     if (before === after) return
-    const index = editor.editBuffer.cellOffsetToStringIndex(editor.cursorOffset)
+    const move = draft.move ?? ((offset: number) => moveCursor(before, after, offset))
+    const selection = editor.getSelection()
+    const start = selection && move(index(selection.start), true)
+    const end = selection && move(index(selection.end))
+    const moved = move(index())
     editor.setText(after)
-    editor.cursorOffset = editor.editBuffer.stringIndexToCellOffset(moveCursor(before, after, index))
+    const cell = (offset: number) => editor.editBuffer.stringIndexToCellOffset(offset)
+    editor.cursorOffset = cell(moved)
+    if (start != null && end != null && start < end) editor.setSelection(cell(start), cell(end))
   })
   createEffect(() => {
     if (props.focused) queueMicrotask(() => !editor.isDestroyed && props.focused && editor.focus())
@@ -340,9 +390,9 @@ function SummaryEditor(props: {
           backgroundColor={ctx.theme.background.raised.high}
           focusedBackgroundColor={ctx.theme.background.raised.high}
           initialValue={draft.text}
-          onContentChange={() => {
-            if (editor.plainText !== draft.text) draft.text = editor.plainText
-          }}
+          onKeyDown={beforeInput}
+          onPaste={beforeInput}
+          onContentChange={changed}
           textColor={ctx.theme.text.base}
           focusedTextColor={ctx.theme.text.base}
           showCursor={chrome().showCursor}

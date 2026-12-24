@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/tui"
 import { rgbToHex, type TextareaRenderable } from "@opentui/core"
 import "@opentui/solid/preload"
@@ -72,7 +72,7 @@ function room(
         competingSummary = undefined
       }
       if (expectedVersion !== undefined && expectedVersion !== latest.version) return latest
-      if (!diff) throw new Error("Missing text diff")
+      if (!diff || Array.isArray(diff)) throw new Error("Missing text diff")
       const { text } = latest
       const next = text.slice(0, diff.start) + diff.insert + text.slice(diff.start + diff.remove)
       latest = { ...latest, text: next }
@@ -859,5 +859,40 @@ test("Backspace, Delete, and arrow keys edit across lines in the shared draft", 
   const frame = screen.captureCharFrame()
   expect(frame).toContain("hello world")
   expect(frame).toContain("second line!")
+  expect(r.errors).toEqual([])
+})
+
+test("a burst of typing preserves the selection and the caret between emoji", async () => {
+  const r = room()
+  r.saved("x👩👧")
+  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await screen.flush()
+  const editor = r.field()
+  if (!editor) throw new Error("Summary did not mount its textarea")
+  editor.setSelection(0, 1)
+  screen.mockInput.pressKey("a")
+  screen.mockInput.pressKey("b")
+  screen.mockInput.pressBackspace()
+  screen.mockInput.pressKey("c")
+  await screen.flush()
+  editor.cursorOffset = 4
+  await screen.mockInput.pasteBracketedText("\u200d")
+  await screen.flush()
+  expect(r.read()).toBe("ac👩‍👧")
+  expect(editor.plainText).toBe(r.read())
+  expect(r.errors).toEqual([])
+})
+
+test("retyping a selection sends a replacement even when the letters match", async () => {
+  const r = room()
+  r.saved("cat cat!")
+  const update = spyOn(r.seat as Seat, "update")
+  await using screen = await testRender(r.render, { width: 45, height: 18 })
+  await screen.flush()
+  r.field()?.setSelection(0, 4)
+  await screen.mockInput.pasteBracketedText("cat ")
+  await screen.flush()
+  expect(update.mock.calls[0][1].diff).toEqual({ start: 0, remove: 4, insert: "cat " })
+  expect(r.read()).toBe("cat cat!")
   expect(r.errors).toEqual([])
 })

@@ -41,20 +41,7 @@ export type DraftChange = {
   expectedVersion?: string
 }
 
-// Compare whole code points, then count UTF-16 units for Y.Text.
-export function diff(before: string, after: string): TextDiff {
-  const a = [...before]
-  const b = [...after]
-  let left = 0
-  while (left < a.length && a[left] === b[left]) left++
-  let right = 0
-  while (right < Math.min(a.length, b.length) - left && a.at(-1 - right) === b.at(-1 - right)) right++
-  return {
-    start: a.slice(0, left).join("").length,
-    remove: a.slice(left, a.length - right).join("").length,
-    insert: b.slice(left, b.length - right).join(""),
-  }
-}
+export { diff } from "./summary-edits.ts"
 
 /** One palette entry's colour, for dark and for light backgrounds. */
 export type Colour = {
